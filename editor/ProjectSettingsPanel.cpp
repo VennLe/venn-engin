@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -94,15 +95,32 @@ bool sameSettings(const project::GameSettings& a,
 // 为什么扫盘而不是写死清单：工程里的角色/动画器是用户自己导进来的，
 // 写死的清单会在第二个工程里就过期。为什么限制深度：`assets/models`
 // 下面有 `.fbm` 贴图目录，递归进去会扫出几千个 png。
+//
+// 为什么是**一组**后缀：2026-11-07 起模板的主角是 `.glb`（UE5 Mannequins
+// 的资产），而这里原来只认 `.vmesh` —— 结果是新建工程自带一个角色、面板
+// 却说"No .vmesh under assets/models"，用户连"重新挑一下同一个模型"都
+// 做不到。后缀比较**不分大小写**（`.GLB` 也得能选中，Windows 上很常见）。
 std::vector<std::string> scanAssets(const std::string& assetsRoot,
-                                    const char* sub, const char* ext,
+                                    const char* sub,
+                                    std::initializer_list<const char*> exts,
                                     int maxDepth = 3) {
     namespace fs = std::filesystem;
     std::vector<std::string> out;
     const fs::path root = fs::path(assetsRoot) / sub;
     std::error_code ec;
     if (!fs::is_directory(root, ec)) return out;
-    const std::string want = ext;
+    std::vector<std::string> wants;
+    for (const char* e : exts) {
+        std::string w = e ? e : "";
+        for (char& c : w)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (!w.empty()) wants.push_back(std::move(w));
+    }
+    auto lower = [](std::string s) {
+        for (char& c : s)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
     auto walk = [&](const fs::path& dir, int depth) {
         auto rec = [&](auto&& self, const fs::path& d, int dep) -> void {
             std::error_code e2;
@@ -115,10 +133,17 @@ std::vector<std::string> scanAssets(const std::string& assetsRoot,
                     if (dep < maxDepth) self(self, ent.path(), dep + 1);
                     continue;
                 }
-                const std::string name = ent.path().filename().string();
-                if (name.size() <= want.size()) continue;
-                if (name.compare(name.size() - want.size(), want.size(), want) != 0)
-                    continue;
+                const std::string lname = lower(ent.path().filename().string());
+                bool hit = false;
+                for (const std::string& want : wants) {
+                    if (lname.size() <= want.size()) continue;
+                    if (lname.compare(lname.size() - want.size(), want.size(),
+                                      want) != 0)
+                        continue;
+                    hit = true;
+                    break;
+                }
+                if (!hit) continue;
                 // 相对 assets 根（`models/characters/x.vmesh`）—— 这正是
                 // `game.json` 里 `player.model` 要写的口径。
                 out.push_back((fs::path(sub) / fs::relative(ent.path(), root, e3))
@@ -630,8 +655,9 @@ void ProjectSettingsPanel::draw() {
             // `m_path` = `<project>/assets/game.json` → 资产根是它的父目录。
             const std::string assetsRoot =
                 fs::path(m_path).parent_path().generic_string();
-            m_modelChoices = scanAssets(assetsRoot, "models", ".vmesh");
-            m_animChoices = scanAssets(assetsRoot, "animators", ".anim.json");
+            m_modelChoices = scanAssets(assetsRoot, "models",
+                                        {".vmesh", ".glb", ".gltf", ".fbx"});
+            m_animChoices = scanAssets(assetsRoot, "animators", {".anim.json"});
             m_choicesScanned = true;
         }
 
@@ -649,7 +675,7 @@ void ProjectSettingsPanel::draw() {
         tagItem("PROJ-PLAYER-PICK");
         if (ImGui::BeginPopup("##PROJ-PLAYER-POPUP")) {
             if (m_modelChoices.empty()) {
-                ImGui::TextDisabled("%s", TR("No .vmesh under assets/models"));
+                ImGui::TextDisabled("%s", TR("No model (.vmesh/.glb/.gltf/.fbx) under assets/models"));
             }
             // 第 0 项 = 清空（回到胶囊占位体）。**必须**有这一项，否则
             // "把角色撤掉"只能靠手改 JSON —— 又回到这条路要消灭的问题。

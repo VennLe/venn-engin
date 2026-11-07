@@ -12,7 +12,7 @@
 3. 这一版**没有**摆玩法道具 —— 起始场景是一条街 + 12 栋房子 + 树。
    想加东西直接拖进视口；`scripts/pickup.vks` / `scripts/portal.vks` 是
    现成可抄的示例（收集物 / 终点），挂到新实体上就会跑
-4. **你能看见自己**：这个工程带了一个角色模型 + 走路状态机
+4. **你能看见自己**：这个工程带了一个角色模型 + 走路动画
    （见下面的「你的角色」一节）
 5. `V` 键切到第一人称再切回来（`ToggleView`，手柄是 Y）：切过去之后
    身体**看不见了但影子还在**（`bOwnerNoSee` + `bCastHiddenShadow`），
@@ -34,21 +34,26 @@
 | `assets/scripts/pickup.vks` | 收集物逻辑（挂到任意实体上即生效，可多份实例各自持状态） |
 | `assets/scripts/portal.vks` | 终点逻辑（收齐后点亮自己，演示两个脚本靠世界黑板通信） |
 | `assets/game.json` | 运行时出厂配置（窗口尺寸、限帧、音频、**玩家外观**） |
-| `assets/models/characters/default_character.vmesh` | 玩家角色（片段名 Idle / Walk / Run / Jump） |
-| `assets/animators/humanoid.anim.json` | 走路状态机（地面 Idle↔Walk↔Run **混合**、空中 Jump/Fall/Land） |
+| `assets/models/characters/SKM_Manny_Simple.glb` | 玩家角色（UE5 Mannequins：89 骨 / 20 clip，`player` 块里用其中 6 段） |
 | `config/render.json` | 画质开关（创建向导写入；删成 `{}` = 全部默认） |
 
 ## 你的角色
 
 出生时引擎会按 `GameStart` 生成玩家，并把 `assets/game.json` 的
-`player` 块挂上去：模型 `default_character.vmesh` + 状态机
-`humanoid.anim.json`。**这两项在界面上就能换**：
+`player` 块挂上去：模型 `SKM_Manny_Simple.glb` —— UE5 Mannequins
+的原版骨架与动画（89 根骨、20 段 Unarmed clip），这个模板用其中
+六段（四段地面 + 空中 `Fall` / `Land`）。**模型在界面上就能换**：
 `Edit ▸ Project Settings...` → **Player** 段 → 点 `Pick...` 挑
-`assets/models/` 下的任意 `.vmesh`、`assets/animators/` 下的任意
-`.anim.json`。清空模型 = 回到胶囊占位体。
+`assets/models/` 下的任意 `.vmesh` / `.glb` / `.gltf` / `.fbx`。
+清空模型 = 回到胶囊占位体。
 
-⚠ 换模型之后如果走路变成滑行，先看新模型的片段名是不是
-`Idle` / `Walk` / `Run` / `Jump` —— 状态机里写的就是这四个名字。
+六段 clip 名也写在 `player` 块里（`idleClip` / `walkClip` /
+`runClip` / `jumpClip` / `fallClip` / `landClip`）。换成别的
+模型时**这六行要一起改** —— 对不上时运行期会打
+`GAME-ANIM-MISSING`，角色停在上一段动画上（不崩，但走路变滑行）。
+
+⚠ 这份 glb 有 28.7 MB：UE 的 glTF 导出把 27.6 万个顶点拆成了
+每三角形 3 个，体积九成是这个。在意体积就换自己的轻量模型。
 
 ## 动画怎么动（对标 UE5 源码）
 
@@ -84,7 +89,7 @@
 **转身由"移动方向"决定，不是由"相机朝向"（`bOrientRotationToMovement`）。**
 按 `W` 往背后跑，角色会以 `rotationRateDeg`（默认 500°/s）匀速转过去；
 转的是角色的 yaw，相机不跟着转。这和第一人称是两条互斥的路线 —— 切到第一
-人称时引擎会自动把 `orientToMovement` 关掉（详见下面第 5 条）。
+人称时引擎会自动把 `orientToMovement` 关掉（详见上面第 5 条）。
 
 想让动画退回老的三态硬切做对照，把 `assets/game.json` 的 `player` 块里
 `blendSpace` 改成 `false` 即可（`fadeSeconds` 会重新接管过渡）。

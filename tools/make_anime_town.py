@@ -58,7 +58,7 @@ def mat(name, color, rough=0.62, metal=0.0, emissive=None):
 
 
 def ent(name, pos, scale=(1.0, 1.0, 1.0), rot=(0.0, 0.0, 0.0), mesh=None,
-        material=None, parent=-1):
+        material=None, parent=-1, locked=False):
     e = {
         "name": name,
         "transform": {
@@ -70,6 +70,11 @@ def ent(name, pos, scale=(1.0, 1.0, 1.0), rot=(0.0, 0.0, 0.0), mesh=None,
         "visible": True,
         "castShadow": True,
     }
+    # locked = 视口点选跳过它、不给变换手柄。地面是 260 m 的一张平面，
+    # 误点一下就会把它拖走（整个小镇离开地面），所以钉住。
+    # 与 `gen_templates.py` 的 Terrain 实体同一个口径。
+    if locked:
+        e["locked"] = True
     if mesh:
         e["mesh"] = mesh
     if material:
@@ -210,7 +215,8 @@ def build_entities():
     # ---------------- 地面 ----------------
     out.append(ent("Ground", (0.0, 0.0, 0.0), (1.0, 1.0, 1.0),
                    mesh=plane_mesh("anime_town_ground", 260.0),
-                   material=mat("anime_town_ground_mat", GROUND, rough=0.92)))
+                   material=mat("anime_town_ground_mat", GROUND, rough=0.92),
+                   locked=True))
 
     # ---------------- 主路（一块块方砖拼，比一张长条更像路）----------------
     for i in range(26):

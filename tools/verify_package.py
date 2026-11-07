@@ -43,7 +43,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from safe_fs import safe_rmtree                                   # noqa: E402
+from safe_fs import safe_remove, safe_rmtree                    # noqa: E402
 from capture_window import find_window                            # noqa: E402
 from verify_add_menu import LogTap, kill_stale_editors            # noqa: E402
 from verify_asset_drag import force_foreground                    # noqa: E402

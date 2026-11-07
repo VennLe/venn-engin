@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
+#include <string>
 
 namespace animation {
 
@@ -54,6 +56,62 @@ float phaseOf(float time, float dur) {
     float p = time / dur;
     p -= std::floor(p);
     return p;
+}
+
+// ---------------------------------------------------------------- 缺名兜底
+//
+// 引擎里"哪段动画归哪个状态"是**名字约定**（`LocomotionConfig` 的四~六个
+// 字段）。换个资产就得改这几个字符串，而换资产的人往往不知道有这回事。
+//
+// 典型：UE5 Mannequins 的片段叫 `MM_Idle` / `MF_Unarmed_Walk_Fwd` /
+// `MF_Unarmed_Jog_Fwd` / `MM_Jump` / `MM_Fall_Loop` / `MM_Land` —— 语义
+// 都在名字里，只是前缀不同。编辑器 Play 又不读 `game.json` 的 clip 名
+// （它只认这里的默认值），于是"新工程在编辑器里一走路就滑行"。
+//
+// 规则：
+//   ① 精确命中优先 —— 老资产（Idle / Walk / Run / Jump）行为**完全不变**；
+//   ② 没命中才按子串找（不分大小写），按下面给的优先级；
+//   ③ 还是找不到就原样留着，让下面那条 `*-ANIM-MISSING` 照旧喊出来
+//      （"悄悄播一段不相干的动画"比"明显不动"更难查）。
+//
+// 只兜**非空**的名字：`fallClip` / `landClip` 的空值语义是"沿用 jumpClip" /
+// "不启用落地缓冲"（见 `LocomotionConfig`），不能因为模型里恰好有个
+// `*_Fall_*` 就把它点亮 —— 那会悄悄改掉所有老工程的手感。
+std::string lowerAscii(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+
+const assets::AnimationClip* findClipContaining(const assets::Skeleton& skel,
+                                                const char* sub) {
+    for (const auto& c : skel.clips) {
+        if (lowerAscii(c.name).find(sub) != std::string::npos) return &c;
+    }
+    return nullptr;
+}
+
+void resolveClipOrHint(const assets::Skeleton& skel, std::string& name,
+                       std::initializer_list<const char*> hints) {
+    if (name.empty()) return;
+    if (skel.findClip(name)) return;
+    for (const char* h : hints) {
+        if (const assets::AnimationClip* c = findClipContaining(skel, h)) {
+            name = c->name;
+            return;
+        }
+    }
+}
+
+void resolveMissingClips(const assets::Skeleton& skel, LocomotionConfig& cfg) {
+    // 顺序 = 优先级。`jog` 在 `run` 前面：UE 的跑是 Jog，而 `*_Run_*` 这类
+    // 名字在别的资产包里通常是"冲刺"，选错了步子会明显快一截。
+    resolveClipOrHint(skel, cfg.idleClip, {"idle", "stand"});
+    resolveClipOrHint(skel, cfg.walkClip, {"walk"});
+    resolveClipOrHint(skel, cfg.runClip, {"jog", "run", "sprint"});
+    resolveClipOrHint(skel, cfg.jumpClip, {"jump"});
+    resolveClipOrHint(skel, cfg.fallClip, {"fall"});
+    resolveClipOrHint(skel, cfg.landClip, {"land"});
 }
 
 // 这张表只在地面态用。缓存键是"三段 clip 名 + 两个样本位置" —— 任何一个
@@ -201,10 +259,14 @@ LocomotionFrame updateLocomotion(LocomotionRuntime& rt,
                                  const assets::Skeleton& skel,
                                  float horizSpeed, bool onGround,
                                  float verticalSpeed, float maxSpeedHint,
-                                 float dt, const LocomotionConfig& cfg,
+                                 float dt, LocomotionConfig cfg,
                                  const char* tag, float moveAngleDeg) {
     LocomotionFrame f;
     const char* t = (tag && tag[0]) ? tag : "GAME";
+
+    // 名字对不上 → 按语义找一段（见 `resolveMissingClips` 的注释）。
+    // 必须在选 clip **之前**，后面所有分支都只看 cfg。
+    resolveMissingClips(skel, cfg);
 
     // ---- 0) 按键强播期间：状态机让位 ----
     //

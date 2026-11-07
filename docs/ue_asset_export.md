@@ -284,17 +284,104 @@ py -3.12 tools\ue_export\merge_glb.py
 
 ## 9 · 已知限制
 
-0. **出厂默认没换**。`assets/game.json` 里没加 `player` 块 —— 试过，加完
-   `verify_player_character` 的 V7/V7b 和 `verify_gameplay` 的条目计数
-   （写死 210，实际 243）同时变红，因为这两个用例的期望值绑在"出厂是
-   胶囊/旧角色"上。演示走 `.bat` 或上面那三行环境变量，不动出厂配置。
+0. **引擎自己的出厂配置没换**。`assets/game.json` 里没加 `player` 块 ——
+   试过，加完 `verify_player_character` 的 V7/V7b 和 `verify_gameplay` 的
+   条目计数（写死 210，实际 243）同时变红，因为这两个用例的期望值绑在
+   "出厂是胶囊/旧角色"上。**新建工程**不受影响：模板自带 `player` 块，
+   编辑器 Play 也读它（见第 10 节）。
 1. **材质是 UE 的默认灰**。glb 里 `materials 2` / `images 0` —— 只导了几何和
    蒙皮，没有导贴图。要出 UE 的皮肤质感需要另外把 `Textures/` 下的
    `T_Manny_*` 一起导出来并接上材质（`Manny.vmat`）。
 2. **8 向动画只用了 `_Fwd`**。四态状态机没有方向参数，斜向走位要等二维混合
    空间接进来（日志里的 `ANIM-SPACE2D`）。20 段 clip 都在文件里，接的时候
    不用重新导出。
-3. **`MM_Fall_Loop` / `MM_Land` 还没接**。状态机只有 Idle/Walk/Run/Jump 四态，
-   落地缓冲要加"空中/落地"两个状态和 `Grounded` 的下降沿。
+3. **`MM_Fall_Loop` / `MM_Land` 只在新建工程里接上了**。模板的 `player` 块
+   写了 `fallClip` / `landClip`（引擎的空中三态直接用），但演示用的
+   `assets/animators/mannequin_unarmed.anim.json` 只有四态，落地缓冲要另加
+   "空中/落地"两个状态与 `Grounded` 的下降沿。
 4. **28.7 MB 的单文件**。20 段 267 通道的动画全塞在一个 glb 里，加载一次
    约 0.9 s。要瘦可以先裁掉不用的方向、或按需拆成多个 glb。
+
+---
+
+## 10 · 让"新建工程"和"编辑器 Play"都用上它（2026-11-07）
+
+第 1～9 节把资产做出来了，但**新建的游戏里看到的还是旧的**。三处断点，
+每一处的症状都一样（"角色是旧的"），原因完全不同：
+
+### 10.1 模板里的模型、`game.json` 里的路径
+
+`templates/` 由 `tools/gen_templates.py` **生成**（不要手改）。第三人称模板
+原来带的是 `models/characters/default_character.vmesh`（23 骨、Mixamo 命名）
+和一份 `animators/humanoid.anim.json`。改成：
+
+```python
+PLAYER_MODEL_REL = "assets/ue/mannequin/SKM_Manny_Simple.glb"
+PLAYER_CLIPS = {                      # 必须与 glb 里 animation 名逐字一致
+    "clip": "MM_Idle", "idleClip": "MM_Idle",
+    "walkClip": "MF_Unarmed_Walk_Fwd", "runClip": "MF_Unarmed_Jog_Fwd",
+    "jumpClip": "MM_Jump", "fallClip": "MM_Fall_Loop", "landClip": "MM_Land",
+}
+```
+
+**模板不带状态机了**。原来的 `humanoid.anim.json` 里 clip 名是
+`Idle/Walk/Run/Jump`，对 UE 资产一个都命中不了；而引擎那条"硬编码四态 +
+混合空间 + 空中三态"（`Locomotion`）本来就比那份四态机强，且 README 的
+《动画怎么动》讲的就是它。所以：清空 `controller`，把六段 clip 名写进
+`player` 块。少一个文件，也少一处"模板里的状态机与仓库里的状态机各自漂移"。
+
+三个容易踩的点：
+
+| 坑 | 症状 |
+|---|---|
+| `player.model` 是**相对 assets 根**（`models/...`），模板落点是**相对工程根**（`assets/models/...`） | 写成后者 → 解析成 `<project>/assets/assets/models/...`，模型加载失败退回胶囊 |
+| `createFromTemplate` 是 `copyTree(模板目录)`，**整目录**拷 | 模板里删掉的资产不清 `build/bin/templates/` 就会被拷进每个新工程 |
+| CMake 的 `copy_directory` **只增不减** | 同上，而且删了源文件之后目标目录还留着 |
+
+`gen_templates.py` 的 `STALE_TEMPLATE_FILES` 会删源目录里的残留并打印
+提醒；`<build>/bin/templates/` 需要手工清一次（构建规则改不动这个语义）。
+
+### 10.2 编辑器 Play 不读 `game.json`
+
+这是用户报"初始化出来的角色骨骼和动画还是旧的"的**直接原因**。编辑器
+`bindDefaultCharacter` 里写死了 `kDefaultCharacterAsset = alicia.vmesh`
+（141 骨、Mixamo 四段），工程的 `player` 块只有 `Game.exe` 才看。于是同一个
+工程：编辑器里是 alicia，出包才是 UE 角色 —— 典型的"编辑器 vs 出包"分歧。
+
+现在 `editor/EditorScene.cpp` 的 `bindDefaultCharacter` 先读工程的
+`assets/game.json`（走 `project::GameFile`，别在这里再解析一遍 JSON）：
+`player.model` 非空就用它，起始 clip 走 `player.clip` → `player.idleClip`
+→ 模型第一段。没有 `player` 块的老工程照旧退回 alicia。
+
+日志证据（`verify_template_play.py` 的 Play 日志）：
+
+```
+PLAYER-DEFAULT clipNames=[MM_Idle,MF_Unarmed_Walk_Fwd,...,MM_Land] clipName=[MM_Idle]
+PLAYER-DEFAULT bound path=models/characters/SKM_Manny_Simple.glb joints=89 clips=20 height=1.805
+EDIT-ANIM state=idle clip=MM_Idle (same) speed=0.00 ground=1
+```
+
+### 10.3 缺 clip 名时的语义兜底
+
+编辑器 Play 不读 `player` 块的 clip 名（只认 `LocomotionConfig` 的默认
+`Idle/Walk/Run/Jump`），而 UE 的片段叫 `MM_Idle` / `MF_Unarmed_Walk_Fwd` /
+`MF_Unarmed_Jog_Fwd` / `MM_Jump`。所以 `updateLocomotion` 里加了一层兜底：
+**精确命中优先**（老资产行为完全不变），没命中才按子串找
+（`idle` / `walk` / `jog`→`run` / `jump` / `fall` / `land`），还找不到就原样
+留着让 `*-ANIM-MISSING` 照旧喊出来。
+
+`cfg` 因此改成**按值传** —— 兜底改的是函数自己那份副本，调用方的配置不被
+悄悄改写。只兜**非空**的名字：`fallClip` / `landClip` 的空值语义是"沿用
+jumpClip / 不启用落地缓冲"，不能因为模型里恰好有 `*_Fall_*` 就点亮。
+
+### 10.4 顺带修掉的
+
+- `editor/ProjectSettingsPanel.cpp` 的模型下拉原来只扫 `.vmesh`，模板带
+  `.glb` 之后面板说"没有模型"——改成 `.vmesh/.glb/.gltf/.fbx`，后缀比较
+  不分大小写。
+- `tools/gen_templates.py --check` 在 `core.autocrlf=true` 的机器上对**每个**
+  文件都报漂移（脚本写 LF、checkout 写 CRLF），已归一化行尾；顺带把仓库里
+  手工增补的两节文档（《视角与眼位》《动画怎么动》）搬回生成器 —— 否则
+  重跑生成器会把它们抹掉（这次真踩了，靠 `git diff` 才发现）。
+- `tools/verify_package.py` 少 `import safe_remove`，跑到一半 `NameError`
+  崩掉（D 组全过但整个脚本红）。

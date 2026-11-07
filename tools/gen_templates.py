@@ -43,17 +43,59 @@ import argparse
 import json
 import math
 import os
+import shutil
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_ROOT = os.path.join(REPO, "templates")
 # `read_repo_text()` / 二进制拷贝都以它为准（= `gen_templates.py` 的上一级）。
 REPO_ROOT = REPO
-# 模板自带的角色模型（2026-11-03）。选 `default_character` 的理由：
-# 它的片段名**正好**是 Idle / Walk / Run / Jump，与 `humanoid.anim.json`
-# 的状态机逐字对上 —— 换一个模型（alicia 的片段叫别的）就要连带改
-# 状态机，模板里那叫"开箱不能跑"。
-PLAYER_MODEL_REL = "assets/models/characters/default_character.vmesh"
+# 模板自带的角色模型（2026-11-07 换成 UE 资产）。
+#
+# 用的是 `assets/ue/mannequin/SKM_Manny_Simple.glb` —— UE5 Mannequins 的
+# 那份原文：1 网格 / 89 根真骨 / 20 段 Unarmed clip，全部由
+# `Content/Characters/Mannequins` 的 `.uasset` 导出（步骤见
+# `docs/ue_asset_export.md`）。
+#
+# 换掉的是原来那份 `default_character.vmesh`（Mixamo 命名、23 骨）。它当年
+# 被选中的唯一理由是"片段名正好是 Idle / Walk / Run / Jump"；UE 资产的
+# 片段名是 `MM_Idle` / `MF_Unarmed_Walk_Fwd` / ... —— 所以**模型与
+# `PLAYER_CLIPS` 必须成对换**，只换一个的症状是角色在动、但动的是滑步。
+#
+# ⚠ 体积：这份 glb 有 28.7 MB（UE 的 glTF 导出把 27.6 万个顶点拆成了
+#   每三角形 3 个，见文档「体积为什么这么大」一节）。模板会把它拷进
+#   每个新工程。在意体积就改这一行指向自己的轻量模型 —— 模板机制
+#   不认格式，`.vmesh` / `.glb` / `.gltf` / `.fbx` 都能拷。
+PLAYER_MODEL_REL = "assets/ue/mannequin/SKM_Manny_Simple.glb"
+
+# 玩家用的四段 clip（+ 空中两段）。**必须与模型里 animation 的名字逐字一致**：
+# 对不上时运行期打 `GAME-ANIM-MISSING`，角色停在上一段动画上（不崩，但走路
+# 变滑行/僵住，是最难查的一类）。
+#
+# ⚠ 走的是引擎**硬编码四态**（`Locomotion`，见 RuntimeConfig.h 的注释），
+#   **不挂 `controller`**。理由：README 的《动画怎么动》一节讲的就是这条
+#   路径（blendSpace + 空中三态 + 步幅匹配），挂上状态机后那三样全部失效，
+#   文档就成假的了。换成别的模型时只改这里，不用动状态机文件。
+PLAYER_CLIPS = {
+    "clip": "MM_Idle",
+    "idleClip": "MM_Idle",
+    "walkClip": "MF_Unarmed_Walk_Fwd",
+    "runClip": "MF_Unarmed_Jog_Fwd",
+    "jumpClip": "MM_Jump",
+    "fallClip": "MM_Fall_Loop",
+    "landClip": "MM_Land",
+}
+
+# 上一版生成过、这一版不再生成的模板文件（相对 templates/）。
+# 只用于"删干净"，不参与生成。加法不必进这里，减法必须进 —— 因为
+# `createFromTemplate` 拷的是**整个模板目录**，残留会原样进每个新工程。
+STALE_TEMPLATE_FILES = [
+    "third_person/assets/models/characters/default_character.vmesh",
+    # 2026-11-07：模板不再挂状态机（改回硬编码四态 + UE clip 名），
+    # 这份 `humanoid.anim.json` 的 clip 名（Idle/Walk/Run/Jump）对新模型
+    # 一个都命中不了，留着只会让人以为"控制器在这个工程里生效"。
+    "third_person/assets/animators/humanoid.anim.json",
+]
 
 # 天空参数与示例小镇（`assets/scenes/anime_town.json`）共用一份，
 # 见 `tools/anime_style.py` 的文件头 —— 两边各抄一套就会出现
@@ -63,6 +105,22 @@ from anime_style import anime_day_env                        # noqa: E402
 # 小镇本体和引擎自带的 `assets/scenes/anime_town.json` 是同一个生成函数 ——
 # 两份场景的差别只有一个 `GameStart`。改房子摆放只改那边。
 from make_anime_town import build_doc as build_town          # noqa: E402
+
+
+def player_model_asset_rel():
+    """模型在 **`game.json` 的 `player.model`** 里的口径：相对 `assets/` 根。
+
+    ⚠ 与 `player_model_template_rel()` 差一个 `assets/` 前缀 —— 这两个口径
+    长得很像，混用不会报错，只会让新工程一 Play 就"模型加载失败、退回
+    胶囊"。2026-11-07 就混过一次：`assets/models/...` 被当成资产根相对
+    路径，最后解析成 `<project>/assets/assets/models/...`。
+    """
+    return "models/characters/" + os.path.basename(PLAYER_MODEL_REL)
+
+
+def player_model_template_rel():
+    """模型在**模板里**的落点（相对模板根 = 相对工程根）。"""
+    return "assets/" + player_model_asset_rel()
 
 # ============================================================
 # 两种游戏类型的差异——每一行都能在 PlayerComponent 里找到依据
@@ -848,19 +906,21 @@ def build_game_json(kind, spec):
             "maxVoices": 64,
         },
     }
-    # ---- 玩家外观（2026-11-03）----
+    # ---- 玩家外观（2026-11-03，2026-11-07 换成 UE 角色）----
     # 只有第三人称写它：第一人称相机就在眼睛位置，给玩家挂一个完整角色
-    # 模型会看到自己的脖子内壁（而且 FP 的意义本就是"看不见自己"）。
+    # 模型会看到自己的脖子内壁（而且 FP 的意义本就是"看不见自己"；
+    # `PlayerComponent::hideBodyFirstPerson` 默认 true，挂上也会被隐藏，
+    # 白白多一次 28.7 MB 的加载）。所以 FP 模板仍然是胶囊占位体。
     #
     # ⚠ 这一段补的是"新工程打开能看到角色"——在此之前四个模板**一个都
     #   没有可见角色**，新人建完工程看到的是空气中的胶囊体，而"让它变成
     #   一个人"要求手改 game.json 的 player 块（面板当时不编辑它）。
     if kind == "third_person":
         out["player"] = {
-            "model": "models/characters/default_character.vmesh",
-            "clip": "Idle",
+            # ⚠ 这个值是**相对 assets 根**（`models/...`），不是相对工程根。
+            "model": player_model_asset_rel(),
+            **PLAYER_CLIPS,
             "fitBody": True,
-            "controller": "animators/humanoid.anim.json",
         }
     return out
 
@@ -888,12 +948,11 @@ def build_template_json(kind, spec):
             "assets/scripts/pickup.vks",
             "assets/scripts/portal.vks",
         ]
-        # 2026-11-03：第三人称自带一个**能看见的角色**（模型 + 动画器）。
-        # ⚠ 只列进清单、不在这里造内容 —— 模型是二进制，由 main() 拷；
-        #   动画器是文本，由 generate_texts() 从 assets/animators 原样搬。
-        + (["assets/models/characters/default_character.vmesh",
-            "assets/animators/humanoid.anim.json"]
-           if kind == "third_person" else [])
+        # 2026-11-03：第三人称自带一个**能看见的角色**。
+        # ⚠ 只列进清单、不在这里造内容 —— 模型是二进制，由 main() 拷。
+        #   2026-11-07 起模板**不再带状态机**：玩家走硬编码四态 + 空中三态，
+        #   clip 名写在 game.json 的 player 块里（见 PLAYER_CLIPS）。
+        + ([player_model_template_rel()] if kind == "third_person" else [])
         + [
             # 地形：vterrain + 两张二进制 + 默认材质
             "assets/terrain/ground/terrain.vterrain",
@@ -928,9 +987,9 @@ README_TEMPLATE = '''\
 3. 这一版**没有**摆玩法道具 —— 起始场景是一条街 + 12 栋房子 + 树。
    想加东西直接拖进视口；`scripts/pickup.vks` / `scripts/portal.vks` 是
    现成可抄的示例（收集物 / 终点），挂到新实体上就会跑
-{{PLAYER_PLAY}}
+{{PLAYER_PLAY}}{{VIEW_ITEM}}
 
-## 目录结构
+{{VIEW_SECTION}}## 目录结构
 
 | 路径 | 作用 |
 |---|---|
@@ -941,10 +1000,9 @@ README_TEMPLATE = '''\
 | `assets/scripts/pickup.vks` | 收集物逻辑（挂到任意实体上即生效，可多份实例各自持状态） |
 | `assets/scripts/portal.vks` | 终点逻辑（收齐后点亮自己，演示两个脚本靠世界黑板通信） |
 | `assets/game.json` | 运行时出厂配置（窗口尺寸、限帧、音频、**玩家外观**） |
-{{PLAYER_ROW}}
-| `config/render.json` | 画质开关（创建向导写入；删成 `{}` = 全部默认） |
+{{PLAYER_ROW}}| `config/render.json` | 画质开关（创建向导写入；删成 `{}` = 全部默认） |
 
-{{PLAYER_SECTION}}## 游戏逻辑写在哪
+{{PLAYER_SECTION}}{{ANIM_SECTION}}## 游戏逻辑写在哪
 
 **写在 `.vks` 脚本里，不写 C++。** 引擎的 C++ 提供能力（渲染 / 物理 /
 角色控制器 / 输入采集），脚本提供玩法。好处是：改完保存就生效，不用编译。
@@ -983,8 +1041,150 @@ README_TEMPLATE = '''\
 '''
 
 
+# ---- 类型专属的两节长文档 ----
+#
+# 为什么它们长在 Python 里而不是 templates/*/README.md 里：README 是**唯一**
+# 带 `{{KIND}}` / `{{LABEL}}` / `{{SUMMARY}}` 这类"生成期"占位符的文件
+# （工程名 `__PROJECT_NAME__` 是创建期才替换的另一套）。这两节一旦只写进
+# 模板目录，`gen_templates.py --check` 就永远红着，下一次谁重跑生成器就
+# 把它们抹掉 —— 2026-11-07 换角色模型时踩过一次，靠 `git diff` 才发现。
+FP_VIEW_SECTION = '''\
+## 视角与眼位（对标 UE5 的 FirstPerson 模板）
+
+这一版的第一人称不是"相机贴脸"，四条口径都对着 UE 的源码走：
+
+| UE 里的东西 | 这里对应 |
+|---|---|
+| `ACharacter::GetActorEyesViewPoint` 用 `GetMesh()->GetSocketLocation("head")` | 眼位 = 骨架 **head 骨**在世界里的位置，不是"脚 + 一个常数" |
+| socket 的**相对变换**（美术在骨架资产里摆的那 4~5 cm） | Inspector ▸ `GameStart` ▸ **Eye offset**（米，玩家局部轴） |
+| `bUsePawnControlRotation` | 相机朝向**永远来自输入**，只借骨骼的位置。头骨怎么转都不甩镜头 |
+| `bOwnerNoSee` + `bCastHiddenShadow` | 第一人称看不见自己的身体，**但影子还在** —— 低头能看见自己的影子 |
+| `SetViewTargetWithBlend(..., BlendTime)` | 换视角是一段平滑过渡（`View blend`，0 = 硬切） |
+
+五个参数都在场景里 `GameStart` 的 Inspector 段：
+
+- **Eye bone** —— 眼位骨名（默认 `head`；匹配不分大小写、允许 `mixamorig:` 前缀，会跳过 `Head_end`/`*_tip` 这类末端辅助骨）
+- **Eye offset** —— 相对头骨的偏移。头骨在**颅底**，眼睛还在它上方几厘米，这段差要作者给（UE 里就是 socket）
+- **First person FOV** —— 默认 80（UE 模板用 90；80 边缘拉伸小一点）
+- **Hide own body in first person** —— 就是 `bOwnerNoSee`
+- **View blend** —— 换视角过渡时长，默认 0.22 s
+
+⚠ 这些都是**出生配置**：改完要重新 Play 才生效。第一人称的镜头**每帧**
+跟着头骨走，但过了一道阻尼（`0.045 s`）—— 呼吸和迈步带来的那点抖动
+不会 1:1 放大到全屏，否则看久了会晕。
+
+## 身体为什么不跟着移动转（`bUseControllerRotationYaw`）
+
+UE 的两个角色模板在这一点上**互斥**，别把第三人称的手感搬过来：
+
+| | 第三人称（`third_person`） | 第一人称（本模板） |
+|---|---|---|
+| 角色 yaw | 跟**移动方向**转（`bOrientRotationToMovement`） | 跟**控制器**转（`bUseControllerRotationYaw`） |
+| 按 `A` 侧步时 | 人会转过去朝左走 | 人不转，横着走 |
+| 引擎里的开关 | `orientToMovement = true` | `orientToMovement = false` |
+
+这个不只是手感偏好，是**几何后果**：第一人称的眼位挂在 `head` 骨上，头骨
+不在身体中线上（侧偏约 9 cm）。要是身体跟着移动方向转，侧步时头骨会绕中线
+横移那 9 cm，配 80° 视场就是整个画面平移一下 —— 那才是"第一人称发晃"的
+真实来源，跟镜头阻尼没关系。
+
+切到第三人称时引擎会自动把 `orientToMovement` 打开，切回来再关掉，
+这个覆盖写在做视角切换的那一处（`ViewMode`）。想自己改就改
+`assets/game.json` 的 `player.orientToMovement`。
+
+## 动画怎么动
+
+**这个模板默认没有角色模型** —— 第一人称看不见自己，出厂就是胶囊占位体
+（`assets/game.json` 里没有 `player` 块，`assets/models/` 下也没有角色资产）。
+身体虽然看不见，但**影子还在**，所以一旦你给它挂上模型就会露馅。
+
+想让影子有个人形，`Edit ▸ Project Settings...` → **Player** 段 →
+`Pick...` 挑一个模型（`.vmesh` / `.glb` / `.gltf` / `.fbx` 都行）。
+挂上之后就与第三人称共用同一套四态 + 空中三态，四条口径完全一致：
+
+- **地面 `Idle ↔ Walk ↔ Run` 是混合的**（等价 `UBlendSpace1D` / `BS_Locomotion`），
+  按速度在相邻两段间线性加权。硬切是两个完整姿势整身平均，两条腿各走各的
+  相位，看起来像腿打结；混合是"3/4 步 + 1/4 步"，还是连续步态。
+  分界点是 `blendWalkAt`（默认 1.2 m/s）与 `blendRunAt`（默认 5.0 m/s），
+  按**移动速度**放，不是按动画自然步速放。
+- **空中分 `Jump` / `Fall` / `Land` 三段，都不循环**。判据只看竖直速度的
+  **方向**：离地且 `vz > 0` = `Jump`，离地且 `vz ≤ 0` = `Fall`，
+  落地后 `landRecoverSec` 内 = `Land`。
+- **身体不跟着移动方向转**（上一节的 `bUseControllerRotationYaw`）。
+  这一条挂了模型之后才是"看得见"的：侧步时身体的朝向不变。
+- 想退回老的三态硬切做对照：`player.blendSpace` 改成 `false`。
+
+⚠ 挂模型之后如果走路变成滑行，先看片段名对不对得上：`player` 块的
+`idleClip` / `walkClip` / `runClip` / `jumpClip`（+ 空中的 `fallClip` /
+`landClip`）要写**新模型里真实的 clip 名**。对不上时运行期打
+`GAME-ANIM-MISSING`，角色停在上一段动画上。
+
+
+'''
+
+TP_ANIM_SECTION = '''\
+## 动画怎么动（对标 UE5 源码）
+
+地面和空中是两套逻辑，别用一套思路去调。
+
+**地面 `Idle ↔ Walk ↔ Run` 是混合的，不是切换的。** 引擎里没有"Walk 播完播 Run"
+这回事，等价于 UE 的 `UBlendSpace1D`（`BS_Locomotion`）：横轴是**移动速度**，
+按速度落在**相邻两段**之间做线性加权。差别不在"有没有过渡"，而在过渡期腿在
+干什么 —— 硬切是两个完整姿势整身平均（两条腿各走各的相位，看起来像腿打结），
+混合空间是"3/4 步 + 1/4 步"，仍然是一个连续步态。
+
+两个数决定它怎么分：
+
+- `blendWalkAt`（默认 1.2 m/s）—— 走满权重对应的速度
+- `blendRunAt`（默认 5.0 m/s）—— 跑满权重对应的速度
+
+> 注意这两个数按**移动速度**放，不是按动画的自然步速放。UE 里 Walk@200 是因为
+> 它 `MaxWalkSpeed=500`；这里的走路满速是 4.5，所以 `blendWalkAt` 得落在
+> 走路区间里，否则一按 `W` 就直接整段落到 Run 上（"人一按 W 就在跑"）。
+> 步幅不匹配另外由**步幅匹配**（`strideMatch`）负责，两件事分工，别混。
+
+**空中分三段，都不循环。** 对应 UE 动画蓝图里的三态：
+
+| 段 | 判据 | 循环 |
+|---|---|---|
+| `Jump` | 离地且竖直速度 **> 0**（还在上升） | 否，只播一遍 |
+| `Fall` | 离地且竖直速度 **≤ 0**（开始下落） | 否 |
+| `Land` | 落地后 `landRecoverSec`（默认 0.12 s）内 | 否 |
+
+判据只能用竖直速度的**方向**，不能用大小 —— 起跳那一瞬间速度最大但在上升，
+抛物线顶点速度为零却已经在下降。
+
+**转身由"移动方向"决定，不是由"相机朝向"（`bOrientRotationToMovement`）。**
+按 `W` 往背后跑，角色会以 `rotationRateDeg`（默认 500°/s）匀速转过去；
+转的是角色的 yaw，相机不跟着转。这和第一人称是两条互斥的路线 —— 切到第一
+人称时引擎会自动把 `orientToMovement` 关掉（详见上面第 5 条）。
+
+想让动画退回老的三态硬切做对照，把 `assets/game.json` 的 `player` 块里
+`blendSpace` 改成 `false` 即可（`fadeSeconds` 会重新接管过渡）。
+
+'''
+
+FP_VIEW_ITEM = '''\
+4. `V` 键切到第三人称再切回来（`ToggleView`，手柄是 Y），镜头是一段
+   **过渡**不是硬切 —— 见下面「视角与眼位」'''
+
+TP_VIEW_ITEM = '''\
+5. `V` 键切到第一人称再切回来（`ToggleView`，手柄是 Y）：切过去之后
+   身体**看不见了但影子还在**（`bOwnerNoSee` + `bCastHiddenShadow`），
+   眼位挂在骨架的 `head` 骨上。五个视角参数都在 `GameStart` 的
+   Inspector 段（Eye bone / Eye offset / First person FOV /
+   Hide own body / View blend），改完要重新 Play 才生效。
+   切过去之后**身体不再跟着移动方向转**（`bUseControllerRotationYaw`
+   接管）：侧步时人还是朝前，否则头骨会绕中线横移几厘米，配 80° 视场
+   就是画面平移一下'''
+
+
 def build_readme(kind, spec):
-    """README 里的类型名 / 摘要按模板参数化（两种类型各一份）。"""
+    """README 里的类型名 / 摘要按模板参数化（两种类型各一份）。
+
+    ⚠ 六个占位符必须**全部**替换掉（`{{` 残留会原样出现在新工程的 README
+    里）。加新的类型专属段落时，两条分支都要给值 —— 空的也要给。
+    """
     text = README_TEMPLATE
     text = text.replace("{{KIND}}", kind)
     text = text.replace("{{LABEL}}", spec["label"])
@@ -996,27 +1196,40 @@ def build_readme(kind, spec):
             "{{PLAYER_SECTION}}",
             "## 你的角色\n\n"
             "出生时引擎会按 `GameStart` 生成玩家，并把 `assets/game.json` 的\n"
-            "`player` 块挂上去：模型 `default_character.vmesh` + 状态机\n"
-            "`humanoid.anim.json`。**这两项在界面上就能换**：\n"
+            "`player` 块挂上去：模型 `SKM_Manny_Simple.glb` —— UE5 Mannequins\n"
+            "的原版骨架与动画（89 根骨、20 段 Unarmed clip），这个模板用其中\n"
+            "六段（四段地面 + 空中 `Fall` / `Land`）。**模型在界面上就能换**：\n"
             "`Edit ▸ Project Settings...` → **Player** 段 → 点 `Pick...` 挑\n"
-            "`assets/models/` 下的任意 `.vmesh`、`assets/animators/` 下的任意\n"
-            "`.anim.json`。清空模型 = 回到胶囊占位体。\n\n"
-            "⚠ 换模型之后如果走路变成滑行，先看新模型的片段名是不是\n"
-            "`Idle` / `Walk` / `Run` / `Jump` —— 状态机里写的就是这四个名字。\n\n")
+            "`assets/models/` 下的任意 `.vmesh` / `.glb` / `.gltf` / `.fbx`。\n"
+            "清空模型 = 回到胶囊占位体。\n\n"
+            "六段 clip 名也写在 `player` 块里（`idleClip` / `walkClip` /\n"
+            "`runClip` / `jumpClip` / `fallClip` / `landClip`）。换成别的\n"
+            "模型时**这六行要一起改** —— 对不上时运行期会打\n"
+            "`GAME-ANIM-MISSING`，角色停在上一段动画上（不崩，但走路变滑行）。\n\n"
+            "⚠ 这份 glb 有 28.7 MB：UE 的 glTF 导出把 27.6 万个顶点拆成了\n"
+            "每三角形 3 个，体积九成是这个。在意体积就换自己的轻量模型。\n\n")
         text = text.replace(
             "{{PLAYER_PLAY}}",
-            "4. **你能看见自己**：这个工程带了一个角色模型 + 走路状态机\n"
-            "   （见下面的「你的角色」一节）")
+            "4. **你能看见自己**：这个工程带了一个角色模型 + 走路动画\n"
+            "   （见下面的「你的角色」一节）\n")
         text = text.replace(
             "{{PLAYER_ROW}}",
-            "| `assets/models/characters/default_character.vmesh` | 玩家角色"
-            "（片段名 Idle / Walk / Run / Jump） |\n"
-            "| `assets/animators/humanoid.anim.json` | 走路状态机"
-            "（Idle ↔ Walk ↔ Run + 跳跃） |")
+            "| `assets/models/characters/SKM_Manny_Simple.glb` | 玩家角色"
+            "（UE5 Mannequins：89 骨 / 20 clip，`player` 块里用其中 6 段） |\n")
+        text = text.replace("{{VIEW_ITEM}}", TP_VIEW_ITEM)
+        text = text.replace("{{VIEW_SECTION}}", "")
+        text = text.replace("{{ANIM_SECTION}}", TP_ANIM_SECTION)
     else:
         text = text.replace("{{PLAYER_SECTION}}", "")
         text = text.replace("{{PLAYER_PLAY}}", "")
+        # ⚠ 结尾**不能**带换行：模板里 `{{PLAYER_ROW}}` 与下一行表格行是
+        #   同一行（见 README_TEMPLATE）—— 补换行会把表格切成两截。
         text = text.replace("{{PLAYER_ROW}}", "")
+        text = text.replace("{{VIEW_ITEM}}", FP_VIEW_ITEM)
+        text = text.replace("{{VIEW_SECTION}}", FP_VIEW_SECTION)
+        text = text.replace("{{ANIM_SECTION}}", "")
+    assert "{{" not in text, "README 里还有没替换的占位符: " + \
+        text[text.index("{{"):text.index("{{") + 40]
     return text
 
 
@@ -1073,12 +1286,10 @@ def generate_texts():
             dump_json(build_terrain_json())
         files[base + "/assets/materials/template_ground.vmat"] = \
             dump_json(TEMPLATE_GROUND_MAT)
-        # 动画器：**原样**搬 `assets/animators/humanoid.anim.json`。
-        # 不在这里内联一份 JSON —— 那样"模板里的状态机"与"引擎自带的
-        # 状态机"会各改各的，而症状是模板工程里走路变成了滑步。
-        if kind == "third_person":
-            files[base + "/assets/animators/humanoid.anim.json"] = \
-                read_repo_text("assets/animators/humanoid.anim.json")
+        # 2026-11-07：这里原本会原样搬一份 `animators/humanoid.anim.json`。
+        # 现在模板不挂状态机了（走硬编码四态 + UE clip 名），所以没有
+        # 动画器要搬 —— 少了"模板里的状态机"与"仓库里的状态机"各自漂移
+        # 这个老问题。
         files[base + "/README.md"] = build_readme(kind, spec)
     return files
 
@@ -1099,6 +1310,11 @@ def main():
         if exists:
             with open(abs_path, "r", encoding="utf-8", newline="") as f:
                 old = f.read()
+            # ⚠ `core.autocrlf=true` 时 `git checkout` 往工作区写的是 CRLF，
+            # 而本脚本一律写 LF（见 write_text 的理由）。不归一化的话，
+            # 一次全新 checkout 之后 `--check` 会把**每个**文件都报成漂移，
+            # 于是这条门禁自动变成"永远红"，谁也不再信它。
+            old = old.replace("\r\n", "\n")
         if old == text:
             continue
         if args.check:
@@ -1108,18 +1324,47 @@ def main():
             written += 1
 
     # ---- 角色模型（二进制，与地形同一条理由不进 generate_texts）----
-    # ⚠ 只拷**已烤制**的 `.vmesh`，不拷 `.fbx` / `.fbm`：模板要的是
-    #   "打开就能跑"，不是"给美术二次编辑的源文件"。
-    if not args.check:
-        src = os.path.join(REPO_ROOT, PLAYER_MODEL_REL)
+    # ⚠ 拷的是**跑得起来的成品**，不是"给美术二次编辑的源文件"。
+    #   `.glb` 与 `.vmesh` 都满足这一点；`.fbx` 也行，但会走 ufbx 现解析。
+    src_rel = PLAYER_MODEL_REL
+    dst_rel = player_model_template_rel()
+    if args.check:
+        # 二进制没法逐字节比对（28 MB 读进内存只为报个漂移不值当），
+        # 只校验"该有的在、该没的不在"。
+        if not os.path.isfile(os.path.join(OUT_ROOT, "third_person", dst_rel)):
+            drift.append("third_person/" + dst_rel + " (missing)")
+    else:
+        src = os.path.join(REPO_ROOT, src_rel)
         if os.path.isfile(src):
-            p = os.path.join(OUT_ROOT, "third_person", "assets", "models",
-                             "characters", os.path.basename(PLAYER_MODEL_REL))
+            p = os.path.join(OUT_ROOT, "third_person", dst_rel)
             os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(src, "rb") as f:
-                data = f.read()
-            with open(p, "wb") as f:
-                f.write(data)
+            shutil.copyfile(src, p)
+        else:
+            print("⚠ 缺少角色模型源文件: " + src_rel, file=sys.stderr)
+
+    # ---- 清掉"上一版生成过、这一版不再生成"的文件 ----
+    # ⚠ 必须清：`createFromTemplate` 是 `copyTree(模板目录)` —— **整目录**
+    #   拷进新工程，不是在清单里挑。留着旧模型的话，每个新工程都会多背
+    #   一份 4.3 MB 的 Mixamo 角色；而留着 `humanoid.anim.json` 更糟 ——
+    #   它的 clip 名（Idle/Walk/Run/Jump）对新模型一个都命中不了。
+    stale_removed = []
+    for stale in STALE_TEMPLATE_FILES:
+        p = os.path.join(OUT_ROOT, stale)
+        if args.check:
+            if os.path.exists(p):
+                drift.append(stale + " (stale)")
+        elif os.path.exists(p):
+            os.remove(p)
+            print("removed stale " + stale)
+            stale_removed.append(stale)
+
+    if stale_removed:
+        # `copy_directory` 只增不减（见 CMakeLists 的注释），所以这里必须
+        # 提醒一句 —— 不清 goal 目录的话，新建工程还是会把旧资产拷进去。
+        print("⚠ 这些文件必须从 <build>/bin/templates/ 里一并删掉，否则新建"
+              "工程仍会拷到它们：")
+        for s in stale_removed:
+            print("    " + os.path.join("build", "bin", "templates", s))
 
     # ---- 地形二进制（不进 generate_texts：`--check` 走的是文本比对）----
     if not args.check:

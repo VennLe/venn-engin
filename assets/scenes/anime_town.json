@@ -77,8 +77,8 @@
       },
       "parent": -1,
       "visible": true,
-      "locked": true,
       "castShadow": true,
+      "locked": true,
       "mesh": {
         "kind": "builtin",
         "shape": "plane",

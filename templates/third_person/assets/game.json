@@ -23,9 +23,14 @@
     "maxVoices": 64
   },
   "player": {
-    "model": "models/characters/default_character.vmesh",
-    "clip": "Idle",
-    "fitBody": true,
-    "controller": "animators/humanoid.anim.json"
+    "model": "models/characters/SKM_Manny_Simple.glb",
+    "clip": "MM_Idle",
+    "idleClip": "MM_Idle",
+    "walkClip": "MF_Unarmed_Walk_Fwd",
+    "runClip": "MF_Unarmed_Jog_Fwd",
+    "jumpClip": "MM_Jump",
+    "fallClip": "MM_Fall_Loop",
+    "landClip": "MM_Land",
+    "fitBody": true
   }
 }

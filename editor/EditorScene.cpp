@@ -10,6 +10,7 @@
 #include "assets/Model.h"
 #include "assets/ModelOrientation.h"
 #include "core/Logger.h"
+#include "project/GameFile.h"   // 工程的 player 块（模型 / 起始 clip）
 #include "character/MannequinSkeleton.h"  // UE5 标准骨架（35 根骨）
 #include "character/ViewRig.h"   // 眼位 / 藏身体 / 身体度量（与运行时同一份）
 #include "ecs/Components.h"
@@ -291,15 +292,38 @@ bool modelBoundsXY(const assets::Model& m, float yawDeg, glm::vec3* lo,
 //
 // 失败时**什么也不做**（玩家退回胶囊占位体）并打一行 WARN：资产缺失不该让
 // "创建角色"这个动作整套失败。
+//
+// ---- 角色从哪来：工程的 `assets/game.json` 优先（2026-11-07）----
+//
+// 用户报的问题："引擎里创建第一/第三人称游戏，初始化的角色骨骼和动画还是
+// 旧的"。原因是这里写死了 `kDefaultCharacterAsset`（alicia，Mixamo 骨架），
+// 而工程的出厂配置在 `game.json` 的 `player` 块里 —— **编辑器 Play 压根没读
+// 它**。于是同一个工程：编辑器里是 alicia + 旧四段，`Game.exe` 里才是
+// game.json 指定的角色。这种"编辑器 vs 出包"的分歧是最难查的一类。
+//
+// 现在按 `game.json` 来（`GameFile` 是那份文件的唯一读写层，别在这里再解析
+// 一遍 JSON）。没有 `player` 块的老工程照旧退回 alicia —— 那是引擎自带的
+// 兜底资产，不是某个模板的私货。
 void bindDefaultCharacter(scene::Scene& scene, assets::AssetManager& am,
                           ecs::Entity player) {
     ecs::World& w = scene.world();
+
+    // ---- 读工程的玩家配置（读不到就一路退回默认）----
+    project::GameSettings settings;
+    const project::GameFileIo gio =
+        project::loadGameFile(assets::resolveAssetPath("game.json"), settings);
+    std::string relPath = kDefaultCharacterPath;
+    if (gio.ok && settings.player.present && !settings.player.model.empty())
+        relPath = settings.player.model;
+    // 起始 clip：工程配的 clip（面板上那格）> idleClip > 模型第一段。
+    const std::string wantStart = !settings.player.clip.empty()
+                                      ? settings.player.clip
+                                      : settings.player.idleClip;
 
     assets::Model* model = nullptr;
     try {
         // 按扩展名分派：`loadFBX` 会先探同名 .vmesh，再落到 ufbx；
         // `.glb/.gltf` 必须走 `loadGLTF`，否则会被当成 FBX 解析而失败。
-        const std::string relPath = kDefaultCharacterPath;
         const bool isGltf = relPath.size() > 4 &&
             (relPath.compare(relPath.size() - 4, 4, ".glb") == 0 ||
              relPath.compare(relPath.size() - 5, 5, ".gltf") == 0);
@@ -308,12 +332,12 @@ void bindDefaultCharacter(scene::Scene& scene, assets::AssetManager& am,
                        : am.loadFBX(absPath, relPath);
     } catch (const std::exception& ex) {
         VK_LOG_WARN("PLAYER-DEFAULT load failed path=%s error=%s",
-                    kDefaultCharacterPath, ex.what());
+                    relPath.c_str(), ex.what());
         return;
     }
     if (!model || !model->valid()) {
         VK_LOG_WARN("PLAYER-DEFAULT model invalid path=%s（玩家退回胶囊占位体）",
-                    kDefaultCharacterPath);
+                    relPath.c_str());
         return;
     }
     // UE5 Mannequin 骨架：把资产的骨名/层级重定向成 UE 的 35 根骨
@@ -323,7 +347,7 @@ void bindDefaultCharacter(scene::Scene& scene, assets::AssetManager& am,
     scene::ModelInstanceOptions opt;
     opt.parent = player;
     opt.autoPlay = true;              // 挂上去就播（起始 = Idle）
-    opt.sourcePath = kDefaultCharacterPath;
+    opt.sourcePath = relPath;
     // ---- 朝向补偿（P5 / 2026-10-24 重做）----
     //
     // 以前这里写死 `kDefaultModelYaw = 90`（"FBX 正面落在 -Y"）。默认角色
@@ -410,10 +434,19 @@ void bindDefaultCharacter(scene::Scene& scene, assets::AssetManager& am,
     camC.minDistance = 0.6f;
     w.add<ecs::CameraComponent>(player, camC);
 
-    // 起始 clip：Idle（状态机第一次跑之前也得有个合理姿势）
+    // 起始姿态：状态机第一次跑之前也得有个合理姿势。
+    //
+    // 顺序：工程配的 clip（`player.clip`）> `player.idleClip` > 模型第一段。
+    // 以前这里写死 `"Idle"` —— 对 Mixamo 资产成立，对 UE 资产（`MM_Idle`）
+    // 就静默退回 rest（T-pose 站着，日志全绿）。
     if (auto* sk = w.get<ecs::SkinnedMeshComponent>(player)) {
-        if (model->skeleton && model->skeleton->findClip("Idle"))
-            sk->clipName = "Idle";
+        if (model->skeleton && !model->skeleton->clips.empty()) {
+            const assets::Skeleton& skel = *model->skeleton;
+            if (!wantStart.empty() && skel.findClip(wantStart))
+                sk->clipName = wantStart;
+            else if (!skel.clips.empty())
+                sk->clipName = skel.clips.front().name;
+        }
         sk->playing = true;
         sk->loop = true;
     }
@@ -437,7 +470,7 @@ void bindDefaultCharacter(scene::Scene& scene, assets::AssetManager& am,
     VK_LOG_INFO("PLAYER-DEFAULT bound path=%s meshes=%d skinned=%d joints=%d "
                 "clips=%d height=%.3f capsule=%.3f/%.3f yaw=%.1f "
                 "lift=%.3f boundsZ=%.3f..%.3f -> bottom=%.4f",
-                kDefaultCharacterPath, static_cast<int>(r.entities.size()),
+                relPath.c_str(), static_cast<int>(r.entities.size()),
                 r.skinned ? 1 : 0, r.joints,
                 model->skeleton ? static_cast<int>(model->skeleton->clips.size()) : 0,
                 static_cast<double>(height), static_cast<double>(radius),

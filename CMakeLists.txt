@@ -1153,6 +1153,13 @@ function(myvk_copy_runtime_assets target)
     #
     # 与 scenes/scripts 同样用 `ALL` 而不是 POST_BUILD：改一个模板 json
     # 不重链接 C++，POST_BUILD 不会跑，于是"改了模板没生效"。
+    #
+    # ⚠ `-E copy_directory` **只增不减**：源目录里删掉的文件，目标目录里
+    #   会留着。模板里删资产（2026-11-07 删掉 `default_character.vmesh` /
+    #   `humanoid.anim.json`）之后必须手工清一次
+    #   `build/bin/templates/`，否则新建工程会拷进已经不存在的资产 ——
+    #   而症状是"工程里躺着一个谁也没引用的 4 MB 模型"。
+    #   清单见 `tools/gen_templates.py` 的 `STALE_TEMPLATE_FILES`。
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/templates AND NOT TARGET VennTemplatesCopy)
         add_custom_target(VennTemplatesCopy ALL
             COMMAND ${CMAKE_COMMAND} -E copy_directory

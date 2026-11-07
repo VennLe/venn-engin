@@ -336,13 +336,16 @@ struct LocomotionFrame {
 // `moveAngleDeg` = 移动方向在**角色朝向系**里的角度（度，正 = 角色左侧）。
 // 默认 0 = 朝正前方，也就是"角色面朝移动方向"那种模式 —— 与引入二维
 // 混合空间之前逐位一致。锁视角 / 侧移时由调用方按速度算出来传进来。
+// `cfg` **按值传**（2026-11-07）：函数内部会先做一次"缺 clip 名兜底"
+// （见 Locomotion.cpp 的 `resolveMissingClips`），改的是自己那份副本 ——
+// 调用方的配置不会被悄悄改写。代价是每次调用拷七个短字符串（SSO，无堆分配）。
 LocomotionFrame updateLocomotion(LocomotionRuntime& rt,
                                  ecs::SkinnedMeshComponent& sk,
                                  ecs::AnimatorComponent* an,
                                  const assets::Skeleton& skel,
                                  float horizSpeed, bool onGround,
                                  float verticalSpeed, float maxSpeedHint,
-                                 float dt, const LocomotionConfig& cfg,
+                                 float dt, LocomotionConfig cfg,
                                  const char* tag, float moveAngleDeg = 0.0f);
 
 // 移动方向在**角色朝向系**里的角度（度，正 = 角色左侧）。
