@@ -220,6 +220,15 @@ GAME-PLAYER camera distance=3.61 targetOffset.z=0.76
 
 ## 7 · 验收
 
+最省事：双击 `tools\ue_export\play_ue_mannequin.bat`（只做设环境变量 + 切到
+`build\bin` + 起 `Game.exe` 三件事）。
+
+> 这个 `.bat` 是 **纯 ASCII** 的，别往里加中文注释：cmd.exe 按控制台代码页
+> （这里是 GBK）逐行解析批处理，UTF-8 的中文会把后面的行拆坏，症状是
+> `'e.json rem' 不是内部或外部命令` 这种莫名其妙的报错。
+
+手工等价命令：
+
 ```bat
 cd build\bin
 set MYVK_RUNTIME_SCENE=scenes/ue_mannequin.json
@@ -275,6 +284,10 @@ py -3.12 tools\ue_export\merge_glb.py
 
 ## 9 · 已知限制
 
+0. **出厂默认没换**。`assets/game.json` 里没加 `player` 块 —— 试过，加完
+   `verify_player_character` 的 V7/V7b 和 `verify_gameplay` 的条目计数
+   （写死 210，实际 243）同时变红，因为这两个用例的期望值绑在"出厂是
+   胶囊/旧角色"上。演示走 `.bat` 或上面那三行环境变量，不动出厂配置。
 1. **材质是 UE 的默认灰**。glb 里 `materials 2` / `images 0` —— 只导了几何和
    蒙皮，没有导贴图。要出 UE 的皮肤质感需要另外把 `Textures/` 下的
    `T_Manny_*` 一起导出来并接上材质（`Manny.vmat`）。
