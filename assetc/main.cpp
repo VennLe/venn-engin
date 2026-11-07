@@ -106,7 +106,7 @@ void usage() {
         "  -q, --quiet      安静模式（只输出 ASSETC 结果行）\n"
         "  -h, --help       这条帮助\n"
         "\n"
-        "自动绑骨（P2，对标 Mixamo Auto-Rigger）：\n"
+        "自动绑骨（P2，产出 UE5 Mannequin 骨架 `SK_Mannequin` 那套骨名）：\n"
         "  --autorig        对**静态**人形网格自动生成骨架 + 蒙皮权重\n"
         "  --force-rig      已有骨架时也覆盖\n"
         "  --strip-skin     丢掉骨架/动画/权重，产出静态网格\n"
@@ -277,7 +277,7 @@ int doInfo(const Args& a) {
             std::printf("ASSETC   skinVerts=%zu / %zu\n", skinVerts,
                         m.vertexCount());
             // 世界位置 = 沿父链累乘 restLocal（**用整矩阵**，不是只累加
-            // 平移）。Mixamo 的骨骼局部轴是 Y-up、单位 cm，靠 restLocal
+            // 平移）。厂商导出器的骨骼局部轴常是 Y-up、单位 cm，靠 restLocal
             // 的旋转+缩放映射到引擎的 Z-up / 米 —— 只累加平移列会得到
             // 一堆"人体比例全错"的假数据（实测：脊柱只涨 9.9，像是
             // 差了 100 倍）。

@@ -84,7 +84,7 @@ struct Skel {
     }
 };
 
-// 一帧姿势：每个关节的局部旋转 + Hips 的额外位移
+// 一帧姿势：每个关节的局部旋转 + pelvis 的额外位移
 struct PoseFrame {
     std::vector<glm::quat> rot;
     glm::vec3 hipsOffset{0.0f};
@@ -119,7 +119,7 @@ void buildClip(SourceModel& model, const Skel& skel, const Frame& f,
         fn(phase, f, J, p, user);
     }
 
-    const int hips = J["Hips"];
+    const int hips = J["pelvis"];
     const glm::vec3 hipsRest =
         hips >= 0 ? glm::vec3(model.joints[static_cast<std::size_t>(hips)]
                                   .restLocal[3])
@@ -155,7 +155,7 @@ void buildClip(SourceModel& model, const Skel& skel, const Frame& f,
         clip.tracks.push_back(std::move(tr));
     }
 
-    // Hips 位移（呼吸起伏 / 走路的上下颠 / 跳跃）
+    // pelvis 位移（呼吸起伏 / 走路的上下颠 / 跳跃）
     if (hips >= 0) {
         bool varies = false;
         for (int i = 1; i < samples && !varies; ++i)
@@ -193,7 +193,7 @@ void buildClip(SourceModel& model, const Skel& skel, const Frame& f,
 }
 
 // ---------------------------------------------------------------- 诊断
-// 用 FK 求一圈里某关节相对 Hips 的"前向位移范围 / 抬升范围"。
+// 用 FK 求一圈里某关节相对 pelvis 的"前向位移范围 / 抬升范围"。
 // 前向取的是 fwd 方向的投影 —— 这正是"倒着走"唯一的可观测判据：
 // 反了的话前向范围仍然是正的（取的是 range），但**相位**会错；所以
 // 这里同时验证"左脚的极大值出现在 p≈0.25"（脚在最前）这个相位关系。
@@ -202,7 +202,7 @@ struct SampleProbe {
     float zMin = 1.0e9f, zMax = -1.0e9f;
     float phaseAtFwdMax = 0.0f;
     float swingFwdVel = 0.0f;   // 摆动相（脚离地）平均前向速度（m/s）
-    // 横向最远距离（相对 Hips 沿 left 轴）。抓"手往两边撇"用：
+    // 横向最远距离（相对 pelvis 沿 left 轴）。抓"手往两边撇"用：
     // 摆臂是绕**竖直轴前后**转，横向应该基本不动；横向一大就说明关节转错了轴。
     float latAbsMax = 0.0f;
     // 横向（`f.left` 投影）的**带符号**范围，以及摆动相的平均横向速度。
@@ -228,7 +228,7 @@ SampleProbe probeClip(SourceModel& model, const Frame& f, const Joints& J,
     SampleProbe pr;
     Skel skel;
     skel.m = &model;
-    const int hips = J["Hips"];
+    const int hips = J["pelvis"];
     const int j = J[jointName];
     if (hips < 0 || j < 0) return pr;
 
@@ -325,7 +325,7 @@ void poseIdle(float p, const Frame& f, const Joints& J, PoseFrame& out,
     const float s = std::sin(p * 2.0f * kPi);
     const float s2 = std::sin(p * 2.0f * kPi + 0.9f);
 
-    // Hips：上下 6 mm + 左右 3 mm
+    // pelvis：上下 6 mm + 左右 3 mm
     // ⚠ 垂直分量同样只向上（P5）：原来 `0.006*s` 是 ±6 mm，吐气那半段会
     //   低于静止姿势 → 站着也会把脚压进地面一点点。幅度小的确不明显，但
     //   "站着不动时脚该紧贴地面"是玩家一眼能看出来的事，没必要留这 6 mm。
@@ -335,9 +335,9 @@ void poseIdle(float p, const Frame& f, const Joints& J, PoseFrame& out,
     // 手臂自然下垂（所有片段都必须先做这一步：源网格是 T-pose，
     // 不放下手臂的话每一段动画都像稻草人）
     for (int side = 1; side >= -1; side -= 2) {
-        const int arm = side > 0 ? J["LeftArm"] : J["RightArm"];
-        const int fore = side > 0 ? J["LeftForeArm"] : J["RightForeArm"];
-        const int hand = side > 0 ? J["LeftHand"] : J["RightHand"];
+        const int arm = side > 0 ? J["upperarm_l"] : J["upperarm_r"];
+        const int fore = side > 0 ? J["lowerarm_l"] : J["lowerarm_r"];
+        const int hand = side > 0 ? J["hand_l"] : J["hand_r"];
         if (arm >= 0)
             out.rot[static_cast<std::size_t>(arm)] =
                 axisDeg(f.armDownAxis(side), 78.0f + 1.2f * s);
@@ -350,10 +350,10 @@ void poseIdle(float p, const Frame& f, const Joints& J, PoseFrame& out,
     }
 
     // 脊柱：吸气挺胸（绕 swing 负角 = 向前/挺起），吐气回落
-    const int sp1 = J["Spine1"];
-    const int sp2 = J["Spine2"];
-    const int neck = J["Neck"];
-    const int head = J["Head"];
+    const int sp1 = J["spine_02"];
+    const int sp2 = J["spine_03"];
+    const int neck = J["neck_01"];
+    const int head = J["head"];
     if (sp1 >= 0)
         out.rot[static_cast<std::size_t>(sp1)] = axisDeg(f.swing, -1.4f * s);
     if (sp2 >= 0)
@@ -367,9 +367,9 @@ void poseIdle(float p, const Frame& f, const Joints& J, PoseFrame& out,
 
     // 腿：膝盖微屈 5°（完全绷直的人站着像假人），重心左右移
     for (int side = 1; side >= -1; side -= 2) {
-        const int upLeg = side > 0 ? J["LeftUpLeg"] : J["RightUpLeg"];
-        const int leg = side > 0 ? J["LeftLeg"] : J["RightLeg"];
-        const int foot = side > 0 ? J["LeftFoot"] : J["RightFoot"];
+        const int upLeg = side > 0 ? J["thigh_l"] : J["thigh_r"];
+        const int leg = side > 0 ? J["calf_l"] : J["calf_r"];
+        const int foot = side > 0 ? J["foot_l"] : J["foot_r"];
         const float shift = 0.6f * s2 * static_cast<float>(side);
         if (upLeg >= 0)
             out.rot[static_cast<std::size_t>(upLeg)] = axisDeg(f.swing, shift);
@@ -475,7 +475,7 @@ GaitDir gaitDir(const Frame& f, float deg) {
     g.hipsYaw = deg * 0.30f;
     // ⚠ 腿的摆动轴要**减掉髋的偏置**。
     //
-    // 腿是 Hips 的子节点，轴却按"局部系"给（`axisDeg` 作用在静止局部系
+    // 腿是 pelvis 的子节点，轴却按"局部系"给（`axisDeg` 作用在静止局部系
     // 里）—— 髋转了 `hipsYaw` 之后，整条腿连同它的摆动轴一起被带走。
     // 于是"轴按 deg 给"的结果是脚实际沿 `1.3 × deg` 飞（90° 侧移量出来
     // 121°、180° 倒退量出来 -112°，2026-11-06 实测）。
@@ -505,12 +505,12 @@ GaitDir gaitDir(const Frame& f, float deg) {
 //   时手仍然是沿身体前后摆的，跟着腿一起转过去看着像在"划水"。
 void applyGaitSide(const Frame& f, const Joints& J, PoseFrame& out, int side,
                    const GaitKey& g, float armDown, const GaitDir& d) {
-    const int upLeg = side > 0 ? J["LeftUpLeg"] : J["RightUpLeg"];
-    const int leg = side > 0 ? J["LeftLeg"] : J["RightLeg"];
-    const int foot = side > 0 ? J["LeftFoot"] : J["RightFoot"];
-    const int toe = side > 0 ? J["LeftToeBase"] : J["RightToeBase"];
-    const int arm = side > 0 ? J["LeftArm"] : J["RightArm"];
-    const int fore = side > 0 ? J["LeftForeArm"] : J["RightForeArm"];
+    const int upLeg = side > 0 ? J["thigh_l"] : J["thigh_r"];
+    const int leg = side > 0 ? J["calf_l"] : J["calf_r"];
+    const int foot = side > 0 ? J["foot_l"] : J["foot_r"];
+    const int toe = side > 0 ? J["ball_l"] : J["ball_r"];
+    const int arm = side > 0 ? J["upperarm_l"] : J["upperarm_r"];
+    const int fore = side > 0 ? J["lowerarm_l"] : J["lowerarm_r"];
 
     if (upLeg >= 0)
         out.rot[static_cast<std::size_t>(upLeg)] = axisDeg(d.swing, g.thigh);
@@ -556,7 +556,7 @@ void poseWalk(float p, const Frame& f, const Joints& J, PoseFrame& out,
 
     // 骨盆绕竖直轴转：迈左腿时左侧髋向前；侧移时再叠一个"髋进方向"的
     // 偏置（`d.hipsYaw`，45° 时约 13°、90° 时 27°）。
-    const int hips = J["Hips"];
+    const int hips = J["pelvis"];
     if (hips >= 0)
         out.rot[static_cast<std::size_t>(hips)] =
             axisDeg(f.up, d.hipsYaw + 3.0f * std::sin(w));
@@ -564,8 +564,8 @@ void poseWalk(float p, const Frame& f, const Joints& J, PoseFrame& out,
     // 脊柱反向旋转（抵消骨盆，肩膀与腿反向摆）。这里的抵消量把
     // `d.hipsYaw` 一起抵掉（两节各一半）—— 于是**胸仍然朝身体正前方**，
     // 这正是 UE 侧移段的读法：下半身进了方向，上半身留着。
-    const int sp1 = J["Spine1"];
-    const int sp2 = J["Spine2"];
+    const int sp1 = J["spine_02"];
+    const int sp2 = J["spine_03"];
     if (sp1 >= 0)
         out.rot[static_cast<std::size_t>(sp1)] =
             axisDeg(f.up, -d.hipsYaw * 0.5f - 2.2f * std::sin(w));
@@ -594,7 +594,7 @@ void poseRun(float p, const Frame& f, const Joints& J, PoseFrame& out,
     out.hipsOffset = f.up * (0.042f * (1.0f - std::cos(2.0f * w)) * 0.5f) +
                      d.lat * (0.009f * std::sin(w));
 
-    const int hips = J["Hips"];
+    const int hips = J["pelvis"];
     if (hips >= 0)
         out.rot[static_cast<std::size_t>(hips)] =
             axisDeg(f.up, d.hipsYaw + 5.0f * std::sin(w)) *
@@ -603,10 +603,10 @@ void poseRun(float p, const Frame& f, const Joints& J, PoseFrame& out,
     // 上身前倾 12°（脊柱三节分摊），头抬起来看前方。
     // 前倾的轴跟着**移动方向**转（`d.swing`）：侧移时上身该朝"前进方向"
     // 倾，不是朝身体正前方倾 —— 后者在 90° 侧移时看着像人往斜前方栽。
-    const int sp0 = J["Spine"];
-    const int sp1 = J["Spine1"];
-    const int sp2 = J["Spine2"];
-    const int neck = J["Neck"];
+    const int sp0 = J["spine_01"];
+    const int sp1 = J["spine_02"];
+    const int sp2 = J["spine_03"];
+    const int neck = J["neck_01"];
     if (sp0 >= 0) out.rot[static_cast<std::size_t>(sp0)] = axisDeg(d.swing, -5.0f);
     if (sp1 >= 0)
         out.rot[static_cast<std::size_t>(sp1)] =
@@ -631,7 +631,7 @@ void poseRun(float p, const Frame& f, const Joints& J, PoseFrame& out,
 //
 // 两条硬约束：
 //
-// ① **不做大幅 Hips 上移**。位移是物理的（角色控制器有重力与初速 =
+// ① **不做大幅 pelvis 上移**。位移是物理的（角色控制器有重力与初速 =
 //    0.70 m / 0.75 s），动画再抬一次就变成"跳两倍高"。
 //
 // ② **clip 时长必须等于物理滞空时间**（0.75 s）。之前是 0.9 s，扣掉开头
@@ -667,8 +667,8 @@ void poseJump(float p, const Frame& f, const Joints& J, PoseFrame& out,
 
     // 脊柱：蹬伸时伸展（挺胸），收腿时前倾卷腹（空中抱膝的直觉），
     // 落地时前倾缓冲。
-    const int sp0 = J["Spine"];
-    const int sp1 = J["Spine1"];
+    const int sp0 = J["spine_01"];
+    const int sp1 = J["spine_02"];
     if (sp0 >= 0)
         out.rot[static_cast<std::size_t>(sp0)] =
             axisDeg(f.swing, -16.0f * land + 5.0f * launch - 9.0f * tuck);
@@ -677,11 +677,11 @@ void poseJump(float p, const Frame& f, const Joints& J, PoseFrame& out,
             axisDeg(f.swing, -9.0f * land + 4.0f * launch - 6.0f * tuck);
 
     for (int side = 1; side >= -1; side -= 2) {
-        const int upLeg = side > 0 ? J["LeftUpLeg"] : J["RightUpLeg"];
-        const int leg = side > 0 ? J["LeftLeg"] : J["RightLeg"];
-        const int foot = side > 0 ? J["LeftFoot"] : J["RightFoot"];
-        const int arm = side > 0 ? J["LeftArm"] : J["RightArm"];
-        const int fore = side > 0 ? J["LeftForeArm"] : J["RightForeArm"];
+        const int upLeg = side > 0 ? J["thigh_l"] : J["thigh_r"];
+        const int leg = side > 0 ? J["calf_l"] : J["calf_r"];
+        const int foot = side > 0 ? J["foot_l"] : J["foot_r"];
+        const int arm = side > 0 ? J["upperarm_l"] : J["upperarm_r"];
+        const int fore = side > 0 ? J["lowerarm_l"] : J["lowerarm_r"];
 
         //  thigh：收腿时**大幅前屈**（膝盖往胸口抬），这是"双脚离地"最直观
         //  的信号；蹬伸时轻微后展（0 → 负值 = 腿伸直并略向后）。
@@ -728,8 +728,8 @@ bool generateLocomotionClips(SourceModel& model, const ProcAnimOptions& opt,
         J.byName[model.joints[i].name] = static_cast<int>(i);
 
     // 必需关节：没有它们就生成不出可信的四肢
-    for (const char* need : {"Hips", "LeftUpLeg", "RightUpLeg", "LeftArm",
-                             "RightArm", "LeftFoot", "RightFoot"}) {
+    for (const char* need : {"pelvis", "thigh_l", "thigh_r", "upperarm_l",
+                             "upperarm_r", "foot_l", "foot_r"}) {
         if (!J.has(need)) {
             if (error)
                 *error = std::string("missing_joint '") + need +
@@ -756,8 +756,8 @@ bool generateLocomotionClips(SourceModel& model, const ProcAnimOptions& opt,
     f.up = glm::vec3(0.0f, 0.0f, 1.0f);
     f.down = -f.up;
     {
-        const int foot = J["LeftFoot"];
-        const int toe = J["LeftToeBase"];
+        const int foot = J["foot_l"];
+        const int toe = J["ball_l"];
         glm::vec3 d(0.0f, -1.0f, 0.0f);
         if (foot >= 0 && toe >= 0) {
             glm::vec3 v = skel.pos(toe) - skel.pos(foot);
@@ -825,7 +825,7 @@ bool generateLocomotionClips(SourceModel& model, const ProcAnimOptions& opt,
             const glm::quat yawQ = glm::angleAxis(ds.deg * kPi / 180.0f, f.up);
             const glm::vec3 axis = glm::mat3_cast(yawQ) * f.fwd;
             const SampleProbe p =
-                probeClip(model, f, J, spec, opt, fn, &d, "LeftToeBase", axis);
+                probeClip(model, f, J, spec, opt, fn, &d, "ball_l", axis);
 
             ProcAnimReport::DirProbe dp;
             dp.clip = nm;
@@ -852,31 +852,31 @@ bool generateLocomotionClips(SourceModel& model, const ProcAnimOptions& opt,
     // ---- 自检量 ----
     if (opt.generateWalk) {
         const SampleProbe w = probeClip(model, f, J, walkSpec, opt, &poseWalk,
-                                       nullptr, "LeftToeBase");
+                                       nullptr, "ball_l");
         report->walkFootForwardRange = w.fwdMax - w.fwdMin;
         report->walkFootLift = w.zMax - w.zMin;
         report->walkFootFwdMaxPhase = w.phaseAtFwdMax;
         report->walkSwingFwdVel = w.swingFwdVel;
         const SampleProbe h = probeClip(model, f, J, walkSpec, opt, &poseWalk,
-                                        nullptr, "LeftHand");
+                                        nullptr, "hand_l");
         report->walkHandForwardRange = h.fwdMax - h.fwdMin;
         report->walkHandLateral = h.latAbsMax;
     }
     if (opt.generateRun) {
         const SampleProbe r = probeClip(model, f, J, runSpec, opt, &poseRun,
-                                       nullptr, "LeftToeBase");
+                                       nullptr, "ball_l");
         report->runFootForwardRange = r.fwdMax - r.fwdMin;
         report->runFootLift = r.zMax - r.zMin;
         const SampleProbe rh = probeClip(model, f, J, runSpec, opt, &poseRun,
-                                        nullptr, "LeftHand");
+                                        nullptr, "hand_l");
         report->runHandForwardRange = rh.fwdMax - rh.fwdMin;
         report->runHandLateral = rh.latAbsMax;
     }
     if (opt.generateIdle) {
-        // idle 的"根漂移"= Hips 在整段里的位移范围（应该只有几毫米）
+        // idle 的"根漂移"= pelvis 在整段里的位移范围（应该只有几毫米）
         Skel s2;
         s2.m = &model;
-        const int hips = J["Hips"];
+        const int hips = J["pelvis"];
         std::vector<glm::quat> rot(model.joints.size());
         std::vector<glm::vec3> trans(model.joints.size());
         float lo = 1.0e9f, hi = -1.0e9f, loX = 1.0e9f, hiX = -1.0e9f;
@@ -907,7 +907,7 @@ bool generateLocomotionClips(SourceModel& model, const ProcAnimOptions& opt,
     // 全是 0，也就是**完全静止**，所以 zMax - zAtStart 就是"最多抬离地面多少"。
     if (opt.generateJump) {
         const SampleProbe j = probeClip(model, f, J, jumpSpec, opt, &poseJump,
-                                        nullptr, "LeftToeBase");
+                                        nullptr, "ball_l");
         report->jumpFootLift = j.zMax - j.zAtStart;
         report->jumpFootPeakZ = j.zMax;
     }

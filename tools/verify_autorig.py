@@ -1,21 +1,26 @@
 """验收：一键自动绑骨（P2）—— 用**厂商原厂骨架当标准答案**。
 
-思路：拿一个厂商已经绑好的角色（samba_dancing.fbx，Mixamo 52 骨），
+思路：拿一个厂商已经绑好的角色（`samba_dancing.fbx`，原厂 52 骨），
 先 `--strip-skin` 把骨架/权重/动画全剥掉，变成一个**纯静态网格**；再对它
 跑 `--autorig`。于是我们同时拥有：
 
-  ground truth = 原厂 52 根骨里与自动骨架**同名**的那 23 根的世界坐标
-  prediction   = 自动绑骨算出来的 23 个关节
+  ground truth = 原厂骨架里与自动骨架**同一个关节**的那 22 根的世界坐标
+  prediction   = 自动绑骨算出来的 23 个关节（UE5 Mannequin 骨名）
 
-对比时用**相对 Hips 的向量**，把"枢轴归位带来的整体平移"消掉 —— 骨架
+两侧命名不同是**故意的**：自动骨架出的是 UE 名（`pelvis` / `thigh_l` …），
+原厂资产是它自己的名字，`CORE` 那张对照表就是这两套名字的字典。引擎侧
+已经没有任何地方按原厂名字找骨 —— 这张表只活在本脚本里（它是"被比较的
+一方"的字典，不是方案）。
+
+对比时用**相对 `pelvis` 的向量**，把"枢轴归位带来的整体平移"消掉 —— 骨架
 的好坏本来就只取决于相对几何，绝对位置由实体 transform 决定。
 
 判据：
   R1 绑骨成功      ok=1，23 个关节，全部顶点拿到权重，≤4 影响，归一化残差 < 1e-4
   R2 量测正确      身高 / 臂展 / 半展 与 .vmesh 的 bounds 一致（±1%），
                    朝向（fwdSign）与原厂"踝→趾"的方向一致
-  R3 关节位置      23 根同名骨相对 Hips 的平均误差 < 4 cm、最大 < 10 cm
-  R4 左右对称      Left/Right 的 |横向| 之差 < 5 mm（同一个算法两侧跑）
+  R3 关节位置      22 根对得上原厂的骨相对 pelvis 的平均误差 < 4 cm、最大 < 10 cm
+  R4 左右对称      `*_l` / `*_r` 的 |横向| 之差 < 5 mm（同一个算法两侧跑）
   R5 没有死骨      每根骨至少主导 20 个顶点（一根都不主导 = 骨头在空气里，
                    姿势看不出来，但程序化动画里那条腿会完全不动）
   R6 可被运行时读  产出能被 AssetC --check 通过，且 joints=23 / skinVerts=全部
@@ -54,12 +59,36 @@ RE_INFO_SIZE = re.compile(r"ASSETC\s+size=([\d.]+) x ([\d.]+) x ([\d.]+) m")
 RE_INFO_SKIN = re.compile(r"ASSETC\s+skinVerts=(\d+) / (\d+)")
 RE_INFO_HEADS = re.compile(r"ASSETC\s+joints=(\d+) clips=(\d+)")
 
-# 自动骨架里这 23 根是"有原厂对应物"的
-CORE = ["Hips", "Spine", "Spine1", "Spine2", "Neck", "Head",
-        "LeftShoulder", "LeftArm", "LeftForeArm", "LeftHand",
-        "RightShoulder", "RightArm", "RightForeArm", "RightHand",
-        "LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase",
-        "RightUpLeg", "RightLeg", "RightFoot", "RightToeBase"]
+# 自动骨架的骨名 = **UE5 Mannequin 那套**（`pelvis` / `spine_01` … `ball_r`）。
+#
+# 右边一列是**原厂资产自己的骨名**：`samba_dancing.fbx` 是厂商导出的
+# 一套骨架，本用例拿它当"标准答案"，就必须知道它原始叫什么。这张对照表
+# 是"被比较的一方"的字典，不是引擎方案 —— 引擎里已经没有任何地方按
+# 这些名字找骨了（绑骨产出、程序化动画、重定向层全走 UE 名）。
+CORE = [
+    ("pelvis",     "mixamorig:Hips"),
+    ("spine_01",   "mixamorig:Spine"),
+    ("spine_02",   "mixamorig:Spine1"),
+    ("spine_03",   "mixamorig:Spine2"),
+    ("neck_01",    "mixamorig:Neck"),
+    ("head",       "mixamorig:Head"),
+    ("clavicle_l", "mixamorig:LeftShoulder"),
+    ("upperarm_l", "mixamorig:LeftArm"),
+    ("lowerarm_l", "mixamorig:LeftForeArm"),
+    ("hand_l",     "mixamorig:LeftHand"),
+    ("clavicle_r", "mixamorig:RightShoulder"),
+    ("upperarm_r", "mixamorig:RightArm"),
+    ("lowerarm_r", "mixamorig:RightForeArm"),
+    ("hand_r",     "mixamorig:RightHand"),
+    ("thigh_l",    "mixamorig:LeftUpLeg"),
+    ("calf_l",     "mixamorig:LeftLeg"),
+    ("foot_l",     "mixamorig:LeftFoot"),
+    ("ball_l",     "mixamorig:LeftToeBase"),
+    ("thigh_r",    "mixamorig:RightUpLeg"),
+    ("calf_r",     "mixamorig:RightLeg"),
+    ("foot_r",     "mixamorig:RightFoot"),
+    ("ball_r",     "mixamorig:RightToeBase"),
+]
 
 g_pass = 0
 g_fail = 0
@@ -210,16 +239,15 @@ def main():
         fwd_ok = fwd_ok and toe_err <= 0.02 * vh
     check("R2b 朝向（脚趾方向）判别正确", fwd_ok, detail)
 
-    # ---- R3 关节位置（相对 Hips）----
-    if "Hips" not in ajoints or "mixamorig:Hips" not in gt:
-        check("R3 关节位置误差", False, "缺少 Hips")
+    # ---- R3 关节位置（相对 pelvis）----
+    if "pelvis" not in ajoints or "mixamorig:Hips" not in gt:
+        check("R3 关节位置误差", False, "缺少 pelvis")
     else:
-        a_hips = ajoints["Hips"][0]
+        a_hips = ajoints["pelvis"][0]
         g_hips = gt["mixamorig:Hips"]
         errs = []
         worst = ("-", 0.0)
-        for name in CORE:
-            gname = "mixamorig:" + name
+        for name, gname in CORE:
             if name not in ajoints or gname not in gt:
                 continue
             a = ajoints[name][0]
@@ -231,7 +259,7 @@ def main():
                 worst = (name, e)
         mean_err = sum(errs) / max(len(errs), 1)
         max_err_pos = max(errs) if errs else 0.0
-        check("R3 关节位置误差（相对 Hips，%d 根同名骨）" % len(errs),
+        check("R3 关节位置误差（相对 pelvis，%d 根骨对得上原厂）" % len(errs),
               len(errs) >= 20 and mean_err <= 0.04 and max_err_pos <= 0.10,
               "平均 %.1f mm / 最大 %.1f mm (%s)" %
               (mean_err * 1000, max_err_pos * 1000, worst[0]))
@@ -239,15 +267,16 @@ def main():
     # ---- R4 左右对称 ----
     sym_ok = True
     sym_detail = []
-    for base in ("Shoulder", "Arm", "ForeArm", "Hand", "UpLeg", "Leg",
-                 "Foot", "ToeBase"):
-        ln, rn = "Left" + base, "Right" + base
+    for ln, rn in (("clavicle_l", "clavicle_r"), ("upperarm_l", "upperarm_r"),
+                   ("lowerarm_l", "lowerarm_r"), ("hand_l", "hand_r"),
+                   ("thigh_l", "thigh_r"), ("calf_l", "calf_r"),
+                   ("foot_l", "foot_r"), ("ball_l", "ball_r")):
         if ln not in ajoints or rn not in ajoints:
             continue
         lx = abs(ajoints[ln][0][arm_axis])
         rx = abs(ajoints[rn][0][arm_axis])
         d = abs(lx - rx)
-        sym_detail.append("%s %.1fmm" % (base, d * 1000))
+        sym_detail.append("%s %.1fmm" % (ln.rsplit("_", 1)[0], d * 1000))
         if d > 0.005:
             sym_ok = False
     check("R4 左右对称（|横向| 之差 < 5 mm）", sym_ok, " ".join(sym_detail))

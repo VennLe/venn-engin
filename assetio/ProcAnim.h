@@ -21,11 +21,12 @@
 // 坐标约定（全部从骨架自己推，不假设 ±X / ±Y）
 // ------------------------------------------------------------
 //   up   = +Z（引擎约定）
-//   fwd  = 水平化的 (LeftToeBase - LeftFoot)   ← 脚趾一定朝前
+//   fwd  = 水平化的 (ball_l - foot_l)          ← 脚趾一定朝前
 //   left = normalize(cross(up, fwd))           ← 解剖学左
 //   swingAxis = normalize(cross(down, fwd))    ← 绕它正转 = 肢体向前摆
-// 用脚趾方向求朝向而不是写死 -Y：Mixamo 的人物朝 -Y，Blender 导出的
-// 常常朝 +Y，写死必翻。
+// 用脚趾方向求朝向而不是写死一个轴：同一个网格，有的来源朝 -Y、有的朝 +Y，
+// 写死必翻。骨名同理一律走 UE5 Mannequin 那套（`ball_l` / `foot_l` …），
+// 见 `AutoRig.h` 的"命名"一节。
 // ============================================================
 
 #include "assetio/SourceModel.h"
@@ -69,7 +70,7 @@ struct ProcAnimReport {
     int totalKeys = 0;
 
     // ---- 自检（这是本模块唯一能证明"姿势真的动了、方向没反"的东西）----
-    // walk 一个周期内：左趾尖相对 Hips 的**前向**位移范围、**竖直**抬升范围
+    // walk 一个周期内：左趾尖相对 pelvis 的**前向**位移范围、**竖直**抬升范围
     // 两者的下限由调用方断言（前向 < 3 cm = 没在走 / 方向反了；
     // 抬升 < 2 cm = 腿在地上拖）。符号约定：前向为正 = 朝 fwd。
     float walkFootForwardRange = 0.0f;
@@ -86,7 +87,7 @@ struct ProcAnimReport {
     float runFootForwardRange = 0.0f;
     float runFootLift = 0.0f;
     float walkHandForwardRange = 0.0f;
-    // 手相对 Hips 的**横向**最远距离（m）。
+    // 手相对 pelvis 的**横向**最远距离（m）。
     // 摆臂是绕竖直轴前后转，横向应当基本不变（就是肩宽那点距离）；一旦
     // 明显变大，说明关节被绕错了轴 —— 表现是"跑步时手臂向两边张开像滑翔"，
     // 而从斜后上方看截图，这个错误和"手臂摆到身前"几乎分不出来。
@@ -119,8 +120,8 @@ struct ProcAnimReport {
     //
     // 用户要求"跳跃动画换成双脚抬起地面的那个"。这件事只能靠这个数断言：
     // 从背面截一张静帧，"腿收了"和"腿没动"看起来差不多（膝盖前后摆是
-    // 沿视线方向的），而趾尖相对 Hips 的高度是确定的。
-    // 参考：静止时趾尖在 Hips 下方约 0.89 m；抬到 0.45 以内（即抬高
+    // 沿视线方向的），而趾尖相对 pelvis 的高度是确定的。
+    // 参考：静止时趾尖在 pelvis 下方约 0.89 m；抬到 0.45 以内（即抬高
     // 0.44 m）就是"明显收腿"。
     float jumpFootLift = 0.0f;
     float jumpFootPeakZ = 0.0f;

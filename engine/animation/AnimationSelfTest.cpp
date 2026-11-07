@@ -471,39 +471,39 @@ ecs::TransformComponent& xf(Fixture& f) {
 //     但那是导入器给的，改了不好对照。
 //
 // 姿态：Z-up、朝 −Y、左侧 +X（右手系里的一个人：fwd×up=left）。
-// ⚠ 命名**刻意分成两套**（Mixamo / Rigify）：角色表的价值全在"换一套命名
+// ⚠ 命名**刻意分成两套**（厂商 FBX / Rigify）：角色表的价值全在"换一套命名
 //   还能认出腿"，只测一套等于把那张候选名表当装饰。
 struct HumanoidBoneDef {
-    const char* mixamo;
+    const char* fbx;
     const char* rigify;
     int parent;      // 本表里的下标（-1 = 根）
     glm::vec3 pos;   // 静止世界位置（米）
 };
 
 const HumanoidBoneDef kHumanoidBones[] = {
-    //                        Mixamo 名               Rigify 名      父   世界位置
-    {"mixamorig:Hips",        "hips",                 -1, {0.00f,  0.00f, 0.95f}},
-    {"mixamorig:Spine",       "spine",                 0, {0.00f,  0.00f, 1.05f}},
-    {"mixamorig:Spine2",      "chest",                 1, {0.00f,  0.00f, 1.25f}},
-    {"mixamorig:Neck",        "neck",                  2, {0.00f,  0.00f, 1.48f}},
-    {"mixamorig:Head",        "head",                  3, {0.00f,  0.00f, 1.58f}},
-    {"mixamorig:LeftArm",     "upper_arm.L",           2, {0.20f,  0.00f, 1.42f}},
-    {"mixamorig:LeftForeArm", "forearm.L",             5, {0.20f,  0.00f, 1.15f}},
-    {"mixamorig:LeftHand",    "hand.L",                6, {0.20f,  0.00f, 0.90f}},
-    {"mixamorig:RightArm",    "upper_arm.R",           2, {-0.20f, 0.00f, 1.42f}},
-    {"mixamorig:RightForeArm","forearm.R",             8, {-0.20f, 0.00f, 1.15f}},
-    {"mixamorig:RightHand",   "hand.R",                9, {-0.20f, 0.00f, 0.90f}},
+    //                        厂商 FBX 名             Rigify 名      父   世界位置
+    {"Armature|Hips",        "hips",                 -1, {0.00f,  0.00f, 0.95f}},
+    {"Armature|Spine",       "spine",                 0, {0.00f,  0.00f, 1.05f}},
+    {"Armature|Spine2",      "chest",                 1, {0.00f,  0.00f, 1.25f}},
+    {"Armature|Neck",        "neck",                  2, {0.00f,  0.00f, 1.48f}},
+    {"Armature|Head",        "head",                  3, {0.00f,  0.00f, 1.58f}},
+    {"Armature|LeftArm",     "upper_arm.L",           2, {0.20f,  0.00f, 1.42f}},
+    {"Armature|LeftForeArm", "forearm.L",             5, {0.20f,  0.00f, 1.15f}},
+    {"Armature|LeftHand",    "hand.L",                6, {0.20f,  0.00f, 0.90f}},
+    {"Armature|RightArm",    "upper_arm.R",           2, {-0.20f, 0.00f, 1.42f}},
+    {"Armature|RightForeArm","forearm.R",             8, {-0.20f, 0.00f, 1.15f}},
+    {"Armature|RightHand",   "hand.R",                9, {-0.20f, 0.00f, 0.90f}},
     // 腿：大腿 0.4205 + 小腿 0.4205 = 0.8409，髋高 0.84 → 静止时**几乎
     // 伸直**（真人站着就是这样）。膝往前偏 2 cm 只是为了让极向量有个符号，
     // "要不要下蹲"由 GaitParams::maxCrouch 决定，不靠夹具预留。
-    {"mixamorig:LeftUpLeg",   "thigh.L",               0, {0.10f,  0.00f, 0.92f}},
-    {"mixamorig:LeftLeg",     "shin.L",               11, {0.10f, -0.02f, 0.50f}},
-    {"mixamorig:LeftFoot",    "foot.L",               12, {0.10f,  0.00f, 0.08f}},
-    {"mixamorig:LeftToeBase", "toe.L",                13, {0.10f, -0.12f, 0.03f}},
-    {"mixamorig:RightUpLeg",  "thigh.R",               0, {-0.10f, 0.00f, 0.92f}},
-    {"mixamorig:RightLeg",    "shin.R",               15, {-0.10f,-0.02f, 0.50f}},
-    {"mixamorig:RightFoot",   "foot.R",               16, {-0.10f, 0.00f, 0.08f}},
-    {"mixamorig:RightToeBase","toe.R",                17, {-0.10f,-0.12f, 0.03f}},
+    {"Armature|LeftUpLeg",   "thigh.L",               0, {0.10f,  0.00f, 0.92f}},
+    {"Armature|LeftLeg",     "shin.L",               11, {0.10f, -0.02f, 0.50f}},
+    {"Armature|LeftFoot",    "foot.L",               12, {0.10f,  0.00f, 0.08f}},
+    {"Armature|LeftToeBase", "toe.L",                13, {0.10f, -0.12f, 0.03f}},
+    {"Armature|RightUpLeg",  "thigh.R",               0, {-0.10f, 0.00f, 0.92f}},
+    {"Armature|RightLeg",    "shin.R",               15, {-0.10f,-0.02f, 0.50f}},
+    {"Armature|RightFoot",   "foot.R",               16, {-0.10f, 0.00f, 0.08f}},
+    {"Armature|RightToeBase","toe.R",                17, {-0.10f,-0.12f, 0.03f}},
 };
 
 constexpr int kHumanoidBoneCount =
@@ -528,7 +528,7 @@ std::shared_ptr<assets::Skeleton> makeHumanoidSkeleton(bool rigify,
                    shift)
                 : glm::vec3(0.0f);
         assets::Skeleton::Joint& j = skel->joints[static_cast<std::size_t>(i)];
-        j.name = rigify ? d.rigify : d.mixamo;
+        j.name = rigify ? d.rigify : d.fbx;
         j.parent = d.parent;
         j.restLocal = glm::translate(glm::mat4(1.0f), wp - pp);
         j.invBind = glm::mat4(1.0f);
@@ -1091,7 +1091,7 @@ int runAnimationSelfTest() {
         assets::Skeleton s;
         s.joints.resize(5);
         const char* names[5] = {"hand_l_end", "hand_l", "Head_end",
-                                "mixamorig:Head", "hair1_L"};
+                                "Armature|Head", "hair1_L"};
         for (int i = 0; i < 5; ++i) {
             s.joints[static_cast<size_t>(i)].name = names[i];
             s.joints[static_cast<size_t>(i)].parent = i - 1;
@@ -1104,7 +1104,7 @@ int runAnimationSelfTest() {
         // 但精确命中仍然挑它（包含匹配会先撞上 end 骨）。
         report("find_joint_exact",
                static_cast<double>(s.findJoint("hand_l")), 1.0, 0.0);
-        // 不区分大小写 + 包含：`HEAD` → `mixamorig:Head`（默认标志位含
+        // 不区分大小写 + 包含：`HEAD` → `Armature|Head`（默认标志位含
         // SkipEndTips，所以**跳过**了排在前面的 `Head_end`）
         report("find_joint_substring",
                static_cast<double>(s.findJoint("HEAD")), 3.0, 0.0);
@@ -4923,7 +4923,7 @@ int runAnimationSelfTest() {
     // ================================================================
     //
     // 这一组要证明的四件事，全都不看画面：
-    //   ① **换命名还能认出腿** —— 同一具骨架用 Mixamo / Rigify 两套骨名，
+    //   ① **换命名还能认出腿** —— 同一具骨架用厂商 FBX / Rigify 两套骨名，
     //      解析出的角色下标必须指到同一根骨。候选名表写错一个字，
     //      症状是"膝盖不弯"（小腿被解析成大腿），截图上看不出来。
     //   ② **脚真的不滑** —— 承重期侧向 / 竖直 / 直线偏差都是毫米数，
@@ -4949,7 +4949,7 @@ int runAnimationSelfTest() {
             if (rigR.joint[i] >= 0) ++resolvedR;
         }
         // 19 个角色在夹具里全都有名字对得上的骨。
-        report("gait_rig_mixamo", static_cast<double>(resolvedM), 19.0, 0.0);
+        report("gait_rig_fbx", static_cast<double>(resolvedM), 19.0, 0.0);
         report("gait_rig_rigify", static_cast<double>(resolvedR), 19.0, 0.0);
         // 小腿必须落到 `shin.L`（夹具下标 12），不是 `thigh.L`（11）——
         // "包含匹配"那一派实现会在这里返回 11，然后 IK 把整条腿拉直。

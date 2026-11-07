@@ -74,22 +74,37 @@ struct SliceStats {
     glm::vec3 centroid{0.0f};
 };
 
-// 关节定义表：名字 + 父下标。顺序即 joints 顺序（父恒在子之前，
-// 于是 topoOrder 就是 0..n-1，不需要再排）。
+// 关节定义表：名字 + 父下标。下标递增（父恒在子之前，于是 topoOrder
+// 就是 0..n-1，不需要再排）。
+//
+// 名字 = **UE5 Mannequin 的骨名**（`SK_Mannequin.uasset` 里那套：`pelvis` /
+// `spine_01..03` / `clavicle_l` … `ball_r`）。这一条是整个"UE 方案"的
+// 地基，不是命名口味：
+//   · UE 的动画、Control Rig、挂点、Retarget Manager 全按这套名字找骨；
+//   · 引擎的重定向层（`character/MannequinSkeleton`）的第一候选也是这套。
+// 名字对得上 → `--autorig` 直接产出一具 Mannequin，装配时**不需要改名**，
+// 只追加 UE 表里多出来的 12 根（spine_04/05、neck_02、ik_*、weapon_*）。
+// 名字用的是别家那套（`Hips` / `LeftUpLeg`）→ 每次装配都要整体改名一次，
+// 多一层会错的地方，而且错法是"某根骨没对上、姿势歪一格"，很难在日志里
+// 看出是命名问题。
+//
+// `head_top` 是唯一一根 UE 没有的辅助骨：颅顶需要一根"末端桩"，
+// 否则头顶与头发会被 `head` 那根短骨段拽走。UE 那边靠手工刷权重和 morph
+// 解决，自动绑骨没有那个自由度，所以留着它 —— 重定向时按辅助骨原样保留。
 struct JointDef {
     const char* name;
     int parent;
 };
 
 const JointDef kDefs[] = {
-    {"Hips", -1},          {"Spine", 0},          {"Spine1", 1},
-    {"Spine2", 2},         {"Neck", 3},           {"Head", 4},
-    {"HeadTop_End", 5},    {"LeftShoulder", 3},   {"LeftArm", 7},
-    {"LeftForeArm", 8},    {"LeftHand", 9},       {"RightShoulder", 3},
-    {"RightArm", 11},      {"RightForeArm", 12},  {"RightHand", 13},
-    {"LeftUpLeg", 0},      {"LeftLeg", 15},       {"LeftFoot", 16},
-    {"LeftToeBase", 17},   {"RightUpLeg", 0},     {"RightLeg", 19},
-    {"RightFoot", 20},     {"RightToeBase", 21},
+    {"pelvis", -1},        {"spine_01", 0},       {"spine_02", 1},
+    {"spine_03", 2},       {"neck_01", 3},        {"head", 4},
+    {"head_top", 5},       {"clavicle_l", 3},     {"upperarm_l", 7},
+    {"lowerarm_l", 8},     {"hand_l", 9},         {"clavicle_r", 3},
+    {"upperarm_r", 11},    {"lowerarm_r", 12},    {"hand_r", 13},
+    {"thigh_l", 0},        {"calf_l", 15},        {"foot_l", 16},
+    {"ball_l", 17},        {"thigh_r", 0},        {"calf_r", 19},
+    {"foot_r", 20},        {"ball_r", 21},
 };
 constexpr int kJointCount = static_cast<int>(sizeof(kDefs) / sizeof(kDefs[0]));
 
@@ -237,8 +252,8 @@ bool autoRigHumanoid(SourceModel& model, const AutoRigOptions& opt,
 
     // ---- 解剖比例表（分数 = 身高 H 的占比）----
     //
-    // 这组数字不是拍脑袋：人体测量学的标准比例，并与 Mixamo 原厂骨架
-    // （samba_dancing.fbx 的 52 根骨）逐点核对过 —— 差距都在 1~2 cm。
+    // 这组数字不是拍脑袋：人体测量学的标准比例，并与厂商原厂骨架
+    // （`samba_dancing.fbx` 的 52 根骨）逐点核对过 —— 差距都在 1~2 cm。
     // 每个值后面的括号是"原厂值 / H"，改动时对着它比。
     //
     // ⚠ 这一层只给**纵向**与"够不着网格时"的兜底；只要薄层里有足够
@@ -246,14 +261,14 @@ bool autoRigHumanoid(SourceModel& model, const AutoRigOptions& opt,
     //   强的地方）。
     std::array<glm::vec3, kJointCount> jp{};
 
-    // 躯干链
-    jp[0] = torso(0.552f);   // Hips         (0.552)
-    jp[1] = torso(0.607f);   // Spine        (0.607)
-    jp[2] = torso(0.672f);   // Spine1       (0.672)
-    jp[3] = torso(0.746f);   // Spine2       (0.746)
-    jp[4] = torso(0.829f);   // Neck         (0.829)
-    jp[5] = torso(0.886f);   // Head         (0.886)
-    // HeadTop_End：头顶，用头部薄层的横向位置 + 包围盒顶
+    // 躯干链（括号里是 UE 骨的纵向典型值，改动时对着它比）
+    jp[0] = torso(0.552f);   // pelvis       (0.552)
+    jp[1] = torso(0.607f);   // spine_01     (0.607)
+    jp[2] = torso(0.672f);   // spine_02     (0.672)
+    jp[3] = torso(0.746f);   // spine_03     (0.746)
+    jp[4] = torso(0.829f);   // neck_01      (0.829)
+    jp[5] = torso(0.886f);   // head         (0.886)
+    // head_top：头顶，用头部薄层的横向位置 + 包围盒顶
     {
         jp[6] = torso(0.960f);
         jp[6].z = hi.z;
@@ -299,10 +314,10 @@ bool autoRigHumanoid(SourceModel& model, const AutoRigOptions& opt,
         clavP += fwd * fwdOf(jp[4]);
 
         if (side > 0) {
-            jp[7] = clavP;   // LeftShoulder
-            jp[8] = armP;    // LeftArm
-            jp[9] = elbow;   // LeftForeArm
-            jp[10] = wrist;  // LeftHand
+            jp[7] = clavP;   // clavicle_l
+            jp[8] = armP;    // upperarm_l
+            jp[9] = elbow;   // lowerarm_l
+            jp[10] = wrist;  // hand_l
         } else {
             jp[11] = clavP;
             jp[12] = armP;
@@ -342,7 +357,7 @@ bool autoRigHumanoid(SourceModel& model, const AutoRigOptions& opt,
             // 大腿根：z 固定在髋高，横向用测出来的
             glm::vec3 hip = mid;
             hip += left * (hipLat[k] * static_cast<float>(s));
-            hip.z = lo.z + 0.515f * H;    // 原厂 UpLeg 在 0.515H
+            hip.z = lo.z + 0.515f * H;    // 原厂 thigh 在 0.515H
             hip += fwd * fwdOf(jp[0]);
             jp[upLeg[k]] = hip;
 
@@ -355,7 +370,7 @@ bool autoRigHumanoid(SourceModel& model, const AutoRigOptions& opt,
             jp[foot[k]] = ankle;
 
             // 脚趾：从踝沿朝向前伸 0.07H（原厂：趾根比踝前移 0.126 m / 1.805）。
-            // z 取近地面 —— ToeBase 是"蹬地点"，必须落在脚掌平面上，
+            // z 取近地面 —— ball 是"蹬地点"，必须落在脚掌平面上，
             // 抬到踝高会导致走路时脚尖插不进地面、看起来像踩高跷。
             jp[toe[k]] = ankle + fwd * (0.07f * H);
             jp[toe[k]].z = lo.z + 0.006f * H;
@@ -382,7 +397,7 @@ bool autoRigHumanoid(SourceModel& model, const AutoRigOptions& opt,
     model.invMeshNode = glm::mat4(1.0f);
 
     // ---- ④ 权重 ----
-    // 骨段 = 父关节 → 本关节。Hips 没有父，给它一根很小的竖直"桩"，
+    // 骨段 = 父关节 → 本关节。pelvis 没有父，给它一根很小的竖直"桩"，
     // 否则骨盆那一圈顶点会被三条向外的骨段平分，抬腿时屁股跟着走。
     struct Bone {
         int joint = 0;
@@ -405,8 +420,14 @@ bool autoRigHumanoid(SourceModel& model, const AutoRigOptions& opt,
         b.a = jp[static_cast<std::size_t>(kDefs[i].parent)];
         b.b = jp[static_cast<std::size_t>(i)];
         const std::string nm = kDefs[i].name;
-        if (nm.rfind("Left", 0) == 0) b.leftOnly = true;
-        if (nm.rfind("Right", 0) == 0) b.rightOnly = true;
+        // 左右分区闸门。⚠ 认**后缀** `_l` / `_r`，不是前缀。
+        // UE 的骨名把侧别放在末尾（`thigh_l` / `hand_r`），前缀判定在 UE
+        // 命名下一根都不成立 —— 而闸门失效的症状（抬手时大腿跟着动）
+        // 与"闸门关掉"一模一样：不崩、不报错，只在动画里露馅。
+        if (nm.size() > 2 && nm.compare(nm.size() - 2, 2, "_l") == 0)
+            b.leftOnly = true;
+        if (nm.size() > 2 && nm.compare(nm.size() - 2, 2, "_r") == 0)
+            b.rightOnly = true;
         bones.push_back(b);
     }
 
