@@ -11,9 +11,11 @@
   P0 角色面板打开且认领了模型（`PLAYER-DEFAULT bound`）
   P1 预览视口有矩形（`CHAR-PREVIEW`，非退化）
   P2 叠加层默认开（`preview overlay grid=1 capsule=1 gizmo=1`）
-  P3 预览动画真的在动 —— 点 Walk 后隔 0.45 s 截两张，
+  P3 预览动画真的在动 —— 点一段"行走"clip 后隔 0.45 s 截两张，
      预览矩形内的像素差异占比 ≥ 0.4 %（**这条是"能不能预览动画"的唯一
      硬证据**：时间轴在走 ≠ 模型在动，后者只有像素能证明）
+     clip 名**不写死**：默认角色换过好几轮（alicia 的 `Walk` → UE 的
+     `MF_Unarmed_Walk_Fwd`），按"名字含 walk"挑，挑不到再退到最靠上的一行
   P4 胶囊线框真的画出来了 —— 截图里"绿色占优"的像素 ≥ 120 个
   P5 鼠标点**线框**→ `CHAR-PREVIEW-PICK target=capsule`
   P6 鼠标点**身体**→ `CHAR-PREVIEW-PICK target=model`
@@ -200,6 +202,39 @@ def wait_rect_visible(tap, tag, timeout=8.0):
     return None
 
 
+CLIP_TAG_RE = re.compile(r"\bCHAR-CLIP-(?!KEY-)([^=\s]+)=\(")
+
+
+def wait_clip_row(tap, prefer="walk", timeout=8.0):
+    """等某个动画条目行，返回 ((x0,y0,x1,y1), 名字)，找不到返回 (None, None)。
+
+    ⚠ 不要写死 clip 名（2026-11-07）：默认角色换成 UE 的
+      `SKM_Manny_Simple.glb` 后，20 段 clip 叫 `MF_Unarmed_Walk_Fwd` 之类，
+      原来写死的 `CHAR-CLIP-Walk` 一条都不会打印，于是"点 clip → 预览动起来"
+      这步根本没点下去，P3 稳红在 0.000%。
+    ⚠ 取**最靠上**的一行：clip 列表会滚动，倒序拿到的可能是已滚出视野的那段，
+      点了等于点空白（`verify_character_window` 里踩过同款）。
+    ⚠ 排除 `CHAR-CLIP-KEY-<名字>`（按键槽锚点）：点它等于点"绑键"按钮。
+    """
+    end = time.time() + timeout
+    while time.time() < end:
+        cand = []
+        for line in tap.snapshot():
+            m = CLIP_TAG_RE.search(line)
+            if not m:
+                continue
+            r = tap.last_rect("CHAR-CLIP-" + m.group(1))
+            if not r or (r[2] - r[0]) <= 8.0 or (r[3] - r[1]) <= 8.0:
+                continue
+            cand.append((r, m.group(1)))
+        if cand:
+            hit = [c for c in cand if prefer.lower() in c[1].lower()]
+            pool = hit or cand
+            return min(pool, key=lambda c: c[0][1])
+        time.sleep(0.12)
+    return None, None
+
+
 def grab(hwnd):
     try:
         return capture_client(hwnd)[0].convert("RGB")
@@ -320,18 +355,21 @@ def main():
             time.sleep(0.3)
             click(hwnd, ax, ay)
             time.sleep(0.5)
-        row = wait_rect_visible(tap, "CHAR-CLIP-Walk", 8.0)
+        row, clip_name = wait_clip_row(tap, "walk", 8.0)
         if row:
             rx, ry = center(row)
             click(hwnd, rx, ry)
             time.sleep(0.5)
+        else:
+            print("  没拿到动画条目（CHAR-CLIP-*），P3 会红在 0.000%")
 
         a = grab(hwnd)
         time.sleep(0.45)
         b = grab(hwnd)
         ratio = diff_ratio(a, b, preview)
         check("P3 预览里的模型真的在动（不是定格姿势）", ratio >= 0.004,
-              "像素差异 %.3f%%（阈值 0.4%%）" % (ratio * 100.0))
+              "像素差异 %.3f%%（阈值 0.4%%） clip=%s"
+              % (ratio * 100.0, clip_name or "-"))
         if a is not None:
             a.save(os.path.join(OUT_DIR, "p3_anim_a.png"))
         if b is not None:

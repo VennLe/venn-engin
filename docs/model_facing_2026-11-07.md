@@ -160,6 +160,14 @@ std::string pickDefaultCharacterPath();   // 返回相对 assets 根；全都没
    排第 19，左栏要滚动）。C5e2/C5e3 的语义随之反转：**断言 UE 原始骨架"没有"
    被再重定向**（真跑了会 89→91），**断言不出现** `VMESH-SKEL source=asset`（glb 走
    内嵌骨架）。
+4. **`verify_char_preview.py` 的 P3 写死了 `CHAR-CLIP-Walk`**。默认角色换成 UE 后，
+   20 段 clip 叫 `MF_Unarmed_Walk_Fwd` 之类，`Walk` 一条都不会打印 → "点 clip"
+   根本没点下去 → P3 稳红在 0.000%（**注意别误判成"预览不动了"**：预览本身是
+   好的，修完 P3 实测 23.4%）。改成按"名字含 walk"挑、取最靠上一行、排除
+   `CHAR-CLIP-KEY-`，日志里带上实际点到的 clip 名。
+
+**教训**：默认角色换名/换资产时，把 `tools/verify_*.py` 里所有写死的资产路径、
+clip 名、骨骼数过一遍 —— 它们是踩着旧默认写的，不会自己跟着走。
 
 ---
 
@@ -170,9 +178,12 @@ std::string pickDefaultCharacterPath();   // 返回相对 assets 根；全都没
 | `verify_char_locomotion` | **23 / 0** |
 | `verify_character_window`（注入模型） | PASS |
 | `verify_character_window --no-model`（走 UE 默认角色） | PASS |
+| `verify_char_preview` | **13 / 0**（P3 改按名字挑 clip 后） |
+| `verify_player` / `verify_player_feel` / `verify_player_ground` / `verify_player_jump` | PASS（player 首轮鼠标接管偶发，复跑过） |
 | `verify_player_character` / `verify_procanim` / `verify_model_scale` | 11/0 · 26/0 · PASS |
 | `verify_third_person_camera` / `verify_template_play` / `verify_launcher_create` | PASS |
 | `verify_template_scene` / `verify_layout_drag` / `verify_project_settings` | PASS |
+| `verify_vmesh` / `verify_prefab` / `verify_sceneio` / `verify_drop_to_floor` | PASS |
 | `verify_skin_weights` / `verify_lod` / `check_regression_map` | 7/0 · PASS · PASS |
 | `ANIM-TOTAL` / `MQ-TOTAL` | 486/0 · 52/0 |
 | `verify_gameplay` | PASS（判据从写死 210 改成 `>=210 且 fail=0`） |
@@ -186,6 +197,11 @@ std::string pickDefaultCharacterPath();   // 返回相对 assets 根；全都没
   改成小镇，`terrain/ground/*` 早已是无人引用的样例，闭包正确地把它剔掉了。
   是**期望值过期**，不是打包漏文件。
 - `verify_joints`（16 条）/ `verify_character_import`（1 条）。
+- `verify_mesh_params` / `verify_primitive_roundtrip` —— 编辑器不再打印
+  `MESH-PARAM*` 日志（`现有: []`），疑似 11-05 前后 Inspector 页签过滤改动把
+  Mesh 段挪出了默认页签；两个用例都没等到矩形。**与本次改动无交集**
+  （没动 InspectorPanel），待单独排查。`primitive_roundtrip` 原本会带着未定义
+  变量抛 `UnboundLocalError`，已修成干净判红。
 
 ---
 

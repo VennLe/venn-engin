@@ -140,6 +140,10 @@ def main():
 
     # ============ 阶段 1：加图元、改参数、存盘 ============
     print("[1] 空场景 -> 加 Cube -> 拖 Size -> Ctrl+S")
+    # `size1` 只在"拖 Size 后确实拿到 rebuild 日志"时才有值。拖拽是真实鼠标
+    # 事件，拿不到日志是可能的（比如手柄被浮层盖住）——那种情况下应该干干净净
+    # 判红，而不是带着未定义变量冲进断言抛 UnboundLocalError（2026-11-07 实测）。
+    size1 = None
     proc, tap = launch(exe, scene=TMP_SCENE)
     try:
         hwnd = find_window("Venn Editor")
@@ -210,9 +214,12 @@ def main():
         if prim:
             got = prim.get("size")
             check("落盘的 size 与拖拽后的值一致",
-                  got is not None and abs(float(got) - size1) < 1e-3,
-                  "json=%.4f  期望=%.4f" % (float(got if got is not None else -1),
-                                          size1))
+                  size1 is not None and got is not None
+                  and abs(float(got) - size1) < 1e-3,
+                  "json=%.4f  期望=%s"
+                  % (float(got if got is not None else -1),
+                     "（阶段1没拿到拖拽后的值）" if size1 is None
+                     else "%.4f" % size1))
             check("落盘的 kind 是 cube", prim.get("kind") == "cube",
                   repr(prim))
 
@@ -234,14 +241,16 @@ def main():
             click(hwnd, (hdr[0] + hdr[2]) * 0.5, (hdr[1] + hdr[3]) * 0.5)
             time.sleep(0.6)
 
-        want_key = "builtin/cube/s%.4f" % size1
+        # 阶段 1 没拿到拖拽值时跳过键值比对（否则 `%None` 直接抛 TypeError）。
+        want_key = None if size1 is None else "builtin/cube/s%.4f" % size1
         m = find_line(tap, r"MESH-PARAMS kind=Cube labels=(\S+) key=(\S+)", 10.0)
         check("读盘后仍是 Cube 图元", bool(m),
               m.group(0) if m else "没有 MESH-PARAMS 日志")
         if m:
             check("参数集合已还原", m.group(1) == "Size", m.group(1))
             check("缓存键 = 存档时的值（几何用存档参数重建）",
-                  m.group(2) == want_key, "got=%s want=%s" % (m.group(2), want_key))
+                  want_key is not None and m.group(2) == want_key,
+                  "got=%s want=%s" % (m.group(2), want_key))
     finally:
         stop(proc)
 
