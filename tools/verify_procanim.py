@@ -59,6 +59,9 @@ RE_DIRS = re.compile(r"ASSETC PROCANIM-DIRS n=(\d+) ok=(\d+)")
 RE_DIR = re.compile(r"ASSETC PROCANIM-DIR (\S+) want=([-\d.]+) travel=([-\d.]+) range=([\d.]+) ok=(\d)")
 RE_ANIM = re.compile(r"GAME-ANIM state=(\w+) clip=(\S+)")
 RE_MISS = re.compile(r"GAME-ANIM-MISSING state=(\w+) clip='([^']*)'")
+RE_SPACE2D = re.compile(
+    r"ANIM-SPACE2D rings=(\d+) empty=(\d+) walkAt=([\d.]+) runAt=([\d.]+) "
+    r"clips=(\d+)")
 
 VK_W, VK_SPACE = 0x57, 0x20
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
@@ -140,6 +143,41 @@ class Session:
     def missing(self):
         return {m.group(1) for m in (RE_MISS.search(x) for x in self.text())
                 if m}
+
+    def anim_pairs(self):
+        """按日志顺序的 `(state, clip)` 对。
+
+        `state_seq()` 只留状态名 —— B2/B3/B4 判的是"切没切过去"。要判
+        "切过去之后用的是**哪一段** clip"就必须把 clip 名一起带出来。
+        """
+        out = []
+        for x in self.text():
+            m = RE_ANIM.search(x)
+            if m:
+                out.append((m.group(1), m.group(2)))
+        return out
+
+    def clip_of(self, state):
+        """某状态**最后**一次用的 clip 名（没出现过给空串）。
+
+        取最后一个而不是第一个：切进 walk 的头一帧可能还是 `Idle` 在
+        交叉淡出，只有稳定之后的那个才说明分支走了哪条。
+        """
+        hit = ""
+        for st, cl in self.anim_pairs():
+            if st == state:
+                hit = cl
+        return hit
+
+    def space2d(self):
+        """`ANIM-SPACE2D rings=… clips=…` 那一行 → dict；没有就给 None。"""
+        for x in self.text():
+            m = RE_SPACE2D.search(x)
+            if m:
+                return {"rings": int(m.group(1)), "empty": int(m.group(2)),
+                        "walkAt": float(m.group(3)), "runAt": float(m.group(4)),
+                        "clips": int(m.group(5))}
+        return None
 
     def sprint_bind(self):
         """从 `GAME-INPUT … Sprint=Mouse1 / PadBtn4` 里把冲刺的**主**绑定读回来。
@@ -458,6 +496,29 @@ def main():
 
         sc = os.path.getsize(os.path.join(WORK, "b_walk.png"))
         check("B6 画面有内容（walk 截图非空）", sc > 20000, "%d bytes" % sc)
+
+        # ── B7/B8：二维混合空间在运行时**真的**生效了 ──────────────────
+        #
+        # A 组（自检）验的是"那张表算得对"；这里验的是"运行时真建了表、
+        # 真走了二维分支"。两者缺一不可 —— 表算对但没人建表，或者建了表
+        # 还落回一维，A 组照样全绿而画面还是老动画。45° 那次只选中一段、
+        # 自检红但运行时分不清是哪半出问题，就是吃过这个亏。
+        sp = s.space2d()
+        check("B7 运行时建了二维移动表（rings≥1、无缺样本、≥9 段 clip）",
+              bool(sp) and sp["rings"] >= 1 and sp["empty"] == 0
+              and sp["clips"] >= 9,
+              ("rings=%d empty=%d clips=%d walkAt=%.2f runAt=%.2f"
+               % (sp["rings"], sp["empty"], sp["clips"], sp["walkAt"],
+                  sp["runAt"])) if sp else "日志里没有 ANIM-SPACE2D 行")
+
+        # clip 名本身就是分支的指纹：一维给 `Walk`/`Run`（`LocomotionConfig`
+        # 里的历史别名），二维给 `Walk_Fwd`/`Run_Fwd`。名字一变就说明状态机
+        # 拿到的是二维表的 mainClip，不是老的一维结果 —— 比看画面对得早、
+        # 也比画面稳（截图还得靠人眼分辨前倾几分）。
+        c_walk, c_run = s.clip_of("walk"), s.clip_of("run")
+        check("B8 走/跑用的是方向集（Walk_Fwd / Run_Fwd，不是一维的 Walk / Run）",
+              c_walk == "Walk_Fwd" and c_run == "Run_Fwd",
+              "walk=%s run=%s" % (c_walk or "-", c_run or "-"))
 
     print("\n产物: %s" % WORK)
     print("结果: %s  (%d 通过 / %d 失败)" %

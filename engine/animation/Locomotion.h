@@ -80,6 +80,7 @@
 // ============================================================
 
 #include "animation/BlendSpace.h"
+#include "animation/BlendSpace2D.h"
 #include "ecs/Components.h"
 
 #include <string>
@@ -130,6 +131,22 @@ struct LocomotionConfig {
     // 把它拉进组只会让起步时从"待机循环的中段"开始迈腿）。这一条就是
     // "跑步动作接在走路动作上不垫步"的全部秘密。
     bool blendSyncPhase = true;
+
+    // ---- 二维混合空间（Speed × Direction，2026-11-07）----
+    //
+    // 开着时，地面态改用 `BS_Idle_Walk_Run` 的二维形态：横轴速度、纵轴
+    // **方向**（`moveAngleDeg`，正 = 角色左侧）。样本来自 8 方向集
+    // （`Walk_Fwd` / `Walk_Left` / … 见 `ProcAnim`）。
+    //
+    // 自动退化：资产里找不到 `walkClip + "_Left"` 这类方向样本时，
+    // `makeLocomotionSpace2D` 交回一张空表，代码原地走一维那条路 ——
+    // 所以这个开关对老资产是**无害的**，不需要"先检查资产再打开"。
+    //
+    // ⚠ 真正决定"有没有用"的是调用方给不给方向：本工程默认"角色面朝
+    //   移动方向"（UE 的 `bOrientRotationToMovement=true`），此时相对方向
+    //   恒为 0，永远落在 `_Fwd` 上 —— 二维表白算一遍。方向只在锁视角 /
+    //   侧移时才有意义，那时由调用方按"速度在角色朝向系里的角度"填。
+    bool directional = true;
 
     // ---- 空中三态（UE Jump / Fall / Land）----
     std::string fallClip;      // 下降段；空 = 沿用 jumpClip
@@ -227,6 +244,21 @@ struct LocomotionRuntime {
     std::string groundWalk;
     std::string groundRun;
 
+    // ---- 二维表的缓存（2026-11-07）----
+    //
+    // 键比一维多两样：`skel.clips.size()`（换模型 / 重烤资产后样本集变了）
+    // 与两个环前缀。重建一次要遍历 16 个名字做查找，别每帧来一遍。
+    BlendSpace2D space2d;
+    bool space2dBuilt = false;
+    std::string space2dIdle;
+    std::string space2dWalk;
+    std::string space2dRun;
+    float space2dWalkAt = -1.0f;
+    float space2dRunAt = -1.0f;
+    std::size_t space2dClipCount = 0;
+    int space2dRings = 0;      // 0/1/2 层环（0 = 没有方向集）
+    int space2dSamples = 0;    // 处于"三段及以上"混合的帧数（证明真的在跑）
+
     // 按键强播
     std::string triggerClip;
     float triggerRemain = 0.0f;
@@ -264,6 +296,12 @@ struct LocomotionFrame {
     bool blended = false;
     std::string blendClipName;
     float blendWeight = 1.0f;   // 主段（`stateName` 对应的那段）的权重
+    // 本帧参与混合的段数（2 = 老的一维行为，3/4 = 二维空间）。
+    // 这个是"二维真的在跑"的唯一计数依据 —— `blended` 只说明"在混"。
+    int blendSegments = 0;
+    // 本帧的方向（度，正 = 角色左）与二维表是否在用。
+    float moveAngle = 0.0f;
+    bool space2D = false;
 
     // ---- 步幅匹配（A4）本帧的结果 ----
     // `playbackRate` 是**这一帧真正写进** `speed` 的值（没匹配时 = 1）。
@@ -294,6 +332,10 @@ struct LocomotionFrame {
 //   · `<tag>-ANIM-AIR phase=...`（只在相位翻转时打）
 //   · `<tag>-ANIM-BLENDSPACE ...`（只在主导段变化时打）
 //   · `<tag>-STRIDE ...`（步幅匹配，只在换 clip / 夹持状态变化时打）
+//
+// `moveAngleDeg` = 移动方向在**角色朝向系**里的角度（度，正 = 角色左侧）。
+// 默认 0 = 朝正前方，也就是"角色面朝移动方向"那种模式 —— 与引入二维
+// 混合空间之前逐位一致。锁视角 / 侧移时由调用方按速度算出来传进来。
 LocomotionFrame updateLocomotion(LocomotionRuntime& rt,
                                  ecs::SkinnedMeshComponent& sk,
                                  ecs::AnimatorComponent* an,
@@ -301,7 +343,25 @@ LocomotionFrame updateLocomotion(LocomotionRuntime& rt,
                                  float horizSpeed, bool onGround,
                                  float verticalSpeed, float maxSpeedHint,
                                  float dt, const LocomotionConfig& cfg,
-                                 const char* tag);
+                                 const char* tag, float moveAngleDeg = 0.0f);
+
+// 移动方向在**角色朝向系**里的角度（度，正 = 角色左侧）。
+//
+// `bodyYaw` 是角色的身体朝向（弧度，0 = 朝 +X，增大向左 —— 与
+// `PlayerController` 里 `fwd = (cos yaw, sin yaw)` 同一约定）。
+//
+// 为什么这个函数是**共用**的（而两个应用层各算一次）：
+//   · 运行时拿到的是 `CharacterControllerComponent::bodyYaw`，
+//     编辑器 Play 拿到的是 `TransformComponent::rotation.z` —— 两个来源，
+//     一个公式。各写一份的下场是"编辑器里侧移对、出包反了"，而且这种错
+//     在只测一边的时候完全看不出来。
+//   · UE 的 ABP 也是每帧都算这个（`GetLastVelocity` 投到 actor 旋转系），
+//     **不判模式**：面朝移动方向时它恒为 0，锁视角侧移时是 ±90。判模式
+//     的话就要在两条路径上各判一次，迟早不一致。
+//
+// 速度太小（< 5 cm/s）时返回 0：静止时速度是噪声，把它归一化成某个角度
+// 只会让"刚起步那一帧"从侧面开始迈腿。
+float moveAngleDegFrom(const glm::vec3& velocity, float bodyYaw);
 
 // 强播一段 clip（按键映射 / 脚本调用）。
 //   holdSeconds <= 0 → 用 clip 自己的时长（播完回到状态机）。

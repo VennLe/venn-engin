@@ -2396,8 +2396,18 @@ void RuntimeApp::tickPlayerAnimation(float dt) {
         return;
     }
 
+    // ---- 移动方向（角色朝向系，正 = 左）----
+    //
+    // 与 UE 的 ABP 同一条口径：每帧都算，不判"是不是侧移模式"。面朝移动
+    // 方向时它恒为 0（永远播 `_Fwd`），锁视角侧移时是 ±90。
+    // 有了它，二维混合空间才真的被用到 —— 否则 `ANIM-SPACE2D rings=2`
+    // 打出来一切正常，实际永远只播 `_Fwd`。
+    const float moveAngleDeg =
+        animation::moveAngleDegFrom(v, cc ? cc->bodyYaw : 0.0f);
+
     animation::updateLocomotion(m_playerAnim, *sk, an, skel, hs, onGround,
-                                v.z, maxSpeedHint, dt, cfg, "GAME");
+                                v.z, maxSpeedHint, dt, cfg, "GAME",
+                                moveAngleDeg);
 }
 
 void RuntimeApp::simulate(float dt) {

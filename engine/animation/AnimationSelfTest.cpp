@@ -3,6 +3,7 @@
 // ============================================================
 
 #include "animation/AnimationSelfTest.h"
+#include "animation/BlendSpace2D.h"
 
 #include "animation/AnimatorSystem.h"
 #include "animation/AnimController.h"
@@ -5939,6 +5940,92 @@ int runAnimationSelfTest() {
         } else {
             reportFlag("leader_fallback_rest", false);
         }
+    }
+
+    // ---- 组 E：二维混合空间（Speed × Direction，2026-11-07）----
+    //
+    // 纯 CPU、纯数学：给 8 方向集 + Idle，查几个**已知答案**的点，看挑
+    // 出来的是哪几段、权重多少。这是唯一能证明"二维真的在按方向插值"的
+    // 东西 —— 运行时里方向只影响权重，截图上看不出"侧移偏了 10°"。
+    {
+        std::vector<std::string> names;
+        for (int i = 0; i < kDirCount; ++i) {
+            names.push_back(std::string("Walk") + dirSlotSuffix(i));
+            names.push_back(std::string("Run") + dirSlotSuffix(i));
+        }
+        names.push_back("Idle");
+        names.push_back("Walk");   // 历史别名（逐位 = Walk_Fwd）
+        names.push_back("Run");
+
+        const BlendSpace2D bs =
+            makeLocomotionSpace2D(names, "Idle", "Walk", "Run", 4.5f, 9.0f);
+        report("bs2d_rings", static_cast<double>(bs.ringCount()), 2.0, 0.0);
+
+        auto mainOf = [&](float speed, float deg) {
+            return bs.evaluate(speed, deg).mainClip;
+        };
+        reportFlag("bs2d_fwd", mainOf(4.5f, 0.0f) == "Walk_Fwd");
+        reportFlag("bs2d_left", mainOf(4.5f, 90.0f) == "Walk_Left");
+        reportFlag("bs2d_right", mainOf(4.5f, -90.0f) == "Walk_Right");
+        reportFlag("bs2d_bwd", mainOf(4.5f, 180.0f) == "Walk_Bwd");
+        reportFlag("bs2d_run_tier", mainOf(9.0f, 0.0f) == "Run_Fwd");
+
+        // 速度 0 → 只有 Idle，权重 1（方向不起作用，这才对：站着不动
+        // 没有"往哪走的姿势"）。
+        const Space2DResult rIdle = bs.evaluate(0.0f, 90.0f);
+        report("bs2d_idle_count", static_cast<double>(rIdle.count), 1.0, 0.0);
+        reportFlag("bs2d_idle_only", rIdle.count == 1 && rIdle.mainClip == "Idle");
+        report("bs2d_idle_weight", rIdle.count > 0 ? rIdle.samples[0].weight : -1.0,
+               1.0, 1e-5);
+
+        // 45° 正好是**样本点**（8 方向是等角 45° 网格）→ 只该选出那一段。
+        // 这条断言是在钉"样本网格"本身：有人把样本改成不等角还按 45° 查，
+        // 这里会立刻红。
+        const Space2DResult r45 = bs.evaluate(4.5f, 45.0f);
+        report("bs2d_45_on_sample", static_cast<double>(r45.count), 1.0, 0.0);
+        reportFlag("bs2d_45_clip", r45.mainClip == "Walk_Fwd_Left");
+
+        // 22.5°（样本正中间，走满速）→ Fwd 与 Fwd_Left 各一半。
+        const Space2DResult rHalf = bs.evaluate(4.5f, 22.5f);
+        report("bs2d_halfway_count", static_cast<double>(rHalf.count), 2.0, 0.0);
+        bool twoHalves = rHalf.count == 2;
+        for (int i = 0; i < rHalf.count; ++i)
+            if (std::fabs(rHalf.samples[i].weight - 0.5f) > 1e-4f) twoHalves = false;
+        reportFlag("bs2d_halfway_halves", twoHalves);
+
+        // 22.5° 且速度在 walk/run 正中 → 四段，各 0.25。这是"二维"两个轴
+        // 同时插值的唯一直接证据（一维永远只有两段）。
+        const Space2DResult rMid = bs.evaluate(6.75f, 22.5f);
+        report("bs2d_mid_count", static_cast<double>(rMid.count), 4.0, 0.0);
+        bool quarters = rMid.count == 4;
+        for (int i = 0; i < rMid.count; ++i)
+            if (std::fabs(rMid.samples[i].weight - 0.25f) > 1e-4f) quarters = false;
+        reportFlag("bs2d_mid_quarters", quarters);
+
+        // 任意查询点的权重和必须 = 1（兜底丢样本后要重归一化）。
+        const Space2DResult rAny = bs.evaluate(6.7f, 137.0f);
+        double sumW = 0.0;
+        for (int i = 0; i < rAny.count; ++i) sumW += rAny.samples[i].weight;
+        report("bs2d_weight_sum", sumW, 1.0, 1e-5);
+
+        // 兜底：某方向的样本缺了 → 用该层的 `_Fwd`，权重仍然归一。
+        std::vector<std::string> holey = names;
+        holey.erase(std::remove(holey.begin(), holey.end(),
+                                std::string("Walk_Left")),
+                    holey.end());
+        const BlendSpace2D bsh =
+            makeLocomotionSpace2D(holey, "Idle", "Walk", "Run", 4.5f, 9.0f);
+        const Space2DResult rHole = bsh.evaluate(4.5f, 90.0f);
+        reportFlag("bs2d_missing_fallback",
+                   rHole.count >= 1 && rHole.mainClip == "Walk_Fwd");
+
+        // 只有 `_Fwd` 一个方向 → 这张表不该被当成"能用"（否则日志说在用
+        // 二维、实际方向完全不起作用）。
+        std::vector<std::string> fwdOnly = {"Idle", "Walk", "Walk_Fwd"};
+        const BlendSpace2D bsf =
+            makeLocomotionSpace2D(fwdOnly, "Idle", "Walk", "Run", 4.5f, 9.0f);
+        report("bs2d_fwdonly_rings", static_cast<double>(bsf.ringCount()), 0.0,
+               0.0);
     }
 
     const int failures = g_fail;

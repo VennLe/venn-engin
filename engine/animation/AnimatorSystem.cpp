@@ -979,6 +979,25 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                 sk.blendTimeLocked = false;
             }
 
+            // ---- 3.4b) 额外混合槽的播放头（N 段混合，2026-11-07）----
+            //
+            // 与从属段同一条纪律：没人锁就自己推进，否则"第三段冻在第一帧"，
+            // 混出来的姿势是"两条腿在走、第三条腿站着"。
+            // 每段**各自**的 time 而不是共用 `blendTime`：二维混合里三段
+            // 不一定是同一个步态（Idle 没有步态相位）。
+            for (int s = 0;
+                 s < sk.blendExtraCount &&
+                 s < ecs::SkinnedMeshComponent::kMaxBlendExtra;
+                 ++s) {
+                ecs::SkinnedMeshComponent::BlendExtraSlot& sl = sk.blendExtra[s];
+                const assets::AnimationClip* ec = skel.findClip(sl.clip);
+                if (!ec || ec->duration <= 0.0f) continue;
+                if (!sl.timeLocked && advance && playing) sl.time += dt * speed;
+                if (sl.time >= ec->duration || sl.time < 0.0f)
+                    sl.time = wrapTime(sl.time, ec->duration);
+                sl.timeLocked = false;
+            }
+
             // ---- 3.5) 底座 clip 的事件（B2）----
             //
             // 位置在"推进时间之后、采样之前"。采样要在事件**之后**也无所谓
@@ -1108,6 +1127,62 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                 }
             } else {
                 samplePose(skel, clip, time, m_pose);
+            }
+
+            // ---- 5.0d) 额外混合槽：第 3 段起（N 段混合，2026-11-07）----
+            //
+            // 二维混合空间（Speed × Direction）的一个查询点落在"三角形"里，
+            // 三个顶点各占一份权重 —— `clipName + blendClip` 只装得下两个。
+            // 这里按顺序把第 3..N 段**增量**混进 `base`：
+            //
+            //     acc = 1 - Σextra            // 前两段合起来的份额
+            //     每段 t = w / (acc + w)       // 相对"当前已累计"的比例
+            //     acc += w
+            //
+            // 为什么写成增量而不是"采全部再按权重加权平均"：加权平均需要
+            // N 份姿势同时在场（内存 ×N + 一遍额外遍历），而增量只需要
+            // **一份**临时姿势；顺序混的结果与加权平均等价（凸组合的结合
+            // 律），差别只在浮点误差。
+            //
+            // ⚠ 复用 `m_poseFrom` 当临时姿势 —— 它在上面两条分支里刚用完
+            //   （fade / 混合空间的另一段），之后到函数结束没人再读。**不要**
+            //   在这段后面再加"还要用 m_poseFrom"的逻辑，那会读到第 N 段的
+            //   采样结果。
+            // ⚠ 只在 `blending()` 成立时生效：额外槽的份额是
+            //   `1 - Σextra`，没有"前两段"就没有这个基准。
+            if (sk.blending() && sk.blendExtraCount > 0) {
+                const int maxSlots = ecs::SkinnedMeshComponent::kMaxBlendExtra;
+                if (sk.blendExtraCount > maxSlots && !sk.blendExtraWarned) {
+                    VK_LOG_WARN("ANIM-BLEND extra slots %d > %d, 多余的槽被忽略",
+                                sk.blendExtraCount, maxSlots);
+                    sk.blendExtraWarned = true;
+                }
+                const int n = std::min(sk.blendExtraCount, maxSlots);
+                float extraSum = 0.0f;
+                for (int s = 0; s < n; ++s)
+                    extraSum += std::clamp(sk.blendExtra[s].weight, 0.0f, 1.0f);
+                // 前两段的份额。夹一个下限：权重写歪（Σextra 接近 1）时
+                // 不要让主段被压成 0 —— "人完全不动"比"比例不太对"难查。
+                float acc = std::clamp(1.0f - extraSum, 1.0e-3f, 1.0f);
+                int mixed = 0;
+                for (int s = 0; s < n; ++s) {
+                    const ecs::SkinnedMeshComponent::BlendExtraSlot& sl =
+                        sk.blendExtra[s];
+                    const float w = std::clamp(sl.weight, 0.0f, 1.0f);
+                    if (w <= 1.0e-4f || sl.clip.empty()) continue;
+                    const assets::AnimationClip* ec = skel.findClip(sl.clip);
+                    if (!ec) continue;
+                    samplePose(skel, ec, sl.time, m_poseFrom);
+                    const float t = w / (acc + w);
+                    blendPose(*base, m_poseFrom, t, m_poseMix);
+                    base = &m_poseMix;
+                    acc += w;
+                    ++mixed;
+                }
+                if (mixed > 0) {
+                    m_blendedThisTick = true;
+                    ++blending;
+                }
             }
 
             // ---- 5.4) NLA（R9）----

@@ -4613,10 +4613,18 @@ void EditorApp::runPlayers(float dt) {
                 } else {
                     // 竖直速度：空中相位（Jump / Fall / Land）靠它的符号分。
                     // 落地后 `velocityZ` 是 0 → 归 ground，不会误报成 falling。
+                    // 移动方向：速度在**身体朝向系**里的角度。编辑器的
+                    // 身体朝向就是实体变换的 Z 欧拉角（Z-up，见
+                    // `TransformComponent::localMatrix` 的旋转顺序）。
+                    const glm::vec3 velWorld =
+                        dt > 0.0f ? (tc->position - posBefore) / dt
+                                  : glm::vec3(0.0f);
+                    const float moveAngleDeg = animation::moveAngleDegFrom(
+                        velWorld, tc->rotation.z);
                     animation::updateLocomotion(
                         m_playerLoco[e.id], *sk, an2, *sk->model->skeleton, hs,
                         pc->onGround, pc->velocityZ, pc->moveSpeed, dt, cfg,
-                        "EDIT");
+                        "EDIT", moveAngleDeg);
                 }
             }
         }

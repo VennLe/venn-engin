@@ -243,6 +243,53 @@ struct SkinnedMeshComponent {
                blendWeight > 1.0e-4f && blendWeight < 1.0f - 1.0e-4f;
     }
 
+    // ---------------- 额外混合槽（N 段混合，2026-11-07）----------------
+    //
+    // 上面那组只容得下**两段**。二维混合空间（UE 的 `BS_Idle_Walk_Run`：
+    // 横轴 Speed、纵轴 Direction）在三角形内部要**三段**权重 —— 8 方向集
+    // 加上 Idle 一共 9 个样本，任何查询点都落在某个三角形里，三个顶点各占
+    // 一份。截断成 top-2 再归一化能用，但误差正好出在三角形中心（最多丢
+    // 1/3 权重），而那里恰好是"纯侧移"与"斜前移"的正中间 —— 也就是玩家
+    // 最常按的那个方向。所以这里补的是"够用就好"的第三段，不是通用权重表。
+    //
+    // 语义：`blendExtra[0..blendExtraCount)` 是**第 3 段起**的样本，权重是
+    // **绝对值**，调用方保证
+    //     blendWeight + (1 - blendWeight) + Σ extra.weight == 1
+    // 也就是"两段的份额 = 1 - Σextra"。采样层按顺序增量混入：
+    //     acc = 1 - Σextra;   每段 t = w / (acc + w),  acc += w
+    // 于是结果**始终是凸组合**：权重写歪了只会让某一段的比例不对，不会让
+    // 角色变瘦、变亮或缩成一团 —— 这是刻意选的容错方式，因为"姿势缩水"
+    // 那种症状几乎不可能从截图上联想到"权重没归一化"。
+    //
+    // ⚠ 只在 `blending()` 成立时生效（额外槽要求至少有第二段）。fade 过渡
+    //   期间**不生效** —— 一次性过渡混三段只会让切换变糊，没有收益。
+    // ⚠ 不进存档（同 fadeFrom* / blendClip：这是"这一帧正在发生的事"）。
+    // ⚠ 上限 `kMaxBlendExtra`（+ 主段/从属段 = 最多 5 段）。超出的槽一律
+    //   忽略，并且只 WARN 一次 —— 静默截断的话，"为什么第 4 段没生效"会
+    //   变成一个只能靠读代码回答的问题。
+    static constexpr int kMaxBlendExtra = 3;
+    struct BlendExtraSlot {
+        std::string clip;
+        float weight = 0.0f;
+        // 该段自己的播放头。二维混合里三段不一定是同一个步态（Idle 没有
+        // 步态相位），所以**不能**共用 `blendTime`。
+        float time = 0.0f;
+        // 上层这一帧写过 time → 采样层不再自己推进（与 blendTimeLocked
+        // 同一条理由：加两次 dt，相位就永远差一帧）。
+        bool timeLocked = false;
+    };
+    BlendExtraSlot blendExtra[kMaxBlendExtra];
+    int blendExtraCount = 0;
+    bool blendExtraWarned = false;
+
+    // 清掉额外槽（回到纯两段）。任何"退出二维混合"的路径都该调它，否则
+    // 第三段会一直挂在那儿参与混合（症状：停下之后人还有 10% 在侧移）。
+    void clearBlendExtra() {
+        for (int i = 0; i < blendExtraCount && i < kMaxBlendExtra; ++i)
+            blendExtra[i].clip.clear();
+        blendExtraCount = 0;
+    }
+
     // ---------------- 主姿势（Leader pose，2026-11-05）----------------
     //
     // 模块化角色：身体 / 头发 / 衣服是**几个独立的 Model**，各带一份同名

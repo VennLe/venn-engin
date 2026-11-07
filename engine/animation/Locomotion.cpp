@@ -89,6 +89,45 @@ const BlendSpace1D& groundSpaceFor(LocomotionRuntime& rt,
     return rt.ground;
 }
 
+// 二维表（Speed × Direction）。与一维表同一套缓存纪律：键变了才重建。
+//
+// 返回 nullptr = 这张表用不了（资产里没有方向集 / 配置关掉了），调用方
+// 原地走一维那条路。**"用不了"不是错误**：老资产只有朝前的那一段，二维
+// 插值在它上面会退化成"永远播 Fwd"，那还不如老老实实走一维。
+const BlendSpace2D* space2dFor(LocomotionRuntime& rt,
+                               const LocomotionConfig& cfg,
+                               const assets::Skeleton& skel, float walkAt,
+                               float runAt) {
+    if (!cfg.directional) return nullptr;
+    const std::size_t nClips = skel.clips.size();
+    if (!rt.space2dBuilt || rt.space2dWalkAt != walkAt ||
+        rt.space2dRunAt != runAt || rt.space2dIdle != cfg.idleClip ||
+        rt.space2dWalk != cfg.walkClip || rt.space2dRun != cfg.runClip ||
+        rt.space2dClipCount != nClips) {
+        std::vector<std::string> names;
+        names.reserve(nClips);
+        for (const assets::AnimationClip& c : skel.clips) names.push_back(c.name);
+        rt.space2d = makeLocomotionSpace2D(names, cfg.idleClip, cfg.walkClip,
+                                           cfg.runClip, walkAt, runAt);
+        rt.space2dBuilt = true;
+        rt.space2dWalkAt = walkAt;
+        rt.space2dRunAt = runAt;
+        rt.space2dIdle = cfg.idleClip;
+        rt.space2dWalk = cfg.walkClip;
+        rt.space2dRun = cfg.runClip;
+        rt.space2dClipCount = nClips;
+        rt.space2dRings = rt.space2d.ringCount();
+        // 只在换资产 / 换配置时建一次表 → 这一行就是"二维到底有没有生效"
+        // 的锚点。`rings=0` 说明资产里没有方向集（不是配置写错）。
+        VK_LOG_INFO("ANIM-SPACE2D rings=%d empty=%d walkAt=%.2f runAt=%.2f "
+                    "clips=%d",
+                    rt.space2dRings, rt.space2d.empty() ? 1 : 0,
+                    static_cast<double>(walkAt), static_cast<double>(runAt),
+                    static_cast<int>(nClips));
+    }
+    return rt.space2dRings > 0 ? &rt.space2d : nullptr;
+}
+
 // 换 clip 时"量自然步速"的入口。
 //
 // 三级优先：配置覆盖（明确知道这段多少）→ 从 clip 里量 → 0（放弃匹配）。
@@ -142,6 +181,20 @@ float nominalSpeedFor(LocomotionRuntime& rt, const assets::Skeleton& skel,
 
 } // namespace
 
+// ⚠ 这个函数必须在**匿名 namespace 之外**：它在头文件里声明、被
+// `runtime/RuntimeApp.cpp` 与 `editor/EditorApp.cpp` 调用。放进匿名
+// namespace 的话是内部链接 —— 编译能过、链接报 undefined reference，
+// 而 MinGW 的 collect2 在这里只吐一行 "ld returned 1"（完整报错要直接调
+// ld 才看得到），查起来非常费时。
+float moveAngleDegFrom(const glm::vec3& velocity, float bodyYaw) {
+    const glm::vec3 v(velocity.x, velocity.y, 0.0f);
+    if (glm::length(v) < 0.05f) return 0.0f;
+    const glm::vec3 fwd(std::cos(bodyYaw), std::sin(bodyYaw), 0.0f);
+    const glm::vec3 left(-std::sin(bodyYaw), std::cos(bodyYaw), 0.0f);
+    return std::atan2(glm::dot(v, left), glm::dot(v, fwd)) *
+           57.29577951308232f;
+}
+
 LocomotionFrame updateLocomotion(LocomotionRuntime& rt,
                                  ecs::SkinnedMeshComponent& sk,
                                  ecs::AnimatorComponent* an,
@@ -149,7 +202,7 @@ LocomotionFrame updateLocomotion(LocomotionRuntime& rt,
                                  float horizSpeed, bool onGround,
                                  float verticalSpeed, float maxSpeedHint,
                                  float dt, const LocomotionConfig& cfg,
-                                 const char* tag) {
+                                 const char* tag, float moveAngleDeg) {
     LocomotionFrame f;
     const char* t = (tag && tag[0]) ? tag : "GAME";
 
@@ -202,6 +255,12 @@ LocomotionFrame updateLocomotion(LocomotionRuntime& rt,
     std::string want;
     std::string other;      // 混合的另一段（空 = 只播一段）
     float wMain = 1.0f;     // `want` 的权重
+    // ---- 额外混合槽（二维空间才用得到，2026-11-07）----
+    // 第 3/4 段。上限 2 是因为 `Space2DResult::kMaxSamples = 4`，而
+    // `SkinnedMeshComponent` 那边总共能放 5 段（主段 + 从属段 + 3 个额外槽）。
+    std::string extraClip[2];
+    float extraWeight[2] = {0.0f, 0.0f};
+    int extraN = 0;
     bool wantLoop = true;
     float walkAt = 0.0f;
     float runAt = 0.0f;
@@ -236,6 +295,47 @@ LocomotionFrame updateLocomotion(LocomotionRuntime& rt,
                 f.stateName = kName[0];
                 return f;
             }
+            // ---- 二维优先（Speed × Direction，2026-11-07）----
+            //
+            // 有方向集就走二维；没有就走下面的一维。两条路**共用**后面的
+            // 状态机 / 淡入 / 步幅匹配 —— 差别只在"这一帧挑哪几段、各占
+            // 多少权重"。所以这里不是 if/else 二选一的两套逻辑，只是
+            // "填 want / other / extraN"的两种填法。
+            bool picked2D = false;
+            if (const BlendSpace2D* bs2 =
+                    space2dFor(rt, cfg, skel, walkAt, runAt)) {
+                const Space2DResult r2 = bs2->evaluate(horizSpeed, moveAngleDeg);
+                if (r2.count > 0) {
+                    // 按权重降序：第 1 段是主段、第 2 段进 `other`、其余
+                    // 进额外槽。二维空间的权重天然最多 4 段（两层 × 两侧）。
+                    int idx[Space2DResult::kMaxSamples];
+                    for (int i = 0; i < r2.count; ++i) idx[i] = i;
+                    std::sort(idx, idx + r2.count, [&](int a, int b) {
+                        return r2.samples[a].weight > r2.samples[b].weight;
+                    });
+                    want = r2.samples[idx[0]].clip;
+                    state = r2.slot;
+                    wMain = r2.samples[idx[0]].weight;
+                    f.moveAngle = r2.angleDeg;
+                    f.space2D = true;
+                    // 迟滞：与一维同一条纪律（见下面那段长注释）。二维里
+                    // "在混"是常态，所以只看**第二段**的权重够不够进门限。
+                    const bool wasBlending = !sk.blendClip.empty();
+                    const float enterWeight = wasBlending ? 0.005f : 0.03f;
+                    if (r2.count > 1 &&
+                        r2.samples[idx[1]].weight >= enterWeight) {
+                        other = r2.samples[idx[1]].clip;
+                        for (int i = 2; i < r2.count && extraN < 2; ++i) {
+                            if (r2.samples[idx[i]].weight <= 1.0e-4f) continue;
+                            extraClip[extraN] = r2.samples[idx[i]].clip;
+                            extraWeight[extraN] = r2.samples[idx[i]].weight;
+                            ++extraN;
+                        }
+                    }
+                    if (!want.empty()) picked2D = true;
+                }
+            }
+            if (!picked2D) {
             const BlendResult br = bs.evaluate(horizSpeed);
             // 主段 = 权重 >= 0.5 的那一边。`state` 取它的**语义槽**，于是
             // 日志里的 `state=idle|walk|run` 与硬切时代逐字一致（老脚本里
@@ -264,6 +364,7 @@ LocomotionFrame updateLocomotion(LocomotionRuntime& rt,
             const float enterWeight = wasBlending ? 0.005f : 0.03f;
             if (br.lo != br.hi && otherWeight >= enterWeight)
                 other = bs.sample(otherIdx).clip;
+            }   // if (!picked2D)
         }
     } else {
         state = 3;
@@ -301,6 +402,7 @@ LocomotionFrame updateLocomotion(LocomotionRuntime& rt,
         }
         want.clear();
         other.clear();
+        extraN = 0;
     }
     if (want.empty()) return f;
 
@@ -412,29 +514,62 @@ LocomotionFrame updateLocomotion(LocomotionRuntime& rt,
     // 结构性的排除：不在空中、且不是同一段。
     const bool groundBlend = (phase == kAirGround) && !other.empty() &&
                              other != mainClip;
+    const float mainDurAll = clipDuration(skel, mainClip);
     if (groundBlend) {
         sk.blendClip = other;
         sk.blendWeight = std::clamp(wMain, 0.0f, 1.0f);
         if (cfg.blendSyncPhase) {
-            const float mainDur = clipDuration(skel, mainClip);
             const float otherDur = clipDuration(skel, other);
-            if (mainDur > 0.0f && otherDur > 0.0f) {
+            if (mainDurAll > 0.0f && otherDur > 0.0f) {
                 // 从属段的采样时刻 = 主段相位 × 从属段时长。用**归一化
                 // 相位**而不是时间，是因为两段时长不同（Walk 1.03 s /
                 // Run 0.63 s）—— 直接对齐秒数会让两段永远差一圈。
-                sk.blendTime = phaseOf(mainTime, mainDur) * otherDur;
+                sk.blendTime = phaseOf(mainTime, mainDurAll) * otherDur;
                 sk.blendTimeLocked = true;   // 别再让采样层加一次 dt
             }
         }
+
+        // ---- 额外槽：二维空间的第 3/4 段（2026-11-07）----
+        //
+        // 每次**整组重写**，不是增量改：权重是每帧重算的，留着上一帧的
+        // 槽意味着"某一段以旧权重继续参与"，症状是侧移松开后方向还偏着。
+        sk.clearBlendExtra();
+        const int nExtra = std::min(
+            extraN, static_cast<int>(ecs::SkinnedMeshComponent::kMaxBlendExtra));
+        for (int i = 0; i < nExtra; ++i) {
+            ecs::SkinnedMeshComponent::BlendExtraSlot& sl = sk.blendExtra[i];
+            sl.clip = extraClip[i];
+            sl.weight = std::clamp(extraWeight[i], 0.0f, 1.0f);
+            sl.time = 0.0f;
+            sl.timeLocked = false;
+            // Idle 不参与相位同步：它没有步态相位，硬对齐只会让"起步那
+            // 一下从待机循环的中段开始"（一维混合空间里也把 idle 排除在
+            // 同步组之外，同一条理由）。
+            if (cfg.blendSyncPhase && extraClip[i] != cfg.idleClip &&
+                mainDurAll > 0.0f) {
+                const float d = clipDuration(skel, extraClip[i]);
+                if (d > 0.0f) {
+                    sl.time = phaseOf(mainTime, mainDurAll) * d;
+                    sl.timeLocked = true;
+                }
+            }
+        }
+        sk.blendExtraCount = nExtra;
+
         f.blended = true;
         f.blendClipName = other;
         f.blendWeight = sk.blendWeight;
+        f.blendSegments = 2 + nExtra;
+        if (nExtra > 0) ++rt.space2dSamples;
         ++rt.blendSamples;
     } else {
         // 不混就**清干净**：留着旧的 `blendClip` 会让下一帧的采样把一段
         // 无关动画混进来（症状是"落地后腿上还挂着走路的抽动"）。
         sk.blendClip.clear();
         sk.blendWeight = 1.0f;
+        // 额外槽同理，而且要显式清：采样层只在 `blending()` 成立时才读
+        // 额外槽，但留着它们会让下一次进入混合时**先多混一帧旧方向**。
+        sk.clearBlendExtra();
     }
 
     // ---- 8) 步幅匹配（A4）：把移动速度翻译成播放速率 ----
