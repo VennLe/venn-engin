@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -657,22 +658,126 @@ std::vector<SourceJoint> buildSkeleton(const ufbx_skin_deformer& skin,
     return joints;
 }
 
+// ------------------------------------------------------------ 骨架（无 skin）
+//
+// UE 把 `MM_Idle` / `MF_Unarmed_Walk_*` 这类 **AnimSequence** 导出成 FBX 时，
+// 文件里**只有骨架节点和动画曲线** —— 没有网格，也就没有 `skin_deformer`。
+// 原来这条链只认 `skin.clusters` 来定"哪些节点是骨"，于是**一条纯动画 FBX
+// 会被判成 `no mesh found in file` 直接丢掉**。症状不是报错，而是
+// "导了 20 段动画，一段也进不来"。
+//
+// 这里的选骨规则与 `buildSkeleton` 同构，只把"谁是骨"换成
+// **被动画驱动的节点**（`anim_layer.anim_props[].element`）：
+//   · UE 导出的动画 FBX 里节点树就是骨架本身，没有别的几何节点；
+//   · 仍然排除 root / mesh / light / camera，防止混进场景辅助节点；
+//   · `anim_props` 一条都没有时（极老的 FBX）退化成"所有非几何节点都算骨"，
+//     宁可多收几根辅助节点，也好过整段动画读不进来。
+struct AnimOnlySkeleton {
+    std::vector<SourceJoint> joints;
+    std::vector<int> topoOrder;
+    std::vector<const ufbx_node*> boneNodes;   // 与 joints 同下标
+};
+
+AnimOnlySkeleton buildSkeletonFromAnimNodes(const ufbx_scene& scene) {
+    AnimOnlySkeleton out;
+
+    // ---- 1. 收集被动画驱动的 element ----
+    std::unordered_set<const ufbx_element*> driven;
+    for (std::size_t s = 0; s < scene.anim_stacks.count; ++s) {
+        const ufbx_anim_stack* stack = scene.anim_stacks.data[s];
+        if (!stack || !stack->anim) continue;
+        for (std::size_t l = 0; l < stack->anim->layers.count; ++l) {
+            const ufbx_anim_layer* layer = stack->anim->layers.data[l];
+            if (!layer) continue;
+            for (std::size_t p = 0; p < layer->anim_props.count; ++p)
+                driven.insert(layer->anim_props.data[p].element);
+        }
+    }
+
+    // ---- 2. 选节点 ----
+    for (std::size_t i = 0; i < scene.nodes.count; ++i) {
+        const ufbx_node* n = scene.nodes.data[i];
+        if (!n || n->is_root) continue;
+        if (n->mesh || n->light || n->camera) continue;
+        if (!driven.empty() && driven.find(&n->element) == driven.end()) continue;
+        out.boneNodes.push_back(n);
+    }
+
+    const int n = static_cast<int>(out.boneNodes.size());
+    if (n == 0) return out;
+
+    // ---- 3. 世界矩阵 → restLocal / invBind ----
+    //
+    // 与 `buildSkeleton` 同一条理由：用 `node_to_world` 而不是
+    // `node_to_parent` 链乘。轴/单位换算被 ufbx 烘进 node_to_world，
+    // 自己链乘会漏掉 root 那层的调整（"静止姿势蜷成一团"那颗雷）。
+    std::vector<glm::mat4> W(static_cast<std::size_t>(n), glm::mat4(1.0f));
+    out.joints.resize(static_cast<std::size_t>(n));
+    std::unordered_map<const ufbx_node*, int> nodeToJoint;
+    for (int j = 0; j < n; ++j) {
+        const ufbx_node* b = out.boneNodes[static_cast<std::size_t>(j)];
+        W[static_cast<std::size_t>(j)] = toGlm(b->node_to_world);
+        nodeToJoint[b] = j;
+        SourceJoint& J = out.joints[static_cast<std::size_t>(j)];
+        J.name = b->name.length ? str(b->name) : ("bone" + std::to_string(j));
+        J.parent = -1;
+        J.invBind = glm::inverse(W[static_cast<std::size_t>(j)]);
+        J.externalChain = glm::mat4(1.0f);
+    }
+
+    for (int j = 0; j < n; ++j) {
+        const ufbx_node* p = out.boneNodes[static_cast<std::size_t>(j)]->parent;
+        while (p) {
+            const auto it = nodeToJoint.find(p);
+            if (it != nodeToJoint.end()) {
+                out.joints[static_cast<std::size_t>(j)].parent = it->second;
+                break;
+            }
+            p = p->parent;
+        }
+    }
+
+    for (int j = 0; j < n; ++j) {
+        const int p = out.joints[static_cast<std::size_t>(j)].parent;
+        out.joints[static_cast<std::size_t>(j)].restLocal =
+            (p >= 0) ? glm::inverse(W[static_cast<std::size_t>(p)]) *
+                           W[static_cast<std::size_t>(j)]
+                     : W[static_cast<std::size_t>(j)];
+    }
+
+    // ---- 4. 拓扑序（父先于子）：多趟扫描，怕坏数据有环 ----
+    out.topoOrder.clear();
+    out.topoOrder.reserve(static_cast<std::size_t>(n));
+    std::vector<bool> done(static_cast<std::size_t>(n), false);
+    for (int pass = 0; pass < n; ++pass) {
+        bool progressed = false;
+        for (int j = 0; j < n; ++j) {
+            if (done[static_cast<std::size_t>(j)]) continue;
+            const int p = out.joints[static_cast<std::size_t>(j)].parent;
+            if (p < 0 || done[static_cast<std::size_t>(p)]) {
+                done[static_cast<std::size_t>(j)] = true;
+                out.topoOrder.push_back(j);
+                progressed = true;
+            }
+        }
+        if (!progressed) break;
+    }
+    for (int j = 0; j < n; ++j)
+        if (!done[static_cast<std::size_t>(j)]) out.topoOrder.push_back(j);
+
+    return out;
+}
+
 // ------------------------------------------------------------ 动画
 std::vector<SourceClip> extractAnimations(const ufbx_scene& scene,
-                                          const ufbx_skin_deformer& skin,
-                                          const std::vector<SourceJoint>& joints,
+                                          const std::vector<const ufbx_node*>& boneNode,
                                           std::vector<std::string>* notes) {
     std::vector<SourceClip> clips;
     // 已收下 clip 的 (名字, 时长)，供重名去重判据用（见 ClipDedup.h）
     std::vector<std::pair<std::string, float>> keptClips;
     const float kFps = 30.0f;   // 与 FbxLoader 一致：逐帧重采样成固定帧率
 
-    const int nJoints = static_cast<int>(joints.size());
-    std::vector<const ufbx_node*> boneNode(static_cast<std::size_t>(nJoints), nullptr);
-    for (int j = 0; j < nJoints && j < static_cast<int>(skin.clusters.count); ++j) {
-        const ufbx_skin_cluster* cl = skin.clusters.data[j];
-        boneNode[static_cast<std::size_t>(j)] = cl ? cl->bone_node : nullptr;
-    }
+    const int nJoints = static_cast<int>(boneNode.size());
     std::unordered_map<const ufbx_node*, int> boneSet;
     for (int j = 0; j < nJoints; ++j)
         if (boneNode[static_cast<std::size_t>(j)])
@@ -834,9 +939,14 @@ SourceModel importFbx(const std::string& absPath, const ImportOptions& opt,
     const fs::path fbxDir = fs::path(absPath).parent_path();
 
     // ---- 1. 找 skin（一个 FBX 通常只有一个骨架）----
+    //
+    // 没有 skin 时退到"纯动画 FBX"那条路：UE 的 AnimSequence 导出就是这种
+    // 文件（只有骨架节点 + 曲线）。两条路产出的 `joints` 结构完全一样，
+    // 后面的动画采样完全共用 —— 区别只在"谁是骨"的判定。
     const ufbx_skin_deformer* skinForAnim = nullptr;
     std::vector<SourceJoint> joints;
     std::vector<int> topo;
+    std::vector<const ufbx_node*> boneForAnim;   // 与 joints 同下标
     {
         for (std::size_t i = 0; i < scene->meshes.count; ++i) {
             const ufbx_mesh* meshPtr = scene->meshes.data[i];
@@ -845,7 +955,21 @@ SourceModel importFbx(const std::string& absPath, const ImportOptions& opt,
             if (!skinPtr) continue;
             skinForAnim = skinPtr;
             joints = buildSkeleton(*skinPtr, topo);
+            boneForAnim.resize(joints.size(), nullptr);
+            for (std::size_t j = 0;
+                 j < joints.size() && j < skinPtr->clusters.count; ++j) {
+                const ufbx_skin_cluster* cl = skinPtr->clusters.data[j];
+                boneForAnim[j] = cl ? cl->bone_node : nullptr;
+            }
             break;
+        }
+        if (!skinForAnim && opt.importAnimations) {
+            AnimOnlySkeleton as = buildSkeletonFromAnimNodes(*scene);
+            if (!as.joints.empty()) {
+                joints = std::move(as.joints);
+                topo = std::move(as.topoOrder);
+                boneForAnim = std::move(as.boneNodes);
+            }
         }
     }
 
@@ -1005,8 +1129,8 @@ SourceModel importFbx(const std::string& absPath, const ImportOptions& opt,
     out.joints = std::move(joints);
     out.topoOrder = std::move(topo);
     out.invMeshNode = glm::mat4(1.0f);
-    if (skinForAnim && opt.importAnimations && !out.joints.empty())
-        out.clips = extractAnimations(*scene, *skinForAnim, out.joints, notes);
+    if (opt.importAnimations && !out.joints.empty() && !boneForAnim.empty())
+        out.clips = extractAnimations(*scene, boneForAnim, notes);
 
     // ---- 5. pivot 归位（与 FbxLoader 完全同一套）----
     // FBX 里的节点可以在世界任意远处（Blender 导出的常带几公里外的
@@ -1043,8 +1167,15 @@ SourceModel importFbx(const std::string& absPath, const ImportOptions& opt,
     }
 
     ufbx_free_scene(scene);
-    out.ok = !out.subMeshes.empty();
-    if (!out.ok && out.error.empty()) out.error = "no mesh found in file";
+    // 纯动画 FBX（没有网格）也是合法输入 —— UE 的 AnimSequence 导出正是这种。
+    // 判定从「有网格」放宽成「有网格 或 有动画」：只认网格时，20 段 UE 动画
+    // 会全部以 `no mesh found in file` 被丢掉，而这条错误信息还在**文件读对了**
+    // 的前提下才出现，看日志的人会以为是资产坏了。
+    out.ok = !out.subMeshes.empty() || !out.clips.empty();
+    if (!out.ok && out.error.empty())
+        out.error = out.joints.empty()
+                        ? "no mesh found in file"
+                        : "skeleton found but no animation stack";
     return out;
 }
 

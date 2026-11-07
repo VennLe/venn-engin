@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "generator": "ue_mannequin demo",
+  "_comment": "UE5 Mannequin 演示场景。骨骼与动画是**原样从 UE 资产导出的**（SKM_Manny_Simple + 20 段 Unarmed 动画），见 docs/ue_asset_export.md。启动方式见同目录的 README 段落或 docs 里的命令行。",
+  "camera": {
+    "target": [0.0, 0.0, 0.95],
+    "yaw": 3.141592653589793,
+    "pitch": 0.1,
+    "distance": 4.6,
+    "fov": 50.0
+  },
+  "light": {
+    "direction": [0.42, 0.72, -0.55],
+    "color": [1.0, 0.96, 0.9],
+    "intensity": 3.2,
+    "castsShadow": true,
+    "ambientScale": 1.0
+  },
+  "physics": {
+    "enabled": true,
+    "groundPlane": true,
+    "fixedTimeStep": 0.0166666675,
+    "maxSubSteps": 4,
+    "allowSleep": true
+  },
+  "entities": [
+    {
+      "name": "Ground",
+      "transform": {
+        "position": [0, 0, 0],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "locked": true,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "plane",
+        "size": 80.0,
+        "name": "ue_ground"
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "materials/ground.vmat",
+        "name": "materials/ground",
+        "id": "materials/ground"
+      }
+    },
+    {
+      "name": "GameStart",
+      "transform": {
+        "position": [0, 0, 0],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "gameStart": {
+        "yaw": 0.0,
+        "enabled": true
+      }
+    }
+  ]
+}

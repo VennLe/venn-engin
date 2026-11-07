@@ -4,6 +4,12 @@
 > 中的风格进行改造，参考 `E:\dev\UE-project\UE_Basics\Content\Characters\Mannequins`」
 > 验收：`MYVK_MANNEQUIN_TEST=1 Editor.exe`（32 条）+ `tools/verify_char_locomotion.py` C5e2
 > 实现：`engine/character/MannequinSkeleton.{h,cpp}`、`engine/character/MannequinSelfTest.cpp`
+>
+> **续篇（2026-11-07）**：这份文档讲的是"按 UE 的命名和结构**造**一份骨架"。
+> 用户随后要求"直接用 Mannequins 目录里**原有的**骨骼和动画"，于是有了
+> [`ue_asset_export.md`](ue_asset_export.md) —— 89 根真骨、20 段真 clip，
+> 从 `.uasset` 经 CSV/Python 导出后合并成 `SKM_Manny_Simple.glb`。
+> 两份并存：前者是"程序化动画 + 仿 UE 命名"的路，后者是"真资产"的路。
 
 ---
 

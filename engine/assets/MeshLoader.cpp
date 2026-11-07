@@ -12,6 +12,9 @@
 // 只用 vmeshPathFor()，不需要几何层，所以 include 头就够。
 #include "assetio/MeshFormat.h"
 
+// 蒙皮网格的 AABB 要按"渲染同款公式"重算，用到静止姿态 → 关节矩阵。
+#include "animation/Pose.h"
+
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -758,6 +761,14 @@ std::unique_ptr<Model> loadGLTFModel(rhi::Device& device,
 
     glm::vec3 bmin(1e30f), bmax(-1e30f);
 
+    // 蒙皮 primitive 的原始顶点（绑定时姿态坐标）+ 它落到了哪个 Mesh。
+    // 骨架要等整棵树走完才能解析，所以先把顶点留一份，最后统一重算 AABB。
+    struct SkinnedPrim {
+        Mesh* mesh = nullptr;
+        std::vector<Vertex> verts;
+    };
+    std::vector<SkinnedPrim> skinnedPrims;
+
     // 第一个带 skin 的 mesh 节点的世界矩阵（含 Y-up→Z-up 根旋转），
     // 供 parseSkeleton 计算 invMeshNode 用。
     glm::mat4 skinnedMeshWorld(1.0f);
@@ -869,6 +880,7 @@ std::unique_ptr<Model> loadGLTFModel(rhi::Device& device,
                     // JOINTS_0 存的是 glTF skin 里的 joint 下标（0..N-1），
                     // 与 Skeleton::joints 对齐；渲染时加 PushConstants 的
                     // jointBase 定位到 SSBO。权重和 > 0 才走蒙皮分支。
+                    bool primSkinned = false;
                     if (node.skin >= 0) {
                         auto itJ = prim.attributes.find("JOINTS_0");
                         auto itW = prim.attributes.find("WEIGHTS_0");
@@ -878,6 +890,7 @@ std::unique_ptr<Model> loadGLTFModel(rhi::Device& device,
                         const bool hasW = itW != prim.attributes.end() &&
                                           accessorView(gm, itW->second, aW);
                         if (hasJ && hasW) {
+                            primSkinned = true;
                             for (size_t i = 0; i < aPos.count; ++i) {
                                 verts[i].joints = glm::uvec4(
                                     readJointAt(aJ, i, 0),
@@ -936,11 +949,20 @@ std::unique_ptr<Model> loadGLTFModel(rhi::Device& device,
                     const std::string subName =
                         name + "/" + meshBase + "_" + std::to_string(p);
 
+                    // 蒙皮 primitive 的顶点副本 —— 必须在 move 进 Mesh **之前**
+                    // 拷出来，否则拿到的是被搬空的 vector。
+                    std::vector<Vertex> skinnedVerts;
+                    if (primSkinned) skinnedVerts = verts;
+
                     SubMesh sm;
                     sm.mesh = assets.registerMesh(subName, std::move(verts),
                                                   std::move(indices));
                     sm.name = subName;
                     sm.transform = world;
+                    // 等骨架解析完用这份原始顶点重算 AABB（见下文第 ②步）。
+                    if (primSkinned && sm.mesh)
+                        skinnedPrims.push_back({sm.mesh,
+                                                std::move(skinnedVerts)});
                     // 记录网格来源：glTF 文件 + 模型键 + primitive 下标
                     if (sm.mesh) {
                         MeshSource msrc;
@@ -983,6 +1005,67 @@ std::unique_ptr<Model> loadGLTFModel(rhi::Device& device,
             VK_LOG_INFO("glTF: skinned model, %d joints, %d clips",
                         model->skeleton->jointCount(),
                         static_cast<int>(model->skeleton->clips.size()));
+        }
+    }
+
+    // ---- ② 蒙皮网格的 AABB 要按"绑定姿态的蒙皮结果"重算 ----
+    //
+    // POSITION 里存的是**绑定姿态的原始坐标**，只有乘过 skinMat 才是画面上
+    // 的位置。而 AABB 的消费者（`modelWorldBoundsYaw`、阴影正交范围、贴地）
+    // 会再乘一次 `sub.transform`（= YupToZup · meshNodeWorld），于是直接用
+    // 原始顶点算出来的盒子与画面**无关**。
+    //
+    // 第一次踩：UE 5.8 导出的 Mannequin（网格节点挂着 skin、骨骼是其子节点）
+    // 原始顶点是 Y-up 且没被骨架转过，算出的"身高"是 0.425 m 而不是 1.805 m
+    // —— 胶囊缩成 0.5 m、第三人称手臂缩到下限 2.5 m、注视点落到 0.18 m，
+    // 镜头于是永远对着膝盖。
+    //
+    // 修法不猜任何坐标系约定：用**渲染同一条公式**在静止姿态下把顶点过一遍
+    // （jointMat = invMeshNode·world·invBind，skinMat = Σw·jointMat）。
+    // 外部链怎么转、invBind 在哪个空间，这里都跟着一起对 —— 因为它就是
+    // 着色器 `pbr.vert` 里那段。
+    if (model->skeleton && !skinnedPrims.empty()) {
+        animation::Pose rest;
+        rest.setRest(*model->skeleton);
+        std::vector<glm::mat4> jointMats;
+        animation::poseToJoints(*model->skeleton, rest, jointMats);
+
+        const int jointCount = static_cast<int>(jointMats.size());
+        for (auto& sp : skinnedPrims) {
+            glm::vec3 lo(1e30f), hi(-1e30f);
+            bool any = false;
+            for (const Vertex& v : sp.verts) {
+                const float wsum = v.weights.x + v.weights.y + v.weights.z +
+                                   v.weights.w;
+                glm::vec3 p = v.pos;
+                if (wsum > 0.0f) {
+                    const glm::uvec4& j = v.joints;
+                    if (static_cast<int>(j.x) < jointCount &&
+                        static_cast<int>(j.y) < jointCount &&
+                        static_cast<int>(j.z) < jointCount &&
+                        static_cast<int>(j.w) < jointCount) {
+                        const glm::mat4 skinMat =
+                            jointMats[j.x] * v.weights.x +
+                            jointMats[j.y] * v.weights.y +
+                            jointMats[j.z] * v.weights.z +
+                            jointMats[j.w] * v.weights.w;
+                        p = glm::vec3(skinMat * glm::vec4(v.pos, 1.0f));
+                    }
+                }
+                lo = glm::min(lo, p);
+                hi = glm::max(hi, p);
+                any = true;
+            }
+            if (any) sp.mesh->setBounds(lo, hi);
+        }
+
+        // 模型中心/半径也一并按新盒子重算（LOD / 视锥剔除读这两个）。
+        bmin = glm::vec3(1e30f);
+        bmax = glm::vec3(-1e30f);
+        for (const auto& sm : model->subMeshes) {
+            if (!sm.mesh || !sm.mesh->hasBounds()) continue;
+            bmin = glm::min(bmin, sm.mesh->boundsMin());
+            bmax = glm::max(bmax, sm.mesh->boundsMax());
         }
     }
 

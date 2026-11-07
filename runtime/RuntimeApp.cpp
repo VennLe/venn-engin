@@ -41,6 +41,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -214,9 +215,28 @@ bool attachPlayerModel(scene::Scene& scene, assets::AssetManager& am,
     const std::string resolved = assets::resolveAssetPath(v.model);
     assets::Model* model = nullptr;
     try {
-        // 与场景里 `kind:"fbx"` 走同一个入口：`.vmesh` 烤制版存在时
-        // loadFBX 内部会优先用它（见 engine/assets/FBX 加载的重定向）。
-        model = am.loadFBX(resolved, v.model);
+        // 按扩展名分派：`.glb/.gltf` 走 tinygltf 那条（MeshLoader），
+        // 其余走 FBX/.vmesh。原来这里写死 `loadFBX`，于是
+        // `MYVK_RUNTIME_PLAYER_MODEL=xxx.glb` 会失败成
+        // `FBX load failed: ... (Unrecognized file format)` —— 报的是
+        // "格式不认识"，而真正的原因是**没走到认识它的那个加载器**。
+        const auto endsWithCI = [](const std::string& s, const char* suf) {
+            const std::size_t n = std::strlen(suf);
+            if (s.size() < n) return false;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (std::tolower(static_cast<unsigned char>(s[s.size() - n + i])) !=
+                    std::tolower(static_cast<unsigned char>(suf[i])))
+                    return false;
+            }
+            return true;
+        };
+        if (endsWithCI(resolved, ".glb") || endsWithCI(resolved, ".gltf")) {
+            model = am.loadGLTF(resolved, v.model);
+        } else {
+            // 与场景里 `kind:"fbx"` 走同一个入口：`.vmesh` 烤制版存在时
+            // loadFBX 内部会优先用它（见 engine/assets/FBX 加载的重定向）。
+            model = am.loadFBX(resolved, v.model);
+        }
     } catch (const std::exception& ex) {
         VK_LOG_ERROR("GAME-PLAYER model load failed path='%s' error=%s",
                      v.model.c_str(), ex.what());

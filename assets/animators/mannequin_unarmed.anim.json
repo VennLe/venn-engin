@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "defaultState": "Idle",
+
+  "//": "UE5 Mannequin（Unarmed 套）的四态移动机。与 humanoid.anim.json 同一套参数与连线，只有 clip 名换成 UE 资产里的原名 —— 所以这份文件可以当作『引擎状态机 + UE 原生 clip』的参照。",
+  "//clips": "clip 名必须与 assets/ue/mannequin/SKM_Manny_Simple.glb 里的 animation 名逐字一致；对不上会打 GAME-ANIM-MISSING，然后停在上一段动画上。",
+  "//directions": "UE 的 Walk/Jog 各有 8 个方向（_Fwd/_Fwd_Left/_Left/...）。这里只用 _Fwd：四态机没有方向参数，斜向走位要等二维混合空间接进来（见 ANIM-SPACE2D 那条日志）。",
+
+  "parameters": [
+    { "name": "Speed",    "type": "float", "default": 0.0 },
+    { "name": "Grounded", "type": "bool",  "default": true },
+    { "name": "Jump",     "type": "trigger" }
+  ],
+
+  "states": [
+    { "name": "Idle", "clip": "MM_Idle",                 "speed": 1.0, "loop": true },
+    { "name": "Walk", "clip": "MF_Unarmed_Walk_Fwd",     "speed": 1.0, "loop": true },
+    { "name": "Run",  "clip": "MF_Unarmed_Jog_Fwd",      "speed": 1.0, "loop": true },
+    { "name": "Jump", "clip": "MM_Jump",                 "speed": 1.0, "loop": false }
+  ],
+
+  "transitions": [
+    { "from": "Any",  "to": "Jump", "duration": 0.10,
+      "conditions": [ { "param": "Jump", "op": "trigger" } ] },
+
+    { "from": "Jump", "to": "Idle", "duration": 0.15,
+      "conditions": [ { "param": "Grounded", "op": "==", "value": true },
+                      { "param": "Speed",    "op": "<",  "value": 0.15 } ] },
+    { "from": "Jump", "to": "Walk", "duration": 0.15,
+      "conditions": [ { "param": "Grounded", "op": "==", "value": true },
+                      { "param": "Speed",    "op": ">=", "value": 0.15 } ] },
+
+    { "from": "Idle", "to": "Walk", "duration": 0.20,
+      "conditions": [ { "param": "Speed", "op": ">=", "value": 0.15 } ] },
+    { "from": "Walk", "to": "Idle", "duration": 0.25,
+      "conditions": [ { "param": "Speed", "op": "<", "value": 0.15 } ] },
+
+    { "from": "Walk", "to": "Run", "duration": 0.18, "restart": false,
+      "conditions": [ { "param": "Speed", "op": ">=", "value": 4.0 } ] },
+    { "from": "Run",  "to": "Walk", "duration": 0.18, "restart": false,
+      "conditions": [ { "param": "Speed", "op": "<", "value": 4.0 } ] },
+
+    { "from": "Run",  "to": "Idle", "duration": 0.25,
+      "conditions": [ { "param": "Speed", "op": "<", "value": 0.15 } ] }
+  ]
+}

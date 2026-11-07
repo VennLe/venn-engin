@@ -247,6 +247,19 @@ public:
     const glm::vec3& boundsMin() const { return m_boundsMin; }
     const glm::vec3& boundsMax() const { return m_boundsMax; }
 
+    // 覆盖局部 AABB（默认由 upload 从顶点算）。
+    //
+    // 只有**蒙皮网格**需要它：POSITION 存的是"绑定姿态的原始坐标"，只有
+    // 经过 skinMat 之后才是画面上的位置。导入器会用渲染同一条公式把顶点
+    // 过一遍再写回来（见 MeshLoader 里 `蒙皮网格的 AABB` 那一段）。
+    // 不覆盖的症状：角色站得好好的，胶囊/相机却按原始包围盒算，镜头永远
+    // 对着膝盖。
+    void setBounds(const glm::vec3& lo, const glm::vec3& hi) {
+        m_boundsMin = lo;
+        m_boundsMax = hi;
+        m_hasBounds = true;
+    }
+
     // ---- LOD 链 ----
     // 由 AssetManager 惰性生成后挂上（见 AssetManager::ensureLod）。**不是**
     // 网格自身的几何数据，所以只是一根裸指针；链对象的所有权在

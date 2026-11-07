@@ -61,3 +61,9 @@ _*.txt
 # 进 git status 只是噪音（2026-10-28 清三件时顺手补的）。
 __pycache__/
 *.py[cod]
+
+# UE 资产导出的中间产物。每段动画的 glb 都**自带整份预览网格**
+# （22 MB × 20 ≈ 440 MB，其中 99% 是重复的），只提交合并后的单文件
+# assets/ue/mannequin/SKM_Manny_Simple.glb。复现步骤见
+# docs/ue_asset_export.md 第 8 节。
+assets/ue/mannequin/raw/

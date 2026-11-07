@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <numeric>
@@ -424,6 +425,18 @@ bool retargetToMannequin(const assets::Skeleton& src, assets::Skeleton& out,
 bool isMannequinSkeleton(const assets::Skeleton& skel) {
     if (skel.jointCount() <= 0) return false;
     for (int i = 0; i < kCount; ++i) {
+        // `weapon_l` / `weapon_r` 是**可选**骨：UE 5.3 之后的原厂 Manny
+        // 不再带它们，改由 socket 挂在 `hand_*` 上（`SKM_Manny_Simple`
+        // 的 89 根骨里就没有这两根）。
+        //
+        // 要求它们存在的话，一份**原厂的 UE 骨架**会被判成"不是 UE 骨架"，
+        // 然后被重定向一遍：89 根 → 91 根，多出来的两根是合成出来的零权重
+        // 骨，每帧照样算一次世界矩阵。日志上是
+        // `MANNEQUIN retarget ok=1 bones=91 ... synth=2` —— 不报错，只是
+        // 骨架不再是 UE 原样。这条是实际踩到的：Manny 就这样被"升级"过一次。
+        if (std::strcmp(kBones[i].name, "weapon_l") == 0 ||
+            std::strcmp(kBones[i].name, "weapon_r") == 0)
+            continue;
         // 精确 + 不分大小写：UE 骨名是写死的，不需要"包含匹配"那些退化
         if (skel.findJoint(kBones[i].name, assets::kJointMatchCaseInsensitive) < 0)
             return false;
