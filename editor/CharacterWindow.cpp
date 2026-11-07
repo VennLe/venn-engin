@@ -166,15 +166,26 @@ void CharacterWindow::open(ecs::Entity player) {
     //   边界是这个面板现在唯一的安全约束：预览怎么折腾都不会让角色重新
     //   出现在视口里。
     if (!m_model) {
-        assets::Model* m = loadModelByPath(m_ctx.assets(), kDefaultCharacterAsset);
+        // 与 `bindDefaultCharacter` 同一个选择器：仓库里 UE 资产在
+        // `ue/mannequin/`，模板生成的新工程在 `models/characters/`，
+        // 写死任何一项都会让另一半场景的预览退回旧角色（alicia）。
+        const std::string defPath = pickDefaultCharacterPath();
+        assets::Model* m = defPath.empty()
+                               ? nullptr
+                               : loadModelByPath(m_ctx.assets(), defPath);
         if (m && m->valid()) {
             m_model = m;
-            m_modelPath = kDefaultCharacterAsset;
+            m_modelPath = defPath;
             m_previewDirty = true;
             VK_LOG_INFO("CharacterWindow: preview-only default character '%s' "
-                        "(nothing is added to the viewport; the real character "
-                        "is spawned at GameStart on Run)",
-                        kDefaultCharacterAsset);
+                        "joints=%d clips=%zu (nothing is added to the viewport; "
+                        "the real character is spawned at GameStart on Run)",
+                        defPath.c_str(),
+                        m->skeleton ? m->skeleton->jointCount() : 0,
+                        m->skeleton ? m->skeleton->clips.size() : 0u);
+        } else if (!defPath.empty()) {
+            VK_LOG_WARN("CharacterWindow: 默认角色加载失败 '%s'",
+                        defPath.c_str());
         }
     }
 }
@@ -5072,12 +5083,18 @@ void CharacterWindow::draw() {
     // 340 让 5 个页签全部按自然宽显示，不靠截断"…"硬挤：截断的 "Skele…"
     // 比多占 40px 难看得多。带骨架的模型才需要这几十 px（Weights 页只对有蒙皮
     // 的模型出现），静态网格还是 300。
-    // ⚠ 380 而不是 340：实测 5 个页签的自然宽合计 365（Skeleton 79 / Mesh 57 /
-    //   Rig 41 / Weights 80 / Animation 80 加四个间距），340 的左栏只有 349，
-    //   还差 16px —— ImGui 的 `TabMinWidthShrink=80` 是**下限**，压不到 80 以下
-    //   就只能溢出，于是又变成"最后一个页签点不到"。多出来的 40px 从右栏（
-    //   rightW 296 → 由 avail 算出来 254）拿，预览宽度一点没变。
-    const float leftW = (m_model && m_model->skeleton) ? 380.0f : 300.0f;
+    // ⚠ 450 而不是 380（2026-11-07 实测修正）：380 时页签栏**已经进入滚动
+    //   状态** —— `Skeleton` 被挤出视野、`Animation` 显示成 `Anim…`，而
+    //   `CHAR-TAB-Animation` 的矩形虽然照常打印，位置却在栏外。表现是
+    //   "点 Animation 页签没反应"：其实点的是空白，面板还停在 Weights 页，
+    //   于是后面"点 clip 行 → 点按键槽 → 按 K 绑定"整条链全落空
+    //   （verify_char_locomotion 的 C4b/C5/C9 同时红，而 C4a 是绿的 ——
+    //   因为矩形存在，只是点不到）。
+    //   380 的账是"自然宽合计 365 + 4 个间距"，漏算了 ImGui 给每个页签的
+    //   左右 padding（≈12px）和溢出后才出现的滚动箭头（≈20px）：
+    //   337(文字) + 60(padding) + 20(箭头) + 边距 ≈ 430。取 450 留余量。
+    //   多出来的 70px 从预览区拿，1600 宽窗口下预览仍有 400+ px。
+    const float leftW = (m_model && m_model->skeleton) ? 450.0f : 300.0f;
     const float rW = std::min(rightW, std::max(220.0f, avail.x - leftW - 320.0f));
     const float previewW = std::max(240.0f, avail.x - leftW - rW -
                                              ImGui::GetStyle().ItemSpacing.x * 2.0f);

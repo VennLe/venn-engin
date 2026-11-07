@@ -34,6 +34,8 @@ bool containsCI(const std::string& s, const char* needle) {
 }
 
 // 关节的**静止世界位置**。骨架里只存 restLocal，父链要自己乘。
+//
+// ⚠ 结果必须转到**引擎空间（Z-up）**再交出去 —— 见函数末尾的注释。
 std::vector<glm::vec3> restWorldHeads(const Skeleton& sk) {
     std::vector<glm::vec3> heads(sk.joints.size(), glm::vec3(0.0f));
     std::vector<glm::mat4> world(sk.joints.size(), glm::mat4(1.0f));
@@ -45,6 +47,11 @@ std::vector<glm::vec3> restWorldHeads(const Skeleton& sk) {
         for (int i = 0; i < static_cast<int>(sk.joints.size()); ++i)
             order.push_back(i);
     }
+    // `skeletonToEngine` 只描述旋转+缩放（不含平移），对位置点用它就够。
+    // 两种资产在这里分道：
+    //   · FBX  —— ufbx 已按 Z-up 载入，这个量是单位阵，等于不改；
+    //   · glTF —— restLocal 还在 **Y-up** 里，要的是绕 X +90° 那一下。
+    const glm::mat4 toEngine = sk.skeletonToEngine;
     for (int idx : order) {
         if (idx < 0 || idx >= static_cast<int>(sk.joints.size())) continue;
         const auto& j = sk.joints[static_cast<std::size_t>(idx)];
@@ -53,8 +60,10 @@ std::vector<glm::vec3> restWorldHeads(const Skeleton& sk) {
                 ? world[static_cast<std::size_t>(j.parent)]
                 : glm::mat4(1.0f);
         world[static_cast<std::size_t>(idx)] = parentW * j.restLocal;
-        heads[static_cast<std::size_t>(idx)] =
-            glm::vec3(world[static_cast<std::size_t>(idx)][3]);
+        const glm::vec3 p =
+            glm::vec3(toEngine * glm::vec4(
+                glm::vec3(world[static_cast<std::size_t>(idx)][3]), 1.0f));
+        heads[static_cast<std::size_t>(idx)] = p;
     }
     return heads;
 }

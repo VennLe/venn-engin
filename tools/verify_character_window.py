@@ -78,23 +78,35 @@ def wait_line(tap, needle, timeout=8.0):
 
 
 def wait_clip_rect(tap, timeout=5.0):
-    """等待第一个 CHAR-CLIP-<名字>=(...) 矩形日志，返回 (x0,y0,x1,y1)。
+    """等待 CHAR-CLIP-<名字> 的一批矩形，返回**列表最上面那一段**。
 
     ⚠ 必须排除 `CHAR-CLIP-KEY-<名字>`（2026-10-22 加的按键槽锚点）：
-      那一行紧跟在名字行**之后**打印，而这里是倒序扫，不排除的话永远取到
-      按键槽那一小块 —— 点下去等于点了"绑键"按钮，`play clip` 一条都不出
+      那一行紧跟在名字行**之后**打印，不排除的话会取到按键槽那一小块 ——
+      点下去等于点了"绑键"按钮，`play clip` 一条都不出
       （2026-10-24 实测：这条断言在键槽锚点引入之后就一直是红的，跟业务
       代码无关，纯粹是这里选了错的矩形）。
+
+    ⚠ 也不能"倒序扫取最近一条"（2026-11-07 修正）：倒序扫拿到的其实是
+      列表**最后一段**。默认角色换成 UE 的 glb 之后那里有 20 段 clip，
+      `MM_Land` 早滚出左栏可视区了 —— 点它的坐标等于点空白，`play clip`
+      一条都不出。取 `y0` 最小（最靠上）的那一段才一定是可见的。
     """
     rx = re.compile(r"CHAR-CLIP-(?!KEY-)[^=]+=\(([-\d.]+),([-\d.]+)\)-"
                     r"\(([-\d.]+),([-\d.]+)\)")
     end = time.time() + timeout
     while time.time() < end:
+        cand = []
         with tap.lock:
-            for line in reversed(tap.lines):
-                m = rx.search(line)
-                if m:
-                    return tuple(float(m.group(i)) for i in range(1, 5))
+            lines = list(tap.lines)
+        for line in lines:
+            m = rx.search(line)
+            if not m:
+                continue
+            r = tuple(float(m.group(i)) for i in range(1, 5))
+            if (r[2] - r[0]) > 2.0 and (r[3] - r[1]) > 2.0:
+                cand.append(r)
+        if cand:
+            return min(cand, key=lambda r: r[1])
         time.sleep(0.15)
     return None
 

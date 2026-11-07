@@ -5,6 +5,7 @@
 #include "scene/ModelInstance.h"
 
 #include "core/Logger.h"
+#include "scene/EulerXYZ.h"   // 矩阵 → 引擎约定的 XYZ 欧拉角
 
 #include "assets/Mesh.h"   // boundsMin()/boundsMax()（dropToGround 要用）
 
@@ -22,6 +23,13 @@ namespace {
 // SubMesh::transform 是"节点世界变换"（已累乘 glTF/FBX 的父链），
 // 而模型根实体在原点、姿态为单位阵 → 它就是**相对根的局部变换**，
 // 直接分解成 TRS 塞进 TransformComponent 即可。
+//
+// ⚠ 旋转必须走 `scene::eulerXYZFromMatrix`，**不能**用 `glm::eulerAngles`。
+//   后者是 YXZ 约定，而 `TransformComponent::localMatrix` 按 XYZ 重建。
+//   平时看不出来（单轴旋转两种约定同解），但 glTF 里 mesh 节点自带
+//   绕 X +90°、这里又预乘一个绕 Z 的朝向补偿 —— `Rz·Rx` 一旦被 YXZ
+//   分解再按 XYZ 重建，补偿角落到别的轴上，角色**脸朝后 180°**
+//   （症状：前进时倒着走，而朝向自检一路绿）。2026-11-07 实测。
 void applySubTransform(ecs::TransformComponent& t, const glm::mat4& m) {
     glm::vec3 scale(1.0f), translation(0.0f), skew(0.0f);
     glm::quat orient(1.0f, 0.0f, 0.0f, 0.0f);
@@ -30,7 +38,7 @@ void applySubTransform(ecs::TransformComponent& t, const glm::mat4& m) {
     t.position = translation;
     // 引擎是 Z-up，但这里只是把**同一个空间**里的变换换个表示 ——
     // 不做任何轴交换，与改动前的两份实现一致。
-    t.rotation = glm::eulerAngles(orient);
+    t.rotation = eulerXYZFromMatrix(glm::mat3_cast(orient));
     t.scale = scale;
 }
 

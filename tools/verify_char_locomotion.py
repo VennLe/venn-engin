@@ -13,14 +13,18 @@
 
 判据（每一条都能单独变红）：
 
-  C0 默认角色资产：128 骨 + Idle/Walk/Run/Jump 四段 + 全顶点有权重
-     （AssetC --info；**体检的是真·默认角色** alicia.vmesh）
+  C0 导入产物资产：128 骨 + Idle/Walk/Run/Jump 四段 + 全顶点有权重
+     （AssetC --info；验的是 **`.vmesh` 导入链路**，对象是 alicia.vmesh。
+      它不是默认角色 —— 默认角色已经是 UE 的 glb，走 glTF 路径，
+      AssetC 不参与。详见文件里 PLAYER_* 那组常量。）
   C1 Shift+A ▸ Player ▸ Third-Person Player 后打 `PLAYER-DEFAULT bound`
      —— 模型/骨骼/动画一次装好，不再是一具空胶囊
   C2 角色窗口**自动认领**场上那个模型（`adopted bound model`）
   C3 角色面板在**视口标签栏**上（`VTAB-character` 有非退化矩形）
-  C4 动画页签里每段 clip 都有按键槽（`CHAR-CLIP-KEY-Jump`）
-  C5 点按键槽 + 按 K → `CHAR-KEYBIND clip=Jump key=75`
+  C4 动画页签里每段 clip 都有按键槽（`CHAR-CLIP-KEY-<clip>`）
+  C5 点按键槽 + 按 K → `CHAR-KEYBIND clip=<clip> key=75`
+     —— 绑的是列表第 2 段（`MF_Unarmed_Walk_Fwd`）：UE 的 glb 有 20 段，
+        `MM_Jump` 在左栏要滚动才看得到，点不到就没法验绑定链路
   C5b Play 态点视口接管鼠标（`EDIT-MOUSE captured=1`，两态门控）
   C5c 切回 Viewport 标签后主视口**画面真的在变**（不是 T-pose）
      —— 这一条专治"createPlayer 自动弹出 Character 预览窗口，把 T-pose
@@ -28,8 +32,10 @@
   C6 进 Play（Space）后按 W → `EDIT-ANIM state=walk clip=Walk`
      —— 这就是"移动要结合行走动画"
   C7 松开 W → 回到 `EDIT-ANIM state=idle`
-  C8 静止不动 → `EDIT-ANIM-IDLE retrigger=1 idle≈8.0s`
-  C9 Play 里按 K → `EDIT-ANIM-KEY-TRIGGER clip=Jump key=75`
+  C8 静止不动 → `EDIT-ANIM-IDLE retrigger>=1 idle≈8.0s`
+     —— 判 `>=1` 而不是 `==1`：`idleRetriggers` 是**累计计数**，Play 跑得
+        久一点自然就是 2；把计数当布尔用会在慢机器上海绵红
+  C9 Play 里按 K → `EDIT-ANIM-KEY-TRIGGER clip=<绑定的那段> key=75`
      （同时证明 animKeys 走完整套 JSON 存/读：Play 的运行态是**重新
        反序列化**出来的副本，组件没存/没读就没有这条）
   C10 全程 0 条 `[VK_CHECK]`，进程活着
@@ -64,14 +70,30 @@ OUT_DIR = os.path.join(os.path.dirname(ROOT), "_venn_verify", "char_locomotion")
 
 SCENE_NAME = "_p4_char_loco.json"
 SCENE_PATH = os.path.join(ASSETS, "scenes", SCENE_NAME)
+# ---- 导入产物（体检用，**不是**默认角色）----
+# 2026-11-07：默认角色换成了 UE5 Mannequins 的 glb（见 PLAYER_* 那组）。
+# 这一组仍然指 alicia：C0/C0b/C0c 验的是**离线导入链路**（.vmesh + 独立
+# .vskel + 挂点），而 glb 走的是另一条路径（AssetC 不参与）。把体检对象
+# 跟着默认角色改，等于把这条链路的覆盖整条丢掉。
 DEFAULT_CHAR = os.path.join(ASSETS, "models", "characters", "alicia.vmesh")
 # 独立骨架资产（2026-11-06）。与 DEFAULT_CHAR **同目录、同 stem** 是刻意的：
 # `AssetC --extract-skel` 默认就写这里，引用路径也按这个相对名写进 .vmesh。
 DEFAULT_SKEL = os.path.join(ASSETS, "models", "characters", "alicia.vskel")
-# 默认角色的身份指纹（C0 用）。改默认角色时**这两行必须一起改** —— 否则
-# C0 会继续对旧文件做体检、然后在"默认角色坏了"的情况下报绿。
 DEFAULT_JOINTS = 128
 DEFAULT_HEIGHT = 1.652
+
+# ---- 默认角色（Shift+A ▸ Player 装的那一具）----
+# 改默认角色时**这一组必须一起改** —— 否则 C5e 会对着旧身份报绿。
+# 路径口径是 `game.json` 的 `player.model`：相对 assets 根。
+PLAYER_CHAR_REL = "ue/mannequin/SKM_Manny_Simple.glb"
+PLAYER_JOINTS = 89
+PLAYER_CLIPS = 20
+PLAYER_HEIGHT = 1.805
+# 绑键测试用哪一段。**必须是列表靠前、一定在左栏可视区内的**：
+# UE 的 glb 有 20 段 clip，`MM_Jump` 排在第 19 位，左栏（`##char_left`）
+# 需要滚动才看得到，`wait_rect_visible` 等不到它。C4b/C5/C9 验的是
+# "按键槽能绑、Play 里能触发"这条链路，绑哪一段不影响结论。
+PLAYER_BIND_CLIP = "MF_Unarmed_Walk_Fwd"
 SIZE = "1600x1000"
 
 VK_K = 0x4B
@@ -339,10 +361,10 @@ def main():
     kill_stale_editors()
     make_scene()
 
-    # ---- C0 默认角色资产 ----
-    # ⚠ 体检的是**真·默认角色**（`editor/EditorScene.cpp::kDefaultCharacterPath`），
-    #   不是随便一个能加载的角色。历史上这里写过 `default_character.vmesh`
-    #   （23 骨兜底资产），换默认角色后忘了改 → C0 一直绿，但测的是旧文件。
+    # ---- C0 导入产物资产（alicia：.vmesh + 独立 .vskel + 挂点）----
+    # ⚠ 这一组验的是**离线导入链路**，不是"默认角色是谁"。默认角色已经是
+    #   UE 的 glb（走 glTF 路径、AssetC 不参与），拿它做体检会失败，而且
+    #   会丢掉这条链路唯一的覆盖。默认角色的身份由 C5e 那一组钉住。
     p = subprocess.run([ASSETC, "--info", DEFAULT_CHAR],
                        cwd=BIN, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, text=True,
@@ -358,11 +380,11 @@ def main():
     skin_ok = bool(skin) and re.search(r"skinVerts=(\d+) / (\d+)", skin[0]) \
         and re.search(r"skinVerts=(\d+) / (\d+)", skin[0]).group(1) \
         == re.search(r"skinVerts=(\d+) / (\d+)", skin[0]).group(2)
-    check("C0 默认角色资产（%d 骨 + 四段动画 + 全顶点有权重）" % DEFAULT_JOINTS,
+    check("C0 导入产物资产（%d 骨 + 四段动画 + 全顶点有权重）" % DEFAULT_JOINTS,
           p.returncode == 0 and n_joints == DEFAULT_JOINTS
           and set(clips) >= {"Idle", "Walk", "Run", "Jump"} and skin_ok,
           "joints=%d clips=%s %s" % (n_joints, ",".join(clips), skin_txt))
-    check("C0b 默认角色身高对得上（%.3f m）" % DEFAULT_HEIGHT,
+    check("C0b 导入产物身高对得上（%.3f m）" % DEFAULT_HEIGHT,
           abs(height - DEFAULT_HEIGHT) < 0.01, "height(Z)=%.3f" % height)
     if p.returncode != 0:
         print("  AssetC --info 失败:", info[-3:])
@@ -458,9 +480,10 @@ def main():
         click(hwnd, ax, ay)     # 第一次点击只给焦点
         time.sleep(0.5)
 
-        key_slot = wait_rect_visible(tap, "CHAR-CLIP-KEY-Jump", 8.0)
-        check("C4b 每条 clip 行尾有按键槽（CHAR-CLIP-KEY-Jump）",
-              key_slot is not None)
+        key_slot = wait_rect_visible(tap, "CHAR-CLIP-KEY-" + PLAYER_BIND_CLIP,
+                                     8.0)
+        check("C4b 每条 clip 行尾有按键槽（CHAR-CLIP-KEY-%s）"
+              % PLAYER_BIND_CLIP, key_slot is not None)
 
         # ---- C5 点按键槽 + 按 K 完成绑定 ----
         bound = None
@@ -470,8 +493,8 @@ def main():
             time.sleep(0.5)
             tap_key(hwnd, VK_K)
             bound, _ = wait_regex_after(tap, RE_KINDBIND, 0, 6.0)
-        check("C5 按键槽 + 按 K → Jump 绑到 K（GLFW 75）",
-              bound is not None and bound.group(1) == "Jump"
+        check("C5 按键槽 + 按 K → %s 绑到 K（GLFW 75）" % PLAYER_BIND_CLIP,
+              bound is not None and bound.group(1) == PLAYER_BIND_CLIP
               and bound.group(2) == "75",
               bound.group(0) if bound else "没有 CHAR-KEYBIND")
 
@@ -515,45 +538,38 @@ def main():
         check("C5d Play 后装配默认角色（PLAYER-DEFAULT bound）", m is not None,
               m.group(0)[:120] if m else "没有 PLAYER-DEFAULT bound")
         if m:
-            # ⚠ 骨数判据从"==128"改成">=128"（2026-11-06）：UE5 Mannequin
-            #   重定向会在末尾追加 13 根 UE 骨（spine_04/05、neck_02、
-            #   ik_*/weapon_*），装配后是 141。写死 141 同样不行 —— 资产一换
-            #   就假红。资产本身的 128 由 C0 单独钉住（那条走离线探针，不受
-            #   重定向影响），这里只判"蒙皮模型 + clip 齐 + 骨数没变少"。
-            check("C5e 装的是蒙皮模型且 clip 齐（skinned=1 / clips=4 / "
-                  "joints>=%d）" % DEFAULT_JOINTS,
-                  m.group(1) in (DEFAULT_CHAR.replace(os.sep, "/"),
-                                 "models/characters/alicia.vmesh")
-                  and m.group(3) == "1" and m.group(5) == "4"
-                  and int(m.group(4)) >= DEFAULT_JOINTS,
+            # ⚠ 判据跟着**默认角色**走（2026-11-07 换成 UE5 Mannequins 的
+            #   glb）。以前这里钉 128 骨 / 4 段 / alicia 的路径，那套期望值
+            #   是"默认角色是第三方 Mixamo 资产"时代的产物。
+            check("C5e 装的是蒙皮模型且 clip 齐（skinned=1 / clips=%d / "
+                  "joints=%d）" % (PLAYER_CLIPS, PLAYER_JOINTS),
+                  m.group(1) == PLAYER_CHAR_REL
+                  and m.group(3) == "1" and m.group(5) == str(PLAYER_CLIPS)
+                  and int(m.group(4)) == PLAYER_JOINTS
+                  and abs(float(m.group(6)) - PLAYER_HEIGHT) < 0.02,
                   "path=%s skinned=%s joints=%s clips=%s height=%s" %
                   (m.group(1), m.group(3), m.group(4), m.group(5), m.group(6)))
 
-            # C5e2：重定向**真的跑了**，而且 35 根 UE 骨全在。
-            # 只判骨数 >=128 的话，"重定向没生效"照样绿 —— 而那是这个功能
-            # 唯一会静默失效的方式（图照样出，只是骨名还是 Mixamo 的）。
-            mq, _ = wait_regex_after(tap, RE_MANNEQUIN, 0, 3.0)
-            check("C5e2 骨架已重定向成 UE5 Mannequin（MANNEQUIN retarget "
-                  "ue=35）",
-                  mq is not None and int(mq.group(2)) == 35
-                  and int(mq.group(6)) == 0,
-                  mq.group(0)[:110] if mq else "没有 MANNEQUIN retarget")
-
-            # C5e3：骨架真的**从独立资产**装的，而且摘要与 mesh 内嵌那份一致。
+            # C5e2：**不该**发生重定向。
             #
-            # 为什么必须有这条：`loadVMeshModel` 在"引用为空 / 文件读不出来 /
-            # 摘要不等"三种情况下都会**静默退回内嵌骨架**（故意的，一条坏引用
-            # 不该让角色消失）。既然失败是静默的，判据就必须盯住成功那一行 ——
-            # 否则 C0c（文件层面）绿着，运行时其实一直吃的是内嵌那份。
+            # 这条原来是"重定向真的跑了（ue=35）"。默认角色换成 UE 自己的
+            # 骨架之后，语义反过来：它本来就是标准骨架，再重定向一次就是把
+            # 89 骨硬塞成 91 骨（多出来的 weapon_l/r 会占掉渲染的 jointBase
+            # 预算，真实踩过）。所以现在**出现** MANNEQUIN retarget 才是 bug。
+            mq, _ = wait_regex_after(tap, RE_MANNEQUIN, 0, 3.0)
+            check("C5e2 UE 原始骨架**不被**重定向（没有 MANNEQUIN retarget）",
+                  mq is None,
+                  mq.group(0)[:110] if mq else "没有 MANNEQUIN retarget（正确）")
+
+            # C5e3：glb 自带内嵌骨架，不走 `.vskel` 那条路。
+            #
+            # `.vskel`（独立骨架资产）是 `.vmesh` 导入链路的东西；glTF 的
+            # 骨架就写在文件里（`skins[0].joints`）。这里断言它确实走了
+            # 内嵌路径 —— 否则"UI 里换了模型、实际还在吃旧骨架"会静默通过。
             ms3, _ = wait_regex_after(tap, RE_SKELSRC, 0, 3.0)
-            check("C5e3 骨表取自独立骨架资产（VMESH-SKEL source=asset，"
-                  "digest 与 .vskel 一致）",
-                  ms3 is not None
-                  and ms3.group(1) == "models/characters/alicia.vskel"
-                  and int(ms3.group(2)) == DEFAULT_JOINTS
-                  and int(ms3.group(3)) == 3
-                  and (not skel_digest or ms3.group(4) == skel_digest),
-                  ms3.group(0)[:110] if ms3 else "没有 VMESH-SKEL source=asset")
+            check("C5e3 glb 走内嵌骨架（没有 VMESH-SKEL source=asset）",
+                  ms3 is None,
+                  ms3.group(0)[:110] if ms3 else "没有 VMESH-SKEL（正确）")
 
         # ---- C5c 主视口里那个人到底动没动（T-pose 陷阱的正式判据）----
         # `createPlayer` 成功后会**自动打开 Character 预览窗口**。那是一份
@@ -626,16 +642,16 @@ def main():
         # 真实耗时会超过 8 秒，所以等待窗口给 30 s，判据只看日志里的数值。
         rt, off = wait_regex_after(tap, RE_IDLE, off, 30.0)
         idle_sec = float(rt.group(2)) if rt else 0.0
-        check("C8 静止满 8 秒重放 idle（retrigger=1, idle≈8s）",
-              rt is not None and rt.group(1) == "1"
+        check("C8 静止够久会重放 idle（retrigger>=1, idle≈8s）",
+              rt is not None and int(rt.group(1)) >= 1
               and 7.9 <= idle_sec <= 8.9,
               rt.group(0) if rt else "没有 EDIT-ANIM-IDLE")
 
-        # ---- C9 Play 里按 K → 触发 Jump（顺带证明 animKeys 存读闭环）----
+        # ---- C9 Play 里按 K → 触发绑定的那段（顺带证明 animKeys 存读闭环）----
         tap_key(hwnd, VK_K)
         trig, off = wait_regex_after(tap, RE_KEYTRIG, off, 8.0)
-        check("C9 Play 里按 K 触发 Jump（animKeys 存读闭环）",
-              trig is not None and trig.group(1) == "Jump"
+        check("C9 Play 里按 K 触发 %s（animKeys 存读闭环）" % PLAYER_BIND_CLIP,
+              trig is not None and trig.group(1) == PLAYER_BIND_CLIP
               and trig.group(2) == "75",
               trig.group(0) if trig else "没有 EDIT-ANIM-KEY-TRIGGER")
 

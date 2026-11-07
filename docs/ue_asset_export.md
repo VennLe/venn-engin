@@ -12,6 +12,12 @@
 20 段动画）。演示场景 `assets/scenes/ue_mannequin.json` + 状态机
 `assets/animators/mannequin_unarmed.anim.json`。
 
+> **续篇（同日）**：这份资产接进引擎后暴露了两个独立的坑 —— ① 装配时
+> 复合旋转被 `glm::eulerAngles`（YXZ）错解，角色**前进时倒着走**；
+> ② 「添加人称角色」仍写死旧的 `alicia.vmesh`（仓库里资产落在 `ue/mannequin/`，
+> 模板生成的新工程落在 `models/characters/`，写死哪一边都会失效）。
+> 两条都记在 [`model_facing_2026-11-07.md`](model_facing_2026-11-07.md)。
+
 ---
 
 ## 1 · 环境：UE 5.8 能在命令行里跑

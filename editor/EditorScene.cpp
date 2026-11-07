@@ -224,8 +224,6 @@ ecs::Entity createPrimitiveOnGround(scene::Scene& scene,
 //   显式指名它。删掉会让那些用例从"跑起来"变成"找不到模型"。
 namespace {
 
-constexpr const char* kDefaultCharacterPath = kDefaultCharacterAsset;
-
 // 模型正面补偿角（度）。FBX 源（Y-up、正面朝 +Z）经 ufbx 的 (x,-z,y) 映射
 // 后正面落在 **-Y**，而引擎实体的 yaw 语义是"0 = 朝 +X"，所以 +90°。
 // ⚠ 必须与 `RuntimeConfig::PlayerVisual::modelYaw` 的默认值相同：这条链上
@@ -312,9 +310,16 @@ void bindDefaultCharacter(scene::Scene& scene, assets::AssetManager& am,
     project::GameSettings settings;
     const project::GameFileIo gio =
         project::loadGameFile(assets::resolveAssetPath("game.json"), settings);
-    std::string relPath = kDefaultCharacterPath;
+    std::string relPath = pickDefaultCharacterPath();
     if (gio.ok && settings.player.present && !settings.player.model.empty())
         relPath = settings.player.model;
+    if (relPath.empty()) {
+        VK_LOG_WARN("PLAYER-DEFAULT 找不到任何默认角色资产（试过 %d 个候选），"
+                    "玩家退回胶囊占位体",
+                    static_cast<int>(sizeof(kDefaultCharacterAssets) /
+                                     sizeof(kDefaultCharacterAssets[0])));
+        return;
+    }
     // 起始 clip：工程配的 clip（面板上那格）> idleClip > 模型第一段。
     const std::string wantStart = !settings.player.clip.empty()
                                       ? settings.player.clip
@@ -510,8 +515,23 @@ void bindDefaultCharacter(scene::Scene& scene, assets::AssetManager& am,
 
 } // namespace
 
-// ============================================================
-// 运行时装配：按 GameStart 生成玩家（2026-10-24）
+// 默认角色：按 kDefaultCharacterAssets 的顺序挑第一个**真的存在**的。
+//
+// 为什么要探盘而不是直接用第一项：同一份 UE 资产在两处上下文里的落点不同
+// （仓库里是 `ue/mannequin/`，模板生成的新工程里是 `models/characters/`），
+// 而 `assets::resolveAssetPath` 只做前缀拼接、不判存在。写死一项的结果是
+// 另一半场景里"模型加载失败 → 玩家退回胶囊占位体"，而日志里只有一行 WARN。
+std::string pickDefaultCharacterPath() {
+    namespace fs = std::filesystem;
+    for (const char* rel : kDefaultCharacterAssets) {
+        std::error_code ec;
+        const std::string abs = assets::resolveAssetPath(rel);
+        if (!abs.empty() && fs::is_regular_file(fs::path(abs), ec))
+            return rel;
+    }
+    return std::string();
+}
+
 // ============================================================
 // 用户原话："GameStart 不仅仅是角色的一个标记，也是游戏运行后角色初始化的
 // 坐标，在添加人称角色时不需要直接把角色加入到 3d 视口中，只是在游戏运行

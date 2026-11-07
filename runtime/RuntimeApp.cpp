@@ -2561,6 +2561,85 @@ void RuntimeApp::simulate(float dt) {
                     static_cast<unsigned long long>(m_simFrames), p.x, p.y, p.z,
                     m_player->onGround() ? 1 : 0, m_player->springArmDistance());
 
+        // ---- 朝向探针：脚尖 vs 实体前向（2026-11-07）----
+        //
+        // 用**渲染同款**的 jointMatrices 还原脚尖在世界里的方向，再和实体
+        // 前向做点积。这是全仓库唯一能证伪"角色脸朝后 180°"的判据 ——
+        // `GAME-PLAYER facing` 那条比的是"臂展轴 vs 体厚轴"，对 180° 不敏感；
+        // 而 `assets::modelForwardYawDeg` 算出来的是**补偿角**，它自己被
+        // 错了也是自洽的（见 ModelOrientation.h 顶部的两段教训）。
+        //
+        // toeDotFwd ≈ +1 = 脚尖与前进同向；≈ -1 = 人在倒着走。
+        // camDotFwd  ≈ -1 = 相机在身后（第三人称该有的样子）。
+        // 只在 `MYVK_RUNTIME_PLAYER_DUMP` 开着时算，正常运行没有开销。
+        //
+        // ⚠ 只认 UE 的 `foot_l` / `ball_l`；换 Mixamo 资产（`LeftFoot` /
+        //   `LeftToeBase`）时这段静默跳过，不退化成"绿"。
+        {
+            ecs::World& dw = activeScene().world();
+            if (auto* dsk = dw.get<ecs::SkinnedMeshComponent>(m_player->entity())) {
+                if (dsk->model && dsk->model->skeleton &&
+                    dsk->jointMatrices.size() ==
+                        dsk->model->skeleton->joints.size()) {
+                    const auto& skel = *dsk->model->skeleton;
+                    int iFoot = -1, iBall = -1;
+                    for (int i = 0; i < static_cast<int>(skel.joints.size()); ++i) {
+                        const std::string& nm = skel.joints[static_cast<std::size_t>(i)].name;
+                        if (nm == "foot_l") iFoot = i;
+                        else if (nm == "ball_l") iBall = i;
+                    }
+                    if (iFoot >= 0 && iBall >= 0) {
+                        glm::mat4 meshW(1.0f);
+                        bool haveW = false;
+                        if (const auto* h =
+                                dw.get<ecs::HierarchyComponent>(m_player->entity())) {
+                            for (ecs::EntityId cid : h->children) {
+                                const ecs::Entity ce = dw.handle(cid);
+                                if (!dw.get<ecs::MeshComponent>(ce)) continue;
+                                meshW = activeScene().worldMatrix(ce);
+                                haveW = true;
+                                break;
+                            }
+                        }
+                        auto boneAt = [&](int j) {
+                            const glm::mat4 bindToMesh =
+                                glm::inverse(skel.joints[j].invBind);
+                            const glm::vec3 q = glm::vec3(
+                                dsk->jointMatrices[j] *
+                                (bindToMesh * glm::vec4(0, 0, 0, 1)));
+                            return haveW ? glm::vec3(meshW * glm::vec4(q, 1.0f)) : q;
+                        };
+                        const glm::vec3 toe = boneAt(iBall) - boneAt(iFoot);
+                        const float toeLen = glm::length(glm::vec2(toe.x, toe.y));
+                        float toeDot = 0.0f, camDot = 0.0f;
+                        if (toeLen > 1.0e-4f) {
+                            const auto* dtc = dw.get<ecs::TransformComponent>(
+                                m_player->entity());
+                            const float yaw = dtc ? dtc->rotation.z : 0.0f;
+                            const glm::vec2 fwd(std::cos(yaw), std::sin(yaw));
+                            toeDot = glm::dot(glm::vec2(toe.x, toe.y) / toeLen, fwd);
+                            const glm::vec3 toCam =
+                                m_player->cameraPose().position - p;
+                            const glm::vec2 toCamXY(toCam.x, toCam.y);
+                            const float camLen = glm::length(toCamXY);
+                            if (camLen > 1.0e-4f)
+                                camDot = glm::dot(toCamXY / camLen, fwd);
+                        }
+                        VK_LOG_INFO("GAME-AXIS f=%llu toe=(%.3f,%.3f) toeDotFwd=%+.3f "
+                                    "camDotFwd=%+.3f cam=(%.2f,%.2f,%.2f)",
+                                    static_cast<unsigned long long>(m_simFrames),
+                                    static_cast<double>(toe.x),
+                                    static_cast<double>(toe.y),
+                                    static_cast<double>(toeDot),
+                                    static_cast<double>(camDot),
+                                    static_cast<double>(m_player->cameraPose().position.x),
+                                    static_cast<double>(m_player->cameraPose().position.y),
+                                    static_cast<double>(m_player->cameraPose().position.z));
+                    }
+                }
+            }
+        }
+
         // ---- 脚底 vs 地表（2026-10-22）----
         //
         // 用户报"角色在地形上脚陷进去了"。这条探针把两件事拆开：

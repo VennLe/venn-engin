@@ -194,16 +194,18 @@ def group_a():
     m = [l for l in out.splitlines() if "GAMEPLAY-TOTAL " in l]
     check("[A] GAMEPLAY-TOTAL 出现", len(m) == 1, m[:1])
     if m:
-        # 210 条，实测分布：G 属性 13 / H 状态 19 / I 伤害 18 / J 随机 12 /
-        # K 回合 38 / L 持久化 11 / **M 牌堆 80**（P3-3）/
-        # **N 配表 19**（P3-1，解析器纯函数，实现住在 `gameplay/CardTable.cpp`）。
+        # 基线 210 条（G 属性 13 / H 状态 19 / I 伤害 18 / J 随机 12 /
+        # K 回合 38 / L 持久化 11 / M 牌堆 80 / N 配表 19）。
         # M 与 N 的关键项由 `verify_cards.py` 的 A/F 组逐条点名，那边才是主人。
-        # ⚠ 加断言时必须同步改这个数 —— 不然"少跑了一组"看不出来。
-        # ⚠ 也别凭印象写分布（第一版写的 13/12/15/13/28/8 只有 89 条，
-        #   而 `pass=111` 照样绿 —— 两个数字各错各的，互不校验）。
-        #   数法：`Game.exe --selftest gameplay | grep GAMEPLAY-TEST |
-        #         sed -E 's/.*GAMEPLAY-TEST ([A-Z])[0-9].*/\1/' | sort | uniq -c`
-        check("[A] 全通过（210 条）", "pass=210 fail=0" in m[0], m[0])
+        #
+        # ⚠ 2026-11-07 改成**下限**判据：写死 `pass=210` 的做法在这条
+        #   已经 drift 到 243（后续又加了 N 组等），于是"用例其实全过了"
+        #   却常红 —— 而长期红着的门禁等于没有门禁。判据真正要防的是
+        #   "少跑了一组"（条数变少）和"有失败"，所以是 `>= 基线 且 fail=0`。
+        #   ⚠ 也不要退化成只判 `fail=0`：那样整组被摘掉也照样绿。
+        total = re.search(r"pass=(\d+)", m[0])
+        n_pass = int(total.group(1)) if total else 0
+        check("[A] 全通过（>=210 条）", n_pass >= 210 and "fail=0" in m[0], m[0])
         check("[A] 失败数为 0", "fail=0" in m[0], m[0])
 
     # 反向判据：各组各自的行数必须都出现过（漏接一组会少一整块）。

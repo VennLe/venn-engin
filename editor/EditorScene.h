@@ -75,14 +75,30 @@ ecs::Entity createDirectionalLight(scene::Scene& scene,
 
 // ---- Player（Shift+A → Player → First-Person / Third-Person）----
 
-// 默认角色资产（相对 assets/ 的路径）。
+// 默认角色资产（相对 assets/ 的路径）。**按顺序取第一个存在的**。
 //
-// 三个地方要用它，全部必须同源：`bindDefaultCharacter` 装配、运行时的
-// Game.exe（game.json 的 player.model 一般是同一个）、角色面板的
-// "preview-only" 预览（视口里没有角色了，面板得自己找一具身体）。
-// 放在头文件里就是为了不让第三处再抄一遍字符串。
-inline constexpr const char* kDefaultCharacterAsset =
-    "models/characters/alicia.vmesh";
+// 三个地方要用它，全部必须同源：`bindDefaultCharacter` 装配、角色面板的
+// "preview-only" 预览（视口里没有角色，面板得自己找一具身体）、以及
+// 添加人称角色时的默认值。
+//
+// 为什么是**列表**而不是一个常量（2026-11-07）：
+//   · 仓库自带的那份 UE 资产在 `assets/ue/mannequin/` 下（导出产物的原始
+//     落点，见 docs/ue_asset_export.md）；
+//   · 而 `tools/gen_templates.py` 生成新工程时把它**拷进** `assets/models/
+//     characters/`（工程里不该有 `ue/` 这种导出中间目录的语义）。
+// 同一份资产在两个上下文里落点不同，写死一个字符串就必然有一边失效 ——
+// 之前的症状是"新建工程里是 UE 角色、编辑器面板里还是旧的 alicia"。
+//
+// 最后一档 alicia 是**老工程的兜底**（它们没被重新生成，没有那么文件）。
+inline constexpr const char* kDefaultCharacterAssets[] = {
+    "ue/mannequin/SKM_Manny_Simple.glb",
+    "models/characters/SKM_Manny_Simple.glb",
+    "models/characters/alicia.vmesh",
+};
+
+// 按 kDefaultCharacterAssets 的顺序挑第一个在磁盘上存在的，返回**相对
+// assets 根**的路径；全都没有时返回空串（调用方应退回胶囊占位体）。
+std::string pickDefaultCharacterPath();
 
 // 添加人称角色 = **配置出生点**，不是往场景里摆一个角色（2026-10-24）。
 //
