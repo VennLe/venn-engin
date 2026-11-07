@@ -81,7 +81,12 @@ bool modelForwardYawDeg(const Model& m, float* outDeg,
     glm::vec2 firstDir(0.0f);
     for (int i = 0; i < static_cast<int>(sk.joints.size()); ++i) {
         const auto& j = sk.joints[static_cast<std::size_t>(i)];
-        if (!containsCI(j.name, "toe")) continue;
+        // "脚趾"这根骨在各家 rig 里名字不同：`LeftToeBase`（厂商 FBX）、
+        // `leftToes`（VRM）、`ball_l`（**UE5 Mannequin，也就是本工程
+        // `--autorig` 的产出**）。只认 `toe` 的后果很安静 —— 自动绑骨出来
+        // 的模型直接走不到这里，调用方默默退回它自己声明的角度，表现为
+        // "模型朝向差 90°/180°"，而且日志里一句提示都没有。
+        if (!containsCI(j.name, "toe") && !containsCI(j.name, "ball")) continue;
         if (j.parent < 0) continue;
         const glm::vec3 d = head[static_cast<std::size_t>(i)] -
                             head[static_cast<std::size_t>(j.parent)];

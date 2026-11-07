@@ -34,8 +34,8 @@
 //
 // 与"脸的朝向"逐一对得上（alicia 的眼/脸网格中心在 +Y，长发重心在 -Y）。
 // 比"用眼睛子网格"稳：子网格命名/数量因资产而异，脚趾骨则是人形骨架的
-// 标配（Mixamo `LeftToeBase`、VRM `leftToes`、AutoRig `LeftToeBase`、
-// UE mannequin `ball_l` 都带 toe/ball）。
+// 标配（厂商 FBX `LeftToeBase`、VRM `leftToes`、UE5 Mannequin / 本工程
+// `--autorig` 的 `ball_l` 都带 toe 或 ball）。
 // ============================================================
 
 #include <glm/glm.hpp>

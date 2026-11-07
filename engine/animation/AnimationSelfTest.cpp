@@ -474,36 +474,37 @@ ecs::TransformComponent& xf(Fixture& f) {
 // ⚠ 命名**刻意分成两套**（厂商 FBX / Rigify）：角色表的价值全在"换一套命名
 //   还能认出腿"，只测一套等于把那张候选名表当装饰。
 struct HumanoidBoneDef {
-    const char* fbx;
-    const char* rigify;
-    int parent;      // 本表里的下标（-1 = 根）
-    glm::vec3 pos;   // 静止世界位置（米）
+    const char* fbx;      // 厂商 FBX 的命名（带分隔符，故意留着）
+    const char* rigify;   // Blender Rigify 的命名
+    const char* ue;       // UE5 Mannequin 的命名（本工程 `--autorig` 的产出）
+    int parent;           // 本表里的下标（-1 = 根）
+    glm::vec3 pos;        // 静止世界位置（米）
 };
 
 const HumanoidBoneDef kHumanoidBones[] = {
-    //                        厂商 FBX 名             Rigify 名      父   世界位置
-    {"Armature|Hips",        "hips",                 -1, {0.00f,  0.00f, 0.95f}},
-    {"Armature|Spine",       "spine",                 0, {0.00f,  0.00f, 1.05f}},
-    {"Armature|Spine2",      "chest",                 1, {0.00f,  0.00f, 1.25f}},
-    {"Armature|Neck",        "neck",                  2, {0.00f,  0.00f, 1.48f}},
-    {"Armature|Head",        "head",                  3, {0.00f,  0.00f, 1.58f}},
-    {"Armature|LeftArm",     "upper_arm.L",           2, {0.20f,  0.00f, 1.42f}},
-    {"Armature|LeftForeArm", "forearm.L",             5, {0.20f,  0.00f, 1.15f}},
-    {"Armature|LeftHand",    "hand.L",                6, {0.20f,  0.00f, 0.90f}},
-    {"Armature|RightArm",    "upper_arm.R",           2, {-0.20f, 0.00f, 1.42f}},
-    {"Armature|RightForeArm","forearm.R",             8, {-0.20f, 0.00f, 1.15f}},
-    {"Armature|RightHand",   "hand.R",                9, {-0.20f, 0.00f, 0.90f}},
+    //                        厂商 FBX 名            Rigify 名       UE5 名        父   世界位置
+    {"Armature|Hips",        "hips",        "pelvis",     -1, {0.00f,  0.00f, 0.95f}},
+    {"Armature|Spine",       "spine",       "spine_01",    0, {0.00f,  0.00f, 1.05f}},
+    {"Armature|Spine2",      "chest",       "spine_03",    1, {0.00f,  0.00f, 1.25f}},
+    {"Armature|Neck",        "neck",        "neck_01",     2, {0.00f,  0.00f, 1.48f}},
+    {"Armature|Head",        "head",        "head",        3, {0.00f,  0.00f, 1.58f}},
+    {"Armature|LeftArm",     "upper_arm.L", "upperarm_l",  2, {0.20f,  0.00f, 1.42f}},
+    {"Armature|LeftForeArm", "forearm.L",   "lowerarm_l",  5, {0.20f,  0.00f, 1.15f}},
+    {"Armature|LeftHand",    "hand.L",      "hand_l",      6, {0.20f,  0.00f, 0.90f}},
+    {"Armature|RightArm",    "upper_arm.R", "upperarm_r",  2, {-0.20f, 0.00f, 1.42f}},
+    {"Armature|RightForeArm","forearm.R",   "lowerarm_r",  8, {-0.20f, 0.00f, 1.15f}},
+    {"Armature|RightHand",   "hand.R",      "hand_r",      9, {-0.20f, 0.00f, 0.90f}},
     // 腿：大腿 0.4205 + 小腿 0.4205 = 0.8409，髋高 0.84 → 静止时**几乎
     // 伸直**（真人站着就是这样）。膝往前偏 2 cm 只是为了让极向量有个符号，
     // "要不要下蹲"由 GaitParams::maxCrouch 决定，不靠夹具预留。
-    {"Armature|LeftUpLeg",   "thigh.L",               0, {0.10f,  0.00f, 0.92f}},
-    {"Armature|LeftLeg",     "shin.L",               11, {0.10f, -0.02f, 0.50f}},
-    {"Armature|LeftFoot",    "foot.L",               12, {0.10f,  0.00f, 0.08f}},
-    {"Armature|LeftToeBase", "toe.L",                13, {0.10f, -0.12f, 0.03f}},
-    {"Armature|RightUpLeg",  "thigh.R",               0, {-0.10f, 0.00f, 0.92f}},
-    {"Armature|RightLeg",    "shin.R",               15, {-0.10f,-0.02f, 0.50f}},
-    {"Armature|RightFoot",   "foot.R",               16, {-0.10f, 0.00f, 0.08f}},
-    {"Armature|RightToeBase","toe.R",                17, {-0.10f,-0.12f, 0.03f}},
+    {"Armature|LeftUpLeg",   "thigh.L",     "thigh_l",     0, {0.10f,  0.00f, 0.92f}},
+    {"Armature|LeftLeg",     "shin.L",      "calf_l",     11, {0.10f, -0.02f, 0.50f}},
+    {"Armature|LeftFoot",    "foot.L",      "foot_l",     12, {0.10f,  0.00f, 0.08f}},
+    {"Armature|LeftToeBase", "toe.L",       "ball_l",     13, {0.10f, -0.12f, 0.03f}},
+    {"Armature|RightUpLeg",  "thigh.R",     "thigh_r",     0, {-0.10f, 0.00f, 0.92f}},
+    {"Armature|RightLeg",    "shin.R",      "calf_r",     15, {-0.10f,-0.02f, 0.50f}},
+    {"Armature|RightFoot",   "foot.R",      "foot_r",     16, {-0.10f, 0.00f, 0.08f}},
+    {"Armature|RightToeBase","toe.R",       "ball_r",     17, {-0.10f,-0.12f, 0.03f}},
 };
 
 constexpr int kHumanoidBoneCount =
@@ -511,8 +512,15 @@ constexpr int kHumanoidBoneCount =
 
 // `preRotateDeg` 绕 Z 转整具骨架（不变性用）。所有骨都是单位旋转，
 // 所以"父的世界位置"直接用表里的常量，restLocal 就是两者的差。
-std::shared_ptr<assets::Skeleton> makeHumanoidSkeleton(bool rigify,
-                                                      float preRotateDeg = 0.0f) {
+// 命名风格。三套都指**同一具骨架**（同样的下标、同样的父子、同样的坐标），
+// 只有名字不同 —— 这样"解析出的角色下标必须一致"才有意义。
+//   · `Fbx`    —— 厂商 FBX，名字里带分隔符（`Armature|Hips`）
+//   · `Rigify` —— Blender 的 `thigh.L` / `foot.L`
+//   · `Ue`     —— UE5 Mannequin / 本工程 `--autorig` 的产出
+enum class NamingStyle { Fbx = 0, Rigify = 1, Ue = 2 };
+
+std::shared_ptr<assets::Skeleton> makeHumanoidSkeletonNaming(
+    NamingStyle style, float preRotateDeg = 0.0f) {
     auto skel = std::make_shared<assets::Skeleton>();
     skel->joints.resize(static_cast<std::size_t>(kHumanoidBoneCount));
     const glm::mat4 R =
@@ -528,7 +536,9 @@ std::shared_ptr<assets::Skeleton> makeHumanoidSkeleton(bool rigify,
                    shift)
                 : glm::vec3(0.0f);
         assets::Skeleton::Joint& j = skel->joints[static_cast<std::size_t>(i)];
-        j.name = rigify ? d.rigify : d.fbx;
+        j.name = (style == NamingStyle::Rigify) ? d.rigify
+                 : (style == NamingStyle::Ue)    ? d.ue
+                                                 : d.fbx;
         j.parent = d.parent;
         j.restLocal = glm::translate(glm::mat4(1.0f), wp - pp);
         j.invBind = glm::mat4(1.0f);
@@ -536,6 +546,12 @@ std::shared_ptr<assets::Skeleton> makeHumanoidSkeleton(bool rigify,
     }
     skel->invMeshNode = glm::mat4(1.0f);
     return skel;
+}
+
+std::shared_ptr<assets::Skeleton> makeHumanoidSkeleton(bool rigify,
+                                                       float preRotateDeg = 0.0f) {
+    return makeHumanoidSkeletonNaming(
+        rigify ? NamingStyle::Rigify : NamingStyle::Fbx, preRotateDeg);
 }
 
 // 一条只有腿的"非人形"：三根骨、名字对不上、结构也不成双足。
@@ -4938,19 +4954,35 @@ int runAnimationSelfTest() {
         // ---- ① 角色解析 ----
         const auto skelM = makeHumanoidSkeleton(/*rigify=*/false);
         const auto skelR = makeHumanoidSkeleton(/*rigify=*/true);
+        const auto skelU =
+            makeHumanoidSkeletonNaming(NamingStyle::Ue);
         const animation::HumanoidRig rigM =
             animation::resolveHumanoidRig(*skelM);
         const animation::HumanoidRig rigR =
             animation::resolveHumanoidRig(*skelR);
+        const animation::HumanoidRig rigU =
+            animation::resolveHumanoidRig(*skelU);
 
-        int resolvedM = 0, resolvedR = 0;
+        int resolvedM = 0, resolvedR = 0, resolvedU = 0, sameAsFbx = 0;
         for (int i = 0; i < animation::kGaitRoleCount; ++i) {
             if (rigM.joint[i] >= 0) ++resolvedM;
             if (rigR.joint[i] >= 0) ++resolvedR;
+            if (rigU.joint[i] >= 0) ++resolvedU;
+            if (rigU.joint[i] == rigM.joint[i]) ++sameAsFbx;
         }
         // 19 个角色在夹具里全都有名字对得上的骨。
         report("gait_rig_fbx", static_cast<double>(resolvedM), 19.0, 0.0);
         report("gait_rig_rigify", static_cast<double>(resolvedR), 19.0, 0.0);
+        // UE5 命名（本工程 `--autorig` 的产出）必须整族认出来。
+        //
+        // 这条是补课：改名之前名字表里只有"厂商名 / Rigify 名"两族，
+        // `spine_01` `neck_01` `ball_l` 一个都不在表里 —— 解析不到就走
+        // 结构回退，而结构回退对腿凑合、对脊柱和脖子基本是"挑最长的那根"。
+        // 症状不是崩，是膝盖和腰的方向差一截，截图上看不出来。
+        report("gait_rig_ue", static_cast<double>(resolvedU), 19.0, 0.0);
+        // 更硬的一条：19 个角色解出来的**下标必须与厂商命名一模一样**。
+        // 只数"有几个非负"抓不到"脊柱认成了 chest、脚趾认成了脚"这类错位。
+        report("gait_rig_ue_same_idx", static_cast<double>(sameAsFbx), 19.0, 0.0);
         // 小腿必须落到 `shin.L`（夹具下标 12），不是 `thigh.L`（11）——
         // "包含匹配"那一派实现会在这里返回 11，然后 IK 把整条腿拉直。
         report("gait_rig_shin_idx",

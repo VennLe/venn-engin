@@ -87,11 +87,22 @@ std::string normalizeBone(const std::string& n) {
 // 角色 → 候选名（规范形）。顺序 = 优先级。
 // ⚠ 这张表是"换角色要改的唯一一处"。找不到就走结构回退（见 resolve…）。
 const char* const* roleCandidates(GaitRole r, int& count) {
+    // 每一族都带**UE5 Mannequin 的名字**（`pelvis` / `spine_01..03` /
+    // `neck_01` / `thigh_l` / `ball_l` …）。本工程 `--autorig` 的产出现在
+    // 直接就是这套命名，名字表里漏一族，那一族的解析就默默落到结构回退上
+    // —— 结构回退对腿有效，对脊柱/脖子基本是"挑最长的那根"，看着像对，
+    // 摆放时膝盖和腰的方向会差一截。
     static const char* kHips[] = {"hips", "pelvis", "hip", "bip01pelvis"};
-    static const char* kSpine[] = {"spine", "spine1", "abdomen", "bip01spine"};
+    static const char* kSpine[] = {"spine", "spine1", "abdomen", "bip01spine",
+                                   "spine01"};
+    // ⚠ `spine_03` 排在 `spine_02` 前面：UE 的胸在**第三节脊柱**上
+    //   （`spine_01` 腰 / `spine_02` 下胸 / `spine_03` 上胸），先命中的那个
+    //   才算胸口。写反了不会报错，只是手臂绕的轴低了一节 —— 摆臂看起来
+    //   "贴着头"，从截图分辨不出来。
     static const char* kChest[] = {"spine2", "chest", "upperchest", "spine3",
-                                   "bip01spine3", "spine04"};
-    static const char* kNeck[] = {"neck", "bip01neck"};
+                                   "bip01spine3", "spine04", "spine03",
+                                   "spine02"};
+    static const char* kNeck[] = {"neck", "bip01neck", "neck01"};
     static const char* kHead[] = {"head", "bip01head"};
     static const char* kLUpperLeg[] = {"leftupleg", "leftupperleg", "leftthigh",
                                        "thighl", "upperlegl", "bip01lthigh"};
@@ -100,7 +111,7 @@ const char* const* roleCandidates(GaitRole r, int& count) {
                                        "calfl", "bip01lcalf"};
     static const char* kLFoot[] = {"leftfoot", "footl", "bip01lfoot"};
     static const char* kLToe[] = {"lefttoebase", "lefttoe", "toel",
-                                  "toebasel", "ltoe"};
+                                  "toebasel", "ltoe", "balll"};
     static const char* kRUpperLeg[] = {"rightupleg", "rightupperleg",
                                        "rightthigh", "thighr", "upperlegr",
                                        "bip01rthigh"};
@@ -109,7 +120,7 @@ const char* const* roleCandidates(GaitRole r, int& count) {
                                        "calfr", "bip01rcalf"};
     static const char* kRFoot[] = {"rightfoot", "footr", "bip01rfoot"};
     static const char* kRToe[] = {"righttoebase", "righttoe", "toer",
-                                  "toebaser", "rtoe"};
+                                  "toebaser", "rtoe", "ballr"};
     static const char* kLUpperArm[] = {"leftarm", "leftupperarm", "upperarml",
                                        "bip01lupperarm"};
     static const char* kLForeArm[] = {"leftforearm", "leftlowerarm",
