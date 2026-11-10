@@ -1877,6 +1877,10 @@ json animatorToJson(const ecs::AnimatorComponent& an) {
     json j;
     j["defaultClip"] = an.defaultClip;
     j["controllerPath"] = an.controllerPath;
+    // P0 作者链：**只在非空时写**，与 rootMotionBone 同一条纪律 —— 老场景
+    // 输出逐字节不变，回归快照 / 存档 diff 不会凭空多两个空串键。
+    if (!an.editClipPath.empty()) j["editClipPath"] = an.editClipPath;
+    if (!an.constraintPath.empty()) j["constraintPath"] = an.constraintPath;
     j["time"] = an.time;
     j["speed"] = an.speed;
     j["playing"] = an.playing;
@@ -2011,6 +2015,9 @@ bool animatorFromJson(assets::AssetManager& am, const json& j,
     }
     out.defaultClip = j.value("defaultClip", std::string());
     out.controllerPath = j.value("controllerPath", std::string());
+    // P0 作者链。缺省空串 = 不启用，老场景逐位不变（见 Components.h）。
+    out.editClipPath = j.value("editClipPath", std::string());
+    out.constraintPath = j.value("constraintPath", std::string());
     out.time = j.value("time", 0.0f);
     out.speed = j.value("speed", 1.0f);
     out.playing = j.value("playing", true);

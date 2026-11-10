@@ -509,6 +509,27 @@ struct AnimatorComponent {
     // （见下面的 appliedDefaultClip）。
     std::string defaultClip;
 
+    // ---- P0（2026-11-10）：作者链资产引用 ----
+    //
+    // 这两个字段把「编辑器里做的动画」接进运行时求值链，闭合
+    // `docs/animation_authoring_roadmap.md:80-82` 记的三处「半有」。
+    //
+    // 语义是**叠加层**，不是替换 clip：
+    //   · editClipPath  → `.anim.json`（EditClip）。采样完底座之后，
+    //     `resolveEditTracks + overlayEditPose` 只覆盖打过帧的
+    //     (joint, path)，其余骨照旧由状态机 / clip / 层驱动；
+    //   · constraintPath → `venn.constraints`。约束栈在表演层之后求值，
+    //     与 CharacterWindow 的预览链顺序一致（约束盖在所有姿态源之上）。
+    //
+    // ⚠⚠ **空 = 完全不进新分支**。这是 P0 的硬约束：老场景没有这两个键，
+    //    读档拿到空串，`AnimatorSystem::tick` 连加载函数都不会调，
+    //    求值结果与 P0 之前逐位相同。别给它们默认路径。
+    //
+    // ⚠ 路径相对资产根（`assets::resolveAssetPath`），与 controllerPath 同口径。
+    //    文件按 mtime 热重载：编辑器存盘后不用重启 Play 就能看到改动。
+    std::string editClipPath;
+    std::string constraintPath;
+
     // ---- 附加动画层（B1）----
     // 空 = 只有底座（**与加这个字段之前逐位相同**，老场景不会飘）。
     // 非空时 `AnimatorSystem` 在底座姿势上按层顺序逐层遮罩混合，

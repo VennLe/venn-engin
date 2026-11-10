@@ -28,12 +28,14 @@
 #include "core/Logger.h"
 #include "ecs/Components.h"
 #include "scene/Scene.h"
+#include "scene/SceneSerializer.h"
 
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/matrix_decompose.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -6058,6 +6060,246 @@ int runAnimationSelfTest() {
             makeLocomotionSpace2D(fwdOnly, "Idle", "Walk", "Run", 4.5f, 9.0f);
         report("bs2d_fwdonly_rings", static_cast<double>(bsf.ringCount()), 0.0,
                0.0);
+    }
+
+    // ================================================================
+    // P0（2026-11-10）：作者链闭环
+    //
+    // 四条判据全部按**逐位**比，不靠"看起来差不多"：
+    //   ① 编辑器打的关键帧进 Play        → runtime joints == 预览链 joints
+    //   ② 贝塞尔 / 缓动影响运行时姿势     → 带 ease 与不带 ease 的 joints 不同
+    //   ③ 约束预览 == 运行姿势            → runtime joints == 预览链 joints
+    //   ④ 老场景逐位不变                  → 空路径 / 坏路径 joints == 基线
+    //
+    // 「预览链」指 CharacterWindow::samplePoseInto 用的三个纯函数：
+    //   samplePose → overlayEditPose / ConstraintStack::evaluate → poseToJoints
+    // 运行时与它**调用同一批函数**，所以这里相等不是巧合，是结构保证。
+    // ================================================================
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path dir = fs::temp_directory_path() / "venn_p0_selftest";
+        fs::create_directories(dir, ec);
+        const std::string clipPath = (dir / "clip.anim.json").string();
+        const std::string easePath = (dir / "clip_ease.anim.json").string();
+        const std::string conPath = (dir / "stack.constraints").string();
+        const std::string badPath = (dir / "does_not_exist.anim.json").string();
+
+        const auto sameJoints = [](const std::vector<glm::mat4>& a,
+                                   const std::vector<glm::mat4>& b) {
+            if (a.size() != b.size() || a.empty()) return false;
+            return std::memcmp(a.data(), b.data(),
+                               a.size() * sizeof(glm::mat4)) == 0;
+        };
+
+        // --- 资产 A：arm 的 Translation 两帧（无缓动）---
+        EditClip clipPlain;
+        clipPlain.name = "p0";
+        clipPlain.duration = 1.0f;
+        EditTrack et;
+        et.joint = "arm";                       // makeChainSkeleton 的第 1 根
+        et.path = assets::AnimTrack::Translation;
+        et.times = {0.0f, 1.0f};
+        et.values = {glm::vec4(0.5f, 0.0f, 0.0f, 0.0f),
+                     glm::vec4(0.5f, 2.0f, 0.0f, 0.0f)};
+        clipPlain.tracks.push_back(et);
+
+        // --- 资产 B：同一条轨道，第 0 帧挂 Ease In + Quad ---
+        EditClip clipEased = clipPlain;
+        KeyEase ke;
+        ke.interp = Interp::Linear;
+        ke.ease = EaseMode::In;
+        ke.shape = EaseShape::Quad;
+        clipEased.tracks[0].setEaseAt(0, ke);
+
+        std::string err;
+        const bool savedPlain = saveEditClip(clipPath, clipPlain, err);
+        const bool savedEased = saveEditClip(easePath, clipEased, err);
+        reportFlag("p0_assets_saved", savedPlain && savedEased,
+                   savedPlain && savedEased ? "ok" : "save_failed");
+        reportFlag("p0_ease_flagged", clipEased.tracks[0].hasEasing(),
+                   clipEased.tracks[0].hasEasing() ? "yes" : "no");
+
+        // 基线：只跑底座，不接任何作者资产。
+        const auto makeBase = [&]() {
+            auto* f = new Fixture;
+            buildFixture(*f, makeClip(1.0f, "base"), true, true);
+            addAnimator(*f, 0.5f, 1.0f, true, true, "base");
+            return std::unique_ptr<Fixture>(f);
+        };
+        const auto referenceJoints = [&](const assets::Skeleton& skel) {
+            Pose p;
+            samplePose(skel, skel.findClip("base"), 0.5f, p);
+            std::vector<glm::mat4> out;
+            poseToJoints(skel, p, out);
+            return out;
+        };
+
+        // ---------- ④ 空路径：老场景逐位不变 ----------
+        {
+            auto f = makeBase();
+            AnimatorSystem sys;
+            sys.tick(f->scene, 0.0f);
+            const auto ref = referenceJoints(*f->model.skeleton);
+            reportFlag("p0_empty_path_bitwise",
+                       sameJoints(comp(*f).jointMatrices, ref), "memcmp");
+            report("p0_empty_overlay_count",
+                   static_cast<double>(sys.lastEditOverlayCount()), 0.0, 0.0);
+            report("p0_empty_constraint_count",
+                   static_cast<double>(sys.lastConstraintAppliedCount()),
+                   0.0, 0.0);
+        }
+
+        // ---------- ① + ② 关键帧与缓动真的进运行时 ----------
+        std::vector<glm::mat4> plainJ, easedJ;
+        {
+            auto f = makeBase();
+            anim(*f).editClipPath = clipPath;
+            AnimatorSystem sys;
+            sys.tick(f->scene, 0.0f);
+            plainJ = comp(*f).jointMatrices;
+            const auto ref = referenceJoints(*f->model.skeleton);
+
+            // 预览链 = samplePose + overlayEditPose + poseToJoints
+            std::vector<ResolvedTrack> resolved;
+            resolveEditTracks(*f->model.skeleton, clipPlain, resolved);
+            Pose pv;
+            samplePose(*f->model.skeleton,
+                       f->model.skeleton->findClip("base"), 0.5f, pv);
+            const int wrote = overlayEditPose(resolved, 0.5f, pv);
+            std::vector<glm::mat4> pvJ;
+            poseToJoints(*f->model.skeleton, pv, pvJ);
+
+            reportFlag("p0_edit_matches_preview", sameJoints(plainJ, pvJ),
+                       "memcmp");
+            reportFlag("p0_edit_changes_pose", !sameJoints(plainJ, ref),
+                       "not_bitwise_equal");
+            report("p0_edit_channels_written", static_cast<double>(wrote),
+                   1.0, 0.0);
+            report("p0_edit_overlay_count",
+                   static_cast<double>(sys.lastEditOverlayCount()), 1.0, 0.0);
+            report("p0_edit_resolved_channels",
+                   static_cast<double>(resolved.size()), 1.0, 0.0);
+        }
+        {
+            auto f = makeBase();
+            anim(*f).editClipPath = easePath;
+            AnimatorSystem sys;
+            sys.tick(f->scene, 0.0f);
+            easedJ = comp(*f).jointMatrices;
+            reportFlag("p0_ease_runtime_differs", !sameJoints(plainJ, easedJ),
+                       "not_bitwise_equal");
+
+            // 曲线本身也要真的换了值（不是"文件读了但采样没走缓动"）。
+            std::vector<ResolvedTrack> r0, r1;
+            resolveEditTracks(*f->model.skeleton, clipPlain, r0);
+            resolveEditTracks(*f->model.skeleton, clipEased, r1);
+            const glm::vec4 v0 = sampleResolvedTrack(r0[0], 0.5f);
+            const glm::vec4 v1 = sampleResolvedTrack(r1[0], 0.5f);
+            reportFlag("p0_ease_curve_value_differs",
+                       std::fabs(v0.y - v1.y) > 1.0e-3f, "sample_at_0.5");
+        }
+
+        // ---------- ③ 约束预览 == 运行姿势 ----------
+        {
+            auto f = makeBase();
+            ConstraintStack stack;
+            Constraint c;
+            c.type = kConCopyRotation;
+            c.bone = 1;          // arm
+            c.target = 0;        // root
+            c.influence = 1.0f;
+            c.enabled = true;
+            stack.items.push_back(c);
+            const bool savedCon =
+                saveConstraints(conPath, stack, *f->model.skeleton, err);
+            reportFlag("p0_constraints_saved", savedCon,
+                       savedCon ? "ok" : "save_failed");
+
+            anim(*f).constraintPath = conPath;
+            AnimatorSystem sys;
+            sys.tick(f->scene, 0.0f);
+
+            Pose pv;
+            samplePose(*f->model.skeleton,
+                       f->model.skeleton->findClip("base"), 0.5f, pv);
+            const ConstraintEvalResult pr = stack.evaluate(*f->model.skeleton, pv);
+            std::vector<glm::mat4> pvJ;
+            poseToJoints(*f->model.skeleton, pv, pvJ);
+
+            reportFlag("p0_constraint_matches_preview",
+                       sameJoints(comp(*f).jointMatrices, pvJ), "memcmp");
+            report("p0_constraint_applied",
+                   static_cast<double>(sys.lastConstraintAppliedCount()),
+                   static_cast<double>(pr.applied), 0.0);
+            reportFlag("p0_constraint_really_wrote", pr.applied >= 1,
+                       "applied>=1");
+        }
+
+        // ---------- 热重载：存盘后 Play 不用重启 ----------
+        {
+            auto f = makeBase();
+            anim(*f).editClipPath = clipPath;
+            AnimatorSystem sys;
+            sys.tick(f->scene, 0.0f);
+            const auto before = comp(*f).jointMatrices;
+
+            EditClip changed = clipPlain;
+            changed.tracks[0].values[1] = glm::vec4(0.5f, 4.0f, 0.0f, 0.0f);
+            const bool rewrote = saveEditClip(clipPath, changed, err);
+            // Windows 文件系统时间戳粒度可能让连续两次写拿到同一个值，
+            // 这里显式把 mtime 往前推 2 秒，保证重载判定一定触发。
+            fs::last_write_time(
+                clipPath,
+                fs::file_time_type::clock::now() + std::chrono::seconds(2), ec);
+            sys.tick(f->scene, 0.0f);
+            reportFlag("p0_hot_reload", rewrote &&
+                       !sameJoints(before, comp(*f).jointMatrices),
+                       "mtime_bump");
+        }
+
+        // ---------- 序列化：新字段落盘、老场景不写空键 ----------
+        {
+            auto f = makeBase();
+            anim(*f).editClipPath = clipPath;
+            anim(*f).constraintPath = conPath;
+            std::string text;
+            const scene::SceneIoResult io = scene::sceneToJson(f->scene, text);
+            reportFlag("p0_scene_json_ok", io.ok, "sceneToJson");
+            reportFlag("p0_scene_json_has_edit",
+                       text.find("\"editClipPath\"") != std::string::npos,
+                       "field_present");
+            reportFlag("p0_scene_json_has_constraint",
+                       text.find("\"constraintPath\"") != std::string::npos,
+                       "field_present");
+
+            // 清空 = 老场景。两个键必须**完全不出现**（不是写成空串），
+            // 否则存档 diff 会凭空翻腾，回归快照也跟着变。
+            anim(*f).editClipPath.clear();
+            anim(*f).constraintPath.clear();
+            std::string legacy;
+            const scene::SceneIoResult io2 = scene::sceneToJson(f->scene, legacy);
+            reportFlag("p0_scene_json_legacy_clean",
+                       io2.ok &&
+                           legacy.find("editClipPath") == std::string::npos &&
+                           legacy.find("constraintPath") == std::string::npos,
+                       "no_empty_keys");
+        }
+
+        // ---------- 坏路径：不崩、不写 pose ----------
+        {
+            auto f = makeBase();
+            anim(*f).editClipPath = badPath;
+            AnimatorSystem sys;
+            sys.tick(f->scene, 0.0f);
+            const auto ref = referenceJoints(*f->model.skeleton);
+            reportFlag("p0_bad_path_bitwise",
+                       sameJoints(comp(*f).jointMatrices, ref), "memcmp");
+            report("p0_bad_path_overlay_count",
+                   static_cast<double>(sys.lastEditOverlayCount()), 0.0, 0.0);
+        }
+
+        fs::remove_all(dir, ec);
     }
 
     const int failures = g_fail;

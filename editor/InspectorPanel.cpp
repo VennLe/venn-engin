@@ -2641,6 +2641,55 @@ void InspectorPanel::drawTabAnimation(ecs::Entity e) {
     }
     logRect("INS-ANIM-CTRL", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 
+    // ---- P0 作者链（2026-11-10）----
+    // 这两个字段是「编辑器里做的动画」进 Play 的开关：空 = 完全不启用
+    // （老场景逐位不变），填路径后 `AnimatorSystem` 才会去加载 / 热重载。
+    // ⚠ 必须能在界面上配：只让开发者手改场景 JSON，作者链在"人"这一环
+    //   仍然是断的 —— 这正是 P0 要补的操作性。
+    const bool sameEdit = (m_animEditBufFor == e);
+    if (!sameEdit) {
+        std::snprintf(m_animEditBuf, sizeof(m_animEditBuf), "%s",
+                      an->editClipPath.c_str());
+        m_animEditBufFor = e;
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##animeditclip",
+                             TRL("edit clip (.anim.json, empty = off)"),
+                             m_animEditBuf, sizeof(m_animEditBuf));
+    if (ImGui::IsItemDeactivatedAfterEdit() && m_ctx.isEditing()) {
+        const std::string nv = m_animEditBuf;
+        if (nv != an->editClipPath) {
+            m_ctx.structuralEdit("Set Animator Edit Clip",
+                                 [&]() { an->editClipPath = nv; });
+        }
+    }
+    logRect("INS-ANIM-EDITCLIP", ImGui::GetItemRectMin(),
+            ImGui::GetItemRectMax());
+
+    const bool sameCon = (m_animConBufFor == e);
+    if (!sameCon) {
+        std::snprintf(m_animConBuf, sizeof(m_animConBuf), "%s",
+                      an->constraintPath.c_str());
+        m_animConBufFor = e;
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##animconstraints",
+                             TRL("constraints (empty = off)"),
+                             m_animConBuf, sizeof(m_animConBuf));
+    if (ImGui::IsItemDeactivatedAfterEdit() && m_ctx.isEditing()) {
+        const std::string nv = m_animConBuf;
+        if (nv != an->constraintPath) {
+            m_ctx.structuralEdit("Set Animator Constraints",
+                                 [&]() { an->constraintPath = nv; });
+        }
+    }
+    logRect("INS-ANIM-CONSTRAINTS", ImGui::GetItemRectMin(),
+            ImGui::GetItemRectMax());
+    hint("Edit clip = the keyframes / bezier handles authored in Pose Mode; "
+         "Constraints = the bone constraint stack from the Rig tab. Both are "
+         "reloaded on save (mtime), so Play picks up changes without restart. "
+         "Leave either empty to disable it.");
+
     // defaultClip：只影响"clipName 还空着"的那一次（见 appliedDefaultClip）
     const bool sameDef = (m_animDefBufFor == e);
     if (!sameDef) {
@@ -5733,7 +5782,8 @@ void InspectorPanel::drawGameStartSection(ecs::Entity e) {
 
         ImGui::SetNextItemWidth(-110.0f);
         if (ImGui::DragFloat(TRL("View blend##gamestart"),
-                             &g->viewBlendSeconds, 0.01f, 0.0f, 1.0f, "%.2fs")) {
+                             &g->viewBlendSeconds, 0.01f, 0.0f, 1.0f,
+                             TR("%.2fs"))) {
             VK_LOG_INFO("INS-GAMESTART viewBlend=%.2f",
                         static_cast<double>(g->viewBlendSeconds));
         }

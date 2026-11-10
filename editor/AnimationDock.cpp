@@ -23,6 +23,8 @@
 #include "PanelRegistry.h"
 
 #include "core/Logger.h"
+#include "animation/ClipEdit.h"     // P0：共享 clip 存盘
+#include "assets/AssetPath.h"
 #include "ui/ImGuiTheme.h"
 
 #include <imgui.h>
@@ -30,6 +32,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 
 namespace editor {
 
@@ -216,13 +221,19 @@ void AnimationDock::draw(EditorApp& app, EditorContext& ctx, float x, float y,
     // ---- ③ 内容：把当前那一页钉进这块矩形 ----
     const int tab = activeTab();
     if (tab >= 0) {
-        const float bodyH = height - headerH() - rulerH();
+        // P0：绑定态时内容区顶部让出一条共享状态条。未绑定时 wsH == 0，
+        // 下面四个数（bodyY / bodyH / pushDockHint / ANIMDOCK-BODY）与
+        // P0 之前逐位相同 —— verify_anim_dock.py 的矩形断言不受影响。
+        const float wsH = workspaceBarH();
+        if (wsH > 0.0f) drawWorkspaceBar(x, bodyY, w, wsH);
+        const float bodyH = height - headerH() - rulerH() - wsH;
         if (bodyH > 20.0f) {
-            pushDockHint(x, bodyY, w, bodyH);
+            pushDockHint(x, bodyY + wsH, w, bodyH);
             app.drawAnimationDockContent(tab);
             clearDockHint();
         }
-        logRect("ANIMDOCK-BODY", ImVec2(x, bodyY), ImVec2(x + w, bodyY + bodyH));
+        logRect("ANIMDOCK-BODY", ImVec2(x, bodyY + wsH),
+                ImVec2(x + w, bodyY + wsH + bodyH));
     }
 
     // 收起 / 展开只在变化时打一行 —— 自动化据此断言"打开动画面板 → 视口变矮"。
@@ -239,6 +250,110 @@ void AnimationDock::draw(EditorApp& app, EditorContext& ctx, float x, float y,
                         bodyY);
         }
     }
+}
+
+// ============================================================
+// P0：Animation Workspace 共享状态条
+// ============================================================
+// 只画两样东西：左边一行"现在在编辑哪份 clip"，右边唯一的 Save 出口。
+// 不做第二个时间轴 / 第二套选择状态 —— 那六张面板自己的逻辑一行没改。
+float AnimationDock::workspaceBarH() const {
+    return m_ws.bound() ? (ImGui::GetFontSize() + 10.0f) : 0.0f;
+}
+
+void AnimationDock::drawWorkspaceBar(float x, float y, float w, float h) {
+    if (!m_ws.bound()) return;
+    const ui::ThemeTokens& tk = ui::tokens();
+
+    ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 2.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, tk.panelBg);
+    const ImGuiWindowFlags wf =
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
+
+    if (ImGui::Begin("##anim_dock_workspace", nullptr, wf)) {
+        const animation::EditClip& c = *m_ws.clip;
+        const std::string name = !c.name.empty()
+                                     ? c.name
+                                     : (m_ws.source.empty() ? std::string("(unnamed)")
+                                                            : m_ws.source);
+        const std::string path = m_ws.path.empty() ? "(unsaved)" : m_ws.path;
+        char ui[320];
+        // 这行会显示在状态条上 → 走 TR()；下面那条 `key` 只进日志给验收
+        // 脚本解析，用 i18n-keep 豁免（翻了脚本就抓不到 WORKSPACE-BAR）。
+        std::snprintf(ui, sizeof(ui),
+                      TR("%s  |  %s  |  %d tracks / %d keys  |  %s%s"),
+                      name.c_str(), path.c_str(),
+                      static_cast<int>(c.tracks.size()), c.totalKeys(),
+                      m_ws.source.empty() ? "-" : m_ws.source.c_str(),
+                      m_ws.dirty ? "  *" : "");
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(ui);
+
+        // 自动化锚点：内容变了才打一条。字段顺序固定，verify 脚本按它
+        // 判"三张面板确实在用同一份 clip（tracks/keys/rev 一致）"。
+        char key[384];
+        // i18n-keep：纯自动化锚点，字段名是回归脚本的解析契约。
+        std::snprintf(key, sizeof(key),
+                      "clip=%s path=%s tracks=%d keys=%d source=%s rev=%llu dirty=%d",
+                      name.c_str(), path.c_str(),
+                      static_cast<int>(c.tracks.size()), c.totalKeys(),
+                      m_ws.source.empty() ? "-" : m_ws.source.c_str(),
+                      static_cast<unsigned long long>(m_ws.revision),
+                      m_ws.dirty ? 1 : 0);
+        if (m_wsLogKey != key) {
+            m_wsLogKey = key;
+            VK_LOG_INFO("WORKSPACE-BAR bound=1 %s", key);
+        }
+
+        const float btnW = ImGui::CalcTextSize(TR("Save")).x + 20.0f;
+        ImGui::SameLine(ImGui::GetWindowWidth() - btnW - 10.0f);
+        if (ImGui::Button(TR("Save"), ImVec2(btnW, h - 6.0f))) saveWorkspace();
+
+        // ---- 验收注入：`MYVK_EDITOR_WORKSPACE_SCRIPT=save` ----
+        // 不点鼠标也能验"唯一 Save 出口"，但走的仍是同一个函数、同一条
+        // 写盘路径（不是验收专用的旁路）。等 `dirty && revision>0` 是因为
+        // 要先让别的面板真的改过共享副本，否则存出来的还是原文件。
+        // 不设 env 时这里只有一个 static bool + 一次 getenv。
+        static bool s_wsScriptRan = false;
+        const char* wsScript = std::getenv("MYVK_EDITOR_WORKSPACE_SCRIPT");
+        if (wsScript && wsScript[0] && !s_wsScriptRan && m_ws.dirty &&
+            m_ws.revision > 0 && std::strcmp(wsScript, "save") == 0) {
+            s_wsScriptRan = true;
+            saveWorkspace();
+        }
+        logRect("ANIMDOCK-WORKSPACE", ImVec2(x, y), ImVec2(x + w, y + h));
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+}
+
+bool AnimationDock::saveWorkspace() {
+    if (!m_ws.bound()) return false;
+    if (m_ws.path.empty()) {
+        VK_LOG_WARN("WORKSPACE-SAVE-BLOCKED reason=no-path");
+        return false;
+    }
+    const animation::EditClip& c = *m_ws.clip;
+    std::string err;
+    if (!animation::saveEditClip(assets::resolveAssetPath(m_ws.path),
+                                 *m_ws.clip, err)) {
+        VK_LOG_WARN("WORKSPACE-SAVE-FAIL path=%s err=[%s]",
+                    m_ws.path.c_str(), err.c_str());
+        return false;
+    }
+    m_ws.dirty = false;
+    VK_LOG_INFO("WORKSPACE-SAVE path=%s tracks=%d keys=%d rev=%llu",
+                m_ws.path.c_str(), static_cast<int>(c.tracks.size()),
+                c.totalKeys(),
+                static_cast<unsigned long long>(m_ws.revision));
+    return true;
 }
 
 void AnimationDock::drawHeader(EditorApp& app, EditorContext& ctx) {

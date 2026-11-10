@@ -128,6 +128,8 @@ const assets::Skeleton* DopeSheetWindow::skel() const { return m_host.skel; }
 
 void DopeSheetWindow::markDirty() {
     m_dirty = true;
+    // P0：绑定态下同时通知工作台（单向 revision，不做全量拷贝）。
+    if (m_host.ws && m_host.ws->bound()) m_host.ws->touch();
     syncToHost();
 }
 

@@ -362,6 +362,14 @@ private:
     ecs::Entity m_animDefBufFor{};
     char m_animDefBuf[128] = {0};
 
+    // P0 作者链的两个路径输入（2026-11-10）：`editClipPath` /
+    // `constraintPath`。与上面两个同款"按实体回填"纪律 —— 四个输入各用
+    // 一个 For，共用一个会让打字中的那个每帧被别的框重灌回旧值。
+    ecs::Entity m_animEditBufFor{};
+    char m_animEditBuf[256] = {0};
+    ecs::Entity m_animConBufFor{};
+    char m_animConBuf[256] = {0};
+
     // 附加动画层（B1）的两个文本缓冲：层名 + 遮罩根骨（逗号分隔）。
     // ⚠ 是**数组**而不是单个 buffer：一层一对，同时编辑多层时各自独立。
     //   宽度 8 与 InspectorPanel.cpp 里的 `kMaxLayers` 必须一致（超出的层

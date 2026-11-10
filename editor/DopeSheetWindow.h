@@ -66,6 +66,8 @@ namespace assets {
 struct Skeleton;
 } // namespace assets
 
+#include "AnimationWorkspace.h"
+
 namespace editor {
 
 class EditorContext;
@@ -85,6 +87,9 @@ class DopeSheetWindow {
         float* head = nullptr;      // 播放头（宿主的当前时间）
         bool* dirty = nullptr;      // 编辑数据变了 → 宿主重新解析轨道
         const char* label = "";     // 标题里显示的来源
+        // P0：共享作者态。改帧时抬 revision，让坞的状态条与骨骼曲线
+        // 面板知道"这份 clip 变了"。为空 = 老的非绑定用法，逐位不变。
+        AnimationWorkspace* ws = nullptr;
     };
     void bind(const Host& h);
     void unbind();

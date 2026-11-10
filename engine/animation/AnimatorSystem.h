@@ -48,6 +48,8 @@
 #include "animation/AnimEvent.h"
 #include "animation/BoneAttachment.h"
 #include "animation/BoneMask.h"
+#include "animation/ClipEdit.h"      // P0：EditClip / ResolvedTrack / overlay
+#include "animation/Constraint.h"    // P0：ConstraintStack
 #include "animation/LeaderPose.h"
 #include "animation/LookAt.h"
 #include "animation/Pose.h"
@@ -58,6 +60,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
@@ -108,6 +111,13 @@ public:
     // 本帧发出的事件数（B2）。与 `eventsThisFrame()` 直接相关：
     // 前者给日志/断言，后者给消费方（脚本 / 音频 / 特效）。
     int lastEventCount() const { return m_lastEvents; }
+    // ---- P0 作者链（2026-11-10）----
+    // 本帧真的把 EditClip 叠到底座上的实体数 / 写过的通道数 /
+    // 约束栈真的改过 pose 的条数。三个都是 0 时整条作者链没接线，
+    // 与「配了路径但文件读不到」是同一类故障，日志里能一眼分开。
+    int lastEditOverlayCount() const { return m_lastEditOverlays; }
+    int lastEditChannelCount() const { return m_lastEditChannels; }
+    int lastConstraintAppliedCount() const { return m_lastConstraintsApplied; }
     // 本帧真的提取了根运动位移的实体数（B3）。注意它统计的是
     // **"提到了非零增量"**，不是"配了 rootMotion ≠ Off" —— 两者之差 =
     // 配了但一步没走（骨选错 / 动画是原地做的 / 第一帧）。
@@ -343,6 +353,46 @@ private:
     const AnimController* controllerFor(const std::string& path);
     std::map<std::string, std::shared_ptr<AnimController>> m_ctlCache;
 
+    // ---- P0 作者链资产缓存（2026-11-10）----
+    //
+    // 两级缓存，理由与 `controllerFor` 相同但多一层：
+    //   · 文件级（按路径）：一份 `.anim.json` / `venn.constraints` 被 20 个
+    //     角色引用时只该 fopen 一次；**失败也缓存**，配错路径不该每帧 I/O。
+    //   · 骨架级（按 `const Skeleton*`）：`resolveEditTracks` 要把骨名解析成
+    //     下标，`loadConstraints` 要按当前骨架解析骨名 —— 同一份资产用在
+    //     两具不同骨架上时解析结果不同，不能共用。
+    //
+    // mtime 热重载：编辑器存盘后 Play 不用重启。每帧对**同一个路径**只
+    // stat 一次（`checkedFrame`），20 个角色共用一个文件 = 每帧 1 次 stat。
+    // ⚠ 空路径永远不进这两个函数 —— 老场景连 stat 都不做。
+    struct EditFile {
+        std::filesystem::file_time_type stamp{};
+        uint64_t checkedFrame = 0;
+        bool valid = false;
+        // 文件不存在 / 不可 stat 时打一次诊断，别每帧刷日志。文件后来出现
+        // （或修好路径）时清掉，让下次失败还能重新报一次。
+        bool missLogged = false;
+        EditClip clip;
+        int eased = 0;
+    };
+    struct ConFile {
+        std::filesystem::file_time_type stamp{};
+        uint64_t checkedFrame = 0;
+        bool valid = false;
+        bool missLogged = false;
+    };
+    const std::vector<ResolvedTrack>* editClipFor(
+        const std::string& path, const assets::Skeleton& skel);
+    const ConstraintStack* constraintsFor(
+        const std::string& path, const assets::Skeleton& skel);
+    std::map<std::string, EditFile> m_editFiles;
+    std::map<std::string,
+             std::map<const assets::Skeleton*, std::vector<ResolvedTrack>>>
+        m_editResolved;
+    std::map<std::string, ConFile> m_conFiles;
+    std::map<std::string,
+             std::map<const assets::Skeleton*, ConstraintStack>> m_conCache;
+
     // ---- 相位速率曲线的缓存（A4b）----
     //
     // key = 骨架地址 + clip 名 + **时长（毫秒）**。
@@ -396,6 +446,10 @@ private:
     int m_lastNlaSkipped = 0;
     std::string m_lastNlaProblem;   // 本帧第一个问题（clip:xxx / mask:empty）
     int m_lastEvents = 0;        // 本帧发出的事件数（B2）
+    // P0 作者链：本帧叠加 / 写通道 / 约束生效的计数（tick 开头清零）
+    int m_lastEditOverlays = 0;
+    int m_lastEditChannels = 0;
+    int m_lastConstraintsApplied = 0;
     std::vector<FiredAnimEvent> m_frameEvents;   // 本帧的事件（tick 开头清空）
     int m_lastRootMotion = 0;    // 本帧真的提到了非零根位移的实体数（B3）
     std::string m_lastRootBone;  // 最近一次用到的根骨名（"配错了没"只能靠它）

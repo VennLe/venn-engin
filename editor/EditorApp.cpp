@@ -2247,10 +2247,17 @@ void EditorApp::onInit() {
     // 注入（见下面的 attachDopeSheet），谁都不在构造函数里碰对方 ——
     // 构造期互相引用是循环依赖的典型起点。
     m_dopeSheet = std::make_unique<DopeSheetWindow>(*m_ctx);
-    if (m_characterWindow) m_characterWindow->attachDopeSheet(m_dopeSheet.get());
-    // S-D 骨骼曲线编辑器（同上）。它**不**持有 CharacterWindow 的 EditClip：
-    // 自己从 `.anim.json` 读一份，靠磁盘时间戳比对避免两个写者静默互相覆盖。
+    if (m_characterWindow) {
+        m_characterWindow->attachDopeSheet(m_dopeSheet.get());
+        // P0：把底部坞的共享作者态注入。m_animDock 是值成员，构造函数体
+        // 执行时已构造完毕，取它的引用不会悬空。
+        m_characterWindow->attachWorkspace(&m_animDock.workspace());
+    }
+    // S-D 骨骼曲线：P0 起**不再**自己持有一份磁盘副本（Pose Mode 开着时）。
+    // 它与摄影表、CharacterWindow 共用 m_edit；Pose Mode 关闭时自动回到
+    // 独立模式，verify_bone_curves.py 那条老路径逐位不变。
     m_boneCurve = std::make_unique<BoneCurvePanel>(*m_ctx);
+    m_boneCurve->attachWorkspace(&m_animDock.workspace());
     m_nla = std::make_unique<NlaPanel>(*m_ctx);
 
     // E18：命令注册表（命令面板 / 快捷键表 / 总览共用）。必须在所有面板

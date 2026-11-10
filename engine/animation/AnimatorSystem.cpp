@@ -9,15 +9,45 @@
 #include "animation/AnimatorSystem.h"
 
 #include "animation/NlaTimeline.h"   // R9 NLA 求值器
+#include "assets/AssetPath.h"        // P0：作者链资产路径
 #include "assets/Model.h"
 #include "core/Logger.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <system_error>
 
 namespace animation {
 
 namespace {
+
+// P0 端到端验收锚点开关。**默认关**：不设这个环境变量时连 getenv 都只跑
+// 一次（静态局部变量），tick 里多出来的只有一个 bool 判断，日志一行不多 ——
+// 全量回归对日志条数的断言不受影响。
+bool p0PoseDumpEnabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("MYVK_ANIM_P0_DUMP");
+        return e && e[0] && e[0] != '0';
+    }();
+    return on;
+}
+
+// FNV-1a，按字节吃 jointMatrices。目的不是加密，是让"两份资产求出来的
+// 姿势"在日志里可逐位比较：缓动改一个分量，摘要就变；同一份资产跑两次，
+// 摘要必须一模一样。
+uint64_t poseDigest(const std::vector<glm::mat4>& joints) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (const glm::mat4& m : joints) {
+        const auto* p = reinterpret_cast<const unsigned char*>(&m);
+        for (std::size_t i = 0; i < sizeof(glm::mat4); ++i) {
+            h ^= static_cast<uint64_t>(p[i]);
+            h *= 0x100000001b3ull;
+        }
+    }
+    return h;
+}
 
 // 把 time 归一到 [0, dur)。负值也兜住（speed 可以被 Inspector 设成负数，
 // 虽然滑块下限是 0，但组件是公开字段，别假定）。
@@ -67,6 +97,123 @@ const AnimController* AnimatorSystem::controllerFor(const std::string& path) {
     }
     it = m_ctlCache.emplace(path, ctl).first;
     return it->second.get();
+}
+
+// ============================================================
+// P0 作者链（2026-11-10）：把编辑器资产接进运行时求值器
+//
+// 这两个函数刻意做成「读文件 → 解析成纯函数能消费的对象 → 缓存」，
+// 不碰组件、不碰 GPU、不写全局状态。于是同一份资产既能给编辑器预览
+// （CharacterWindow 直调 resolveEditTracks / ConstraintStack::evaluate），
+// 也能给 Play 里的 AnimatorSystem —— 判据③「预览 == 运行」不是靠
+// 两边各写一遍相同逻辑，而是**调用同一个函数**。
+// ============================================================
+
+const std::vector<ResolvedTrack>* AnimatorSystem::editClipFor(
+    const std::string& path, const assets::Skeleton& skel) {
+    if (path.empty()) return nullptr;   // 老场景：连 stat 都不做
+    // 场景里存的是相对资产根的路径；自检 / 外部工具允许给绝对路径
+    // （`fs::path(root) / absolute` 在 Windows 上会丢掉 root，先短路更明确）。
+    const std::string abs = std::filesystem::path(path).is_absolute()
+                                ? path : assets::resolveAssetPath(path);
+    EditFile& f = m_editFiles[path];
+
+    if (f.checkedFrame != m_frames) {
+        f.checkedFrame = m_frames;
+        std::error_code ec;
+        const auto stamp = std::filesystem::last_write_time(abs, ec);
+        if (ec) {
+            // **配错路径必须看得见**。以前这里静默 return，开发者只会看到
+            // "打的帧没生效"而日志一行线索都没有。与成功/解析失败同用
+            // `ANIM-EDIT-LOAD ok=0` 前缀，验收脚本只需认一个锚点。
+            f.valid = false;
+            m_editResolved.erase(path);
+            if (!f.missLogged) {
+                f.missLogged = true;
+                VK_LOG_WARN("ANIM-EDIT-LOAD path=%s ok=0 tracks=0 keys=0 "
+                            "eased=0 dur=0.000 err=[文件不存在或不可读]",
+                            path.c_str());
+            }
+        } else if (!f.valid || stamp != f.stamp) {
+            f.missLogged = false;
+            f.stamp = stamp;
+            EditClip c;
+            std::string err;
+            const bool ok = loadEditClip(abs, c, err);
+            f.valid = ok;
+            f.clip = ok ? std::move(c) : EditClip{};
+            f.eased = 0;
+            if (ok)
+                for (const EditTrack& t : f.clip.tracks)
+                    if (t.hasEasing()) ++f.eased;
+            // 文件变了 → 所有骨架上的解析结果一起作废。
+            m_editResolved.erase(path);
+            VK_LOG_INFO("ANIM-EDIT-LOAD path=%s ok=%d tracks=%d keys=%d "
+                        "eased=%d dur=%.3f err=[%s]",
+                        path.c_str(), ok ? 1 : 0,
+                        static_cast<int>(f.clip.tracks.size()),
+                        f.clip.totalKeys(), f.eased,
+                        static_cast<double>(f.clip.duration), err.c_str());
+        }
+    }
+    if (!f.valid) return nullptr;
+
+    auto& bySkel = m_editResolved[path];
+    auto it = bySkel.find(&skel);
+    if (it != bySkel.end()) return &it->second;
+    // `resolveEditTracks` 内部会为带缓动的轨道烘出 `animation::Curve`，
+    // 于是贝塞尔 / 手柄 / 缓动在这里就真的进了运行时采样（P0 判据②）。
+    std::vector<ResolvedTrack> r;
+    resolveEditTracks(skel, f.clip, r);
+    return &bySkel.emplace(&skel, std::move(r)).first->second;
+}
+
+const ConstraintStack* AnimatorSystem::constraintsFor(
+    const std::string& path, const assets::Skeleton& skel) {
+    if (path.empty()) return nullptr;
+    const std::string abs = std::filesystem::path(path).is_absolute()
+                                ? path : assets::resolveAssetPath(path);
+    ConFile& f = m_conFiles[path];
+
+    if (f.checkedFrame != m_frames) {
+        f.checkedFrame = m_frames;
+        std::error_code ec;
+        const auto stamp = std::filesystem::last_write_time(abs, ec);
+        if (ec) {
+            f.valid = false;
+            m_conCache.erase(path);
+            if (!f.missLogged) {
+                f.missLogged = true;
+                VK_LOG_WARN("CONSTRAINT-RT-LOAD path=%s ok=0 n=0 unresolved=0 "
+                            "err=[文件不存在或不可读]", path.c_str());
+            }
+        } else if (!f.valid || stamp != f.stamp) {
+            f.missLogged = false;
+            f.stamp = stamp;
+            m_conCache.erase(path);
+            ConstraintStack st;
+            std::string err;
+            int unresolved = 0;
+            const bool ok = loadConstraints(abs, skel, st, err, &unresolved);
+            const int loaded = st.size();   // move 之前取，别打 0
+            f.valid = ok;
+            if (ok) m_conCache[path].emplace(&skel, std::move(st));
+            VK_LOG_INFO("CONSTRAINT-RT-LOAD path=%s ok=%d n=%d unresolved=%d "
+                        "err=[%s]",
+                        path.c_str(), ok ? 1 : 0, ok ? loaded : 0,
+                        unresolved, err.c_str());
+        }
+    }
+    if (!f.valid) return nullptr;
+
+    auto& bySkel = m_conCache[path];
+    auto it = bySkel.find(&skel);
+    if (it != bySkel.end()) return &it->second;
+    ConstraintStack st;
+    std::string err;
+    int unresolved = 0;
+    if (!loadConstraints(abs, skel, st, err, &unresolved)) return nullptr;
+    return &bySkel.emplace(&skel, std::move(st)).first->second;
 }
 
 const StridePhaseCurve* AnimatorSystem::strideCurveFor(
@@ -697,6 +844,9 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
     // 攒着会让音效晚一帧、伤害判定在死亡之后才结算。
     m_frameEvents.clear();
     m_lastEvents = 0;
+    m_lastEditOverlays = 0;
+    m_lastEditChannels = 0;
+    m_lastConstraintsApplied = 0;
     m_lastRootMotion = 0;
     // ⚠ 必须在这里（tick 开头）清，不能放在遍历之后的汇总区 —— 那个位置
     //   在 `applyRootMotion` **之后**，会把这一帧刚设上的 true 立刻抹掉，
@@ -1185,6 +1335,30 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                 }
             }
 
+            // ---- 5.2) P0 作者链：EditClip 叠加层 ----
+            //
+            // 位置：**所有底座采样分支收敛之后、NLA / layers 之前**。
+            //   · 放在收敛后：fade / 混合空间 / 第 3..N 段混合不管走哪条
+            //     分支，编辑轨道都盖在最终底座上，不会出现"过渡的那 0.2 秒
+            //     里打过的帧忽然失效"；
+            //   · 放在 NLA / layers 之前：它们仍是更上层的姿态源，语义与
+            //     `ClipEdit.h` 约定②「叠加层，只覆盖自己打过帧的通道」一致。
+            //
+            // ⚠ 空路径直接跳过（连函数都不调）——老场景逐位不变。
+            // ⚠ 用 `time`（当前播放头）采样，不另起播放头：EditClip 是叠在
+            //   导入 clip 上的一层，不是独立的第二段动画。
+            if (an && !an->editClipPath.empty()) {
+                const std::vector<ResolvedTrack>* rt =
+                    editClipFor(an->editClipPath, skel);
+                if (rt && !rt->empty()) {
+                    const int wrote = overlayEditPose(*rt, time, *base);
+                    if (wrote > 0) {
+                        ++m_lastEditOverlays;
+                        m_lastEditChannels += wrote;
+                    }
+                }
+            }
+
             // ---- 5.4) NLA（R9）----
             //
             // 就地叠在底座上：推进时间轴播放头 → 逐轨逐 strip 混合。
@@ -1217,6 +1391,25 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
             applyPerformance(skel, *base, ent.id, physDt, laComp, ikComp,
                              sbComp);
 
+            // ---- 6.2) P0 作者链：约束栈 ----
+            //
+            // 与 CharacterWindow::samplePoseInto 的预览链**同一个函数、同一个
+            // 位置**：约束盖在所有姿态源之上（底座 → EditClip → NLA → layers
+            // → 表演层 → 约束）。这是判据③「预览 == 运行」的结构保证。
+            //
+            // ⚠ 不塞进 applyPerformance：那里三段写死的顺序是老回归的锚点，
+            //   P0 不改求值顺序，只在外面追加一层。
+            // ⚠ 排在 rootMotion 之前：约束可能改根骨，根运动必须读最终姿势。
+            // ⚠ 空栈 / 全禁用时 `evaluate` 一条都不写（见 Constraint.h 约定①）。
+            if (an && !an->constraintPath.empty()) {
+                const ConstraintStack* cs =
+                    constraintsFor(an->constraintPath, skel);
+                if (cs && !cs->empty()) {
+                    const ConstraintEvalResult r = cs->evaluate(skel, *base);
+                    m_lastConstraintsApplied += r.applied;
+                }
+            }
+
             // ---- 6.5) 根运动（B3）----
             // 位置是硬约束：**表演层之后、poseToJoints 之前**。
             // 取的是"最终姿势"里根骨的世界矩阵；挪到前面的话 IK / 弹簧骨
@@ -1232,6 +1425,19 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
             }
 
             poseToJoints(skel, *base, sk.jointMatrices);
+
+            // ---- 6.8) P0 验收锚点（只在 MYVK_ANIM_P0_DUMP=1 时）----
+            // 位置：poseToJoints 之后 = 作者链全部生效之后的**最终姿势**。
+            // `verify_p0_authoring.py` 用同一场景跑「无缓动 / 有缓动 / 老场景」
+            // 三程，比对这条摘要，证明关键帧与贝塞尔不是在预览里好看、
+            // 而是真的改了 Play 里的关节矩阵。不设 env 时零开销、零日志。
+            if (p0PoseDumpEnabled() && (m_frames % 60) == 1) {
+                VK_LOG_INFO("ANIM-P0-POSE f=%llu joints=%d digest=%016llx",
+                            static_cast<unsigned long long>(m_frames),
+                            static_cast<int>(sk.jointMatrices.size()),
+                            static_cast<unsigned long long>(
+                                poseDigest(sk.jointMatrices)));
+            }
 
             // ---- 6.9) 给 follower 留一份局部姿态（主姿势）----
             //
@@ -1288,6 +1494,14 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                     static_cast<double>(dt), fading, blending,
                     lastAnimClip.c_str(),
                     static_cast<double>(lastAnimTime));
+        // P0 作者链锚点。**只在真的接线时打**：老场景三个计数全是 0，
+        // 一行新日志都不多 —— 回归脚本对日志条数的断言不受影响。
+        if (m_lastEditOverlays > 0 || m_lastConstraintsApplied > 0) {
+            VK_LOG_INFO("ANIM-P0 f=%llu edit=%d channels=%d constraints=%d",
+                        static_cast<unsigned long long>(m_frames),
+                        m_lastEditOverlays, m_lastEditChannels,
+                        m_lastConstraintsApplied);
+        }
         // 走 Animator 路径的那一份（time 每帧都在变，只按 60 帧的节奏报）。
         if (animators > 0) {
             VK_LOG_INFO("ANIM-ANIMATOR clip=%s time=%.3f speed=%.2f "

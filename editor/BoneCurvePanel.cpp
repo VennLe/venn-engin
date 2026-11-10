@@ -7,8 +7,8 @@
 //      → 校验栏（画布 ≡ 运行时 + 跳过样本数）
 //
 // 所有**改数据**的入口都是 `act*` 那一族 —— 鼠标手势与注入脚本共用它们。
-// 每次改完都立刻 `applyToTrack()` 写回 `m_clip`，所以"存盘"与"视口里
-// 看到的样子"不可能分叉：只有一个真值，就是 `m_clip`。
+// 每次改完都立刻 `applyToTrack()` 写回当前 clip，所以"存盘"与"视口里
+// 看到的样子"不可能分叉：只有一个真值，就是 `clip()` 返回的那一份。
 //
 // ⚠ 日志前缀 `BONEC-`。
 // ============================================================
@@ -119,8 +119,28 @@ bool BoneCurvePanel::open(const std::string& relPath) {
     m_loaded = true;
     std::snprintf(m_pathBuf, sizeof(m_pathBuf), "%s", m_path.c_str());
 
+    // P0 绑定态：数据源是 workspace 里那份共享 clip。这里**绝不能读盘** ——
+    // 那会把 CharacterWindow 里刚打好的帧（还没存）覆盖成磁盘上的旧版本。
+    // open 只负责把路径显示对齐 + 重建视图。
+    if (shared()) {
+        m_path = relPath.empty() ? m_ws->path : relPath;
+        std::snprintf(m_pathBuf, sizeof(m_pathBuf), "%s", m_path.c_str());
+        m_readOnly = false;
+        m_haveStamp = false;
+        rebuildChannelList();
+        rebuildCurve();
+        revalidate();
+        VK_LOG_INFO("BONEC-OPEN path=%s ok=1 tracks=%d keys=%d dur=%.3f "
+                    "chans=%d readOnly=0 shared=1",
+                    m_path.empty() ? "(none)" : m_path.c_str(),
+                    static_cast<int>(clip().tracks.size()), clip().totalKeys(),
+                    static_cast<double>(clip().duration),
+                    static_cast<int>(m_chans.size()));
+        return true;
+    }
+
     if (relPath.empty()) {
-        m_clip = animation::EditClip{};
+        clip() = animation::EditClip{};
         m_readOnly = false;
         m_haveStamp = false;
         VK_LOG_INFO("BONEC-OPEN path=(none) ok=0 tracks=0 keys=0 dur=0.000 readOnly=0");
@@ -134,13 +154,13 @@ bool BoneCurvePanel::open(const std::string& relPath) {
     animation::EditClip c;
     std::string err;
     const bool ok = animation::loadEditClip(assets::resolveAssetPath(relPath), c, err);
-    m_clip = std::move(c);
+    clip() = std::move(c);
     // 读盘失败 → 只读（同 CurveEditorPanel ⑤）：一份半截的 tracks 允许
     // 存盘 = 把 40 帧的动作截成 3 帧。
     m_readOnly = !ok;
     if (!ok) {
         m_error = err;
-        m_clip = animation::EditClip{};
+        clip() = animation::EditClip{};
     }
     refreshStamp();
     rebuildChannelList();
@@ -148,8 +168,8 @@ bool BoneCurvePanel::open(const std::string& relPath) {
     VK_LOG_INFO("BONEC-OPEN path=%s ok=%d tracks=%d keys=%d dur=%.3f chans=%d "
                 "readOnly=%d",
                 relPath.c_str(), ok ? 1 : 0,
-                static_cast<int>(m_clip.tracks.size()), m_clip.totalKeys(),
-                static_cast<double>(m_clip.duration),
+                static_cast<int>(clip().tracks.size()), clip().totalKeys(),
+                static_cast<double>(clip().duration),
                 static_cast<int>(m_chans.size()), m_readOnly ? 1 : 0);
     if (!m_chans.empty()) {
         m_sel.push_back(0);
@@ -181,8 +201,24 @@ void BoneCurvePanel::reload() {
     m_sel.clear();
     m_primary = -1;
 
+    // P0 绑定态：不读盘，只按共享副本重建视图（同 open）。
+    if (shared()) {
+        m_path = m_ws->path;
+        std::snprintf(m_pathBuf, sizeof(m_pathBuf), "%s", m_path.c_str());
+        m_readOnly = false;
+        m_haveStamp = false;
+        m_error.clear();
+        rebuildChannelList();
+        rebuildCurve();
+        revalidate();
+        VK_LOG_INFO("BONEC-RELOAD path=%s ok=1 tracks=%d readOnly=0 shared=1",
+                    m_path.empty() ? "(none)" : m_path.c_str(),
+                    static_cast<int>(clip().tracks.size()));
+        return;
+    }
+
     if (m_path.empty()) {
-        m_clip = animation::EditClip{};
+        clip() = animation::EditClip{};
         m_readOnly = false;
         m_error.clear();
         rebuildChannelList();
@@ -195,7 +231,7 @@ void BoneCurvePanel::reload() {
     animation::EditClip c;
     std::string err;
     const bool ok = animation::loadEditClip(assets::resolveAssetPath(m_path), c, err);
-    m_clip = ok ? std::move(c) : animation::EditClip{};
+    clip() = ok ? std::move(c) : animation::EditClip{};
     m_readOnly = !ok;
     m_error = ok ? std::string() : err;
     refreshStamp();
@@ -208,7 +244,7 @@ void BoneCurvePanel::reload() {
     rebuildCurve();
     resetView();
     VK_LOG_INFO("BONEC-RELOAD path=%s ok=%d tracks=%d readOnly=%d", m_path.c_str(),
-                ok ? 1 : 0, static_cast<int>(m_clip.tracks.size()),
+                ok ? 1 : 0, static_cast<int>(clip().tracks.size()),
                 m_readOnly ? 1 : 0);
     revalidate();
 }
@@ -222,15 +258,15 @@ void BoneCurvePanel::rebuildChannelList() {
     // 列表（那会让列表在拖动中抖动，也会把 `m_chan` 的指向搞乱）。
     char buf[96];
     std::string st;
-    st.reserve(m_clip.tracks.size() * 64 + 32);
-    for (const animation::EditTrack& t : m_clip.tracks) {
+    st.reserve(clip().tracks.size() * 64 + 32);
+    for (const animation::EditTrack& t : clip().tracks) {
         std::snprintf(buf, sizeof(buf), "%s|%d|%d;", t.joint.c_str(),
                       static_cast<int>(t.path), t.keyCount());
         st += buf;
     }
     if (st == m_chanStamp) return;
     m_chanStamp = st;
-    m_chans = animation::listBoneChannels(m_clip);
+    m_chans = animation::listBoneChannels(clip());
     if (m_chans.empty()) {
         m_chan = 0;
     } else if (m_chan >= static_cast<int>(m_chans.size())) {
@@ -250,16 +286,16 @@ animation::BoneChannel BoneCurvePanel::channel() const {
 
 const animation::EditTrack* BoneCurvePanel::trackC() const {
     const animation::BoneChannel ch = channel();
-    if (ch.track < 0 || ch.track >= static_cast<int>(m_clip.tracks.size()))
+    if (ch.track < 0 || ch.track >= static_cast<int>(clip().tracks.size()))
         return nullptr;
-    return &m_clip.tracks[static_cast<std::size_t>(ch.track)];
+    return &clip().tracks[static_cast<std::size_t>(ch.track)];
 }
 
 animation::EditTrack* BoneCurvePanel::trackM() {
     const animation::BoneChannel ch = channel();
-    if (ch.track < 0 || ch.track >= static_cast<int>(m_clip.tracks.size()))
+    if (ch.track < 0 || ch.track >= static_cast<int>(clip().tracks.size()))
         return nullptr;
-    return &m_clip.tracks[static_cast<std::size_t>(ch.track)];
+    return &clip().tracks[static_cast<std::size_t>(ch.track)];
 }
 
 // ============================================================
@@ -353,8 +389,8 @@ bool BoneCurvePanel::applyToTrack(const char* why) {
 }
 
 float BoneCurvePanel::durationOf() const {
-    float d = std::max(m_clip.duration, 0.1f);
-    for (const animation::EditTrack& t : m_clip.tracks) {
+    float d = std::max(clip().duration, 0.1f);
+    for (const animation::EditTrack& t : clip().tracks) {
         if (!t.times.empty()) d = std::max(d, t.times.back());
     }
     return std::max(d, 0.1f);
@@ -394,7 +430,7 @@ void BoneCurvePanel::resetView() {
     VK_LOG_INFO("BONEC-VIEW t=[%.3f,%.3f] v=[%.4f,%.4f] ch=%s",
                 static_cast<double>(m_t0), static_cast<double>(m_t1),
                 static_cast<double>(m_v0), static_cast<double>(m_v1),
-                haveChannel() ? animation::boneChannelId(m_clip, channel()).c_str()
+                haveChannel() ? animation::boneChannelId(clip(), channel()).c_str()
                               : "(none)");
 }
 
@@ -467,7 +503,7 @@ bool BoneCurvePanel::actSelect(int i, bool additive) {
     m_primary = i;
     VK_LOG_INFO("BONEC-SEL i=%d n=%d primary=%d ch=%s", i,
                 static_cast<int>(m_sel.size()), m_primary,
-                animation::boneChannelId(m_clip, channel()).c_str());
+                animation::boneChannelId(clip(), channel()).c_str());
     return true;
 }
 
@@ -540,7 +576,7 @@ void BoneCurvePanel::sortAndRemap() {
     if (m_primary >= 0) m_primary = newOfOld[static_cast<std::size_t>(m_primary)];
     m_keyLogKey.clear();
     VK_LOG_INFO("BONEC-REORDER n=%d primary=%d ch=%s", n, m_primary,
-                animation::boneChannelId(m_clip, channel()).c_str());
+                animation::boneChannelId(clip(), channel()).c_str());
 }
 
 bool BoneCurvePanel::actSetKey(int i, float t, float v, bool reorder) {
@@ -552,7 +588,7 @@ bool BoneCurvePanel::actSetKey(int i, float t, float v, bool reorder) {
     VK_LOG_INFO("BONEC-SETKEY i=%d t=%.4f v=%.5f ch=%s", i,
                 static_cast<double>(m_curve.keys[static_cast<std::size_t>(i)].time),
                 static_cast<double>(keyValue(i)),
-                animation::boneChannelId(m_clip, channel()).c_str());
+                animation::boneChannelId(clip(), channel()).c_str());
     return true;
 }
 
@@ -622,7 +658,7 @@ bool BoneCurvePanel::actSetInterp(int i, animation::Interp ip) {
     if (ok) {
         VK_LOG_INFO("BONEC-INTERP i=%d interp=%s ch=%s", i,
                     animation::interpName(ip),
-                    animation::boneChannelId(m_clip, channel()).c_str());
+                    animation::boneChannelId(clip(), channel()).c_str());
     }
     return ok;
 }
@@ -654,7 +690,7 @@ bool BoneCurvePanel::actSetEase(int i, animation::EaseMode m,
     if (ok) {
         VK_LOG_INFO("BONEC-EASE i=%d mode=%s shape=%s ch=%s", i,
                     animation::easeModeName(m), animation::easeShapeName(s),
-                    animation::boneChannelId(m_clip, channel()).c_str());
+                    animation::boneChannelId(clip(), channel()).c_str());
     }
     return ok;
 }
@@ -669,7 +705,7 @@ bool BoneCurvePanel::actSetHandleType(int i, animation::HandleType t) {
     if (ok) {
         VK_LOG_INFO("BONEC-HANDLETYPE i=%d type=%s ch=%s", i,
                     animation::handleTypeName(t),
-                    animation::boneChannelId(m_clip, channel()).c_str());
+                    animation::boneChannelId(clip(), channel()).c_str());
     }
     return ok;
 }
@@ -705,7 +741,7 @@ bool BoneCurvePanel::actSetChannel(int index) {
     }
     fitValueRange();
     VK_LOG_INFO("BONEC-CHANNEL i=%d id=%s keys=%d", index,
-                animation::boneChannelId(m_clip, channel()).c_str(),
+                animation::boneChannelId(clip(), channel()).c_str(),
                 static_cast<int>(m_curve.keys.size()));
     return true;
 }
@@ -719,7 +755,7 @@ bool BoneCurvePanel::actSetHead(float t) {
         VK_LOG_INFO("BONEC-SAMPLE t=%.4f v=%.6f ch=%s",
                     static_cast<double>(m_head),
                     static_cast<double>(animation::evaluateCurve(draw, m_head)),
-                    haveChannel() ? animation::boneChannelId(m_clip, channel()).c_str()
+                    haveChannel() ? animation::boneChannelId(clip(), channel()).c_str()
                                   : "(none)");
     }
     return true;
@@ -819,7 +855,7 @@ void BoneCurvePanel::endDrag() {
                                                 : 0.0f),
                         static_cast<double>(keyValue(m_primary)),
                         static_cast<int>(m_drag.moving.size()),
-                        animation::boneChannelId(m_clip, channel()).c_str());
+                        animation::boneChannelId(clip(), channel()).c_str());
         }
     } else if (kind == DragKind::HandleOut || kind == DragKind::HandleIn) {
         if (m_drag.moved && i >= 0 && i < static_cast<int>(m_curve.keys.size())) {
@@ -828,7 +864,7 @@ void BoneCurvePanel::endDrag() {
             VK_LOG_INFO("BONEC-DRAG-END kind=handle i=%d side=%s x=%.4f y=%.4f ch=%s",
                         i, kind == DragKind::HandleOut ? "out" : "in",
                         static_cast<double>(h.x), static_cast<double>(h.y),
-                        animation::boneChannelId(m_clip, channel()).c_str());
+                        animation::boneChannelId(clip(), channel()).c_str());
         }
     } else if (kind == DragKind::Marquee) {
         const float dx = ImGui::GetIO().MousePos.x - m_drag.startMouse.x;
@@ -870,7 +906,7 @@ BoneCurvePanel::XCheck BoneCurvePanel::crossCheck() const {
     if (!tr || tr->keyCount() < 2 || m_curve.keys.empty()) return xc;
     const animation::Curve draw = sortedForDraw(m_curve);
     const int comp = channel().comp;
-    const float dur = std::max(m_clip.duration, tr->times.back());
+    const float dur = std::max(clip().duration, tr->times.back());
     for (int s = 0; s <= 64; ++s) {
         const float t = dur * static_cast<float>(s) / 64.0f;
         if (segmentUsesSlerp(*tr, t)) {
@@ -895,7 +931,7 @@ void BoneCurvePanel::revalidate() {
     //   第一帧的 `xcheck` 是 `samples=0`（看着像"没有偏差"，其实是
     //   "什么都没比"）—— 这种"绿灯挂在没跑上"的读数比红灯危险。
     rebuildCurve();
-    // 存盘往返：把 m_clip 落成文本再读回来，校验结构还能不能打开。
+    // 存盘往返：把 clip() 落成文本再读回来，校验结构还能不能打开。
     bool parsed = false;
     std::string err;
     {
@@ -903,7 +939,7 @@ void BoneCurvePanel::revalidate() {
             (std::filesystem::temp_directory_path() /
              "venn_bonecurve_panel_check.anim.json").string();
         animation::EditClip back;
-        if (animation::saveEditClip(path, m_clip, err) &&
+        if (animation::saveEditClip(path, clip(), err) &&
             animation::loadEditClip(path, back, err)) {
             parsed = true;
         }
@@ -914,16 +950,16 @@ void BoneCurvePanel::revalidate() {
 
     char key[192];
     std::snprintf(key, sizeof(key), "%d|%d|%d|%d|%d|%.6g|%s", parsed ? 1 : 0,
-                  m_clip.totalKeys(), static_cast<int>(m_clip.tracks.size()),
+                  clip().totalKeys(), static_cast<int>(clip().tracks.size()),
                   m_chan, xc.skipped, static_cast<double>(xc.worst),
                   parsed ? "" : err.c_str());
     if (m_checkLogKey != key) {
         m_checkLogKey = key;
         VK_LOG_INFO("BONEC-CHECK ok=%d tracks=%d keys=%d dur=%.3f ch=%s "
                     "xcheck=%.6g samples=%d skipped=%d err=%s",
-                    parsed ? 1 : 0, static_cast<int>(m_clip.tracks.size()),
-                    m_clip.totalKeys(), static_cast<double>(m_clip.duration),
-                    haveChannel() ? animation::boneChannelId(m_clip, channel()).c_str()
+                    parsed ? 1 : 0, static_cast<int>(clip().tracks.size()),
+                    clip().totalKeys(), static_cast<double>(clip().duration),
+                    haveChannel() ? animation::boneChannelId(clip(), channel()).c_str()
                                   : "(none)",
                     static_cast<double>(xc.worst), xc.samples, xc.skipped,
                     parsed ? "" : err.c_str());
@@ -936,23 +972,30 @@ void BoneCurvePanel::revalidate() {
 }
 
 bool BoneCurvePanel::save(bool force) {
+    // P0：绑定态写 workspace 的路径（与坞上那颗 Save 同一个文件）。
+    // 独立态 outPath == m_path，下面每一条分支与 P0 之前逐位相同。
+    const bool sh = shared();
+    const std::string outPath =
+        (sh && !m_ws->path.empty()) ? m_ws->path : m_path;
     if (m_readOnly) {
         m_uiError = TR("Read-only: the file failed to load, saving would "
                        "truncate it. Fix it and press Reload.");
         VK_LOG_WARN("BONEC-SAVE-BLOCKED path=%s reason=read-only", m_path.c_str());
         return false;
     }
-    if (m_path.empty()) {
+    if (outPath.empty()) {
         m_uiError = TR("Set an asset path first (e.g. assets/.../walk.anim.json).");
         VK_LOG_WARN("BONEC-SAVE-BLOCKED path=(none) reason=no-path");
         return false;
     }
-    // ⑥ 磁盘冲突：打开之后文件被别人（大概率是 CharacterWindow 的 Pose Mode）
-    //    存过。用 `force` 才对 —— 自动化里的 `saveforce` 就是这个逃生门。
-    if (!force && m_haveStamp) {
+    // ⑥ 磁盘冲突：打开之后文件被别人存过。用 `force` 才对 —— 自动化里的
+    //    `saveforce` 就是这个逃生门。
+    //    ⚠ 绑定态跳过：m_stampDisk 属于独立模式自己打开的那份文件，
+    //      拿它去比共享副本的磁盘版本必然"每次都 stale"。
+    if (!force && m_haveStamp && !sh) {
         std::error_code ec;
         const auto now = std::filesystem::last_write_time(
-            std::filesystem::path(assets::resolveAssetPath(m_path)), ec);
+            std::filesystem::path(assets::resolveAssetPath(outPath)), ec);
         if (!ec && now != m_stampDisk) {
             m_uiError = TR("Not saved — the file changed on disk after it was "
                            "opened (another editor saved it). Press Reload to take "
@@ -963,20 +1006,22 @@ bool BoneCurvePanel::save(bool force) {
     }
 
     std::string err;
-    if (!animation::saveEditClip(assets::resolveAssetPath(m_path), m_clip, err)) {
+    if (!animation::saveEditClip(assets::resolveAssetPath(outPath), clip(), err)) {
         m_error = err;
         m_uiError = err;
-        VK_LOG_ERROR("BONEC-SAVE-FAIL path=%s err=%s", m_path.c_str(), err.c_str());
+        VK_LOG_ERROR("BONEC-SAVE-FAIL path=%s err=%s", outPath.c_str(), err.c_str());
         return false;
     }
     m_dirty = false;
     m_error.clear();
     m_uiError.clear();
+    if (sh) m_ws->dirty = false;
     refreshStamp();
     revalidate();
-    VK_LOG_INFO("BONEC-SAVE path=%s tracks=%d keys=%d force=%d", m_path.c_str(),
-                static_cast<int>(m_clip.tracks.size()), m_clip.totalKeys(),
-                force ? 1 : 0);
+    VK_LOG_INFO("BONEC-SAVE path=%s tracks=%d keys=%d force=%d shared=%d",
+                outPath.c_str(),
+                static_cast<int>(clip().tracks.size()), clip().totalKeys(),
+                force ? 1 : 0, sh ? 1 : 0);
     return true;
 }
 
@@ -1004,7 +1049,7 @@ void BoneCurvePanel::draw(bool& open) {
     std::string title = TR("Bone curves");
     if (!m_path.empty()) {
         title += " — ";
-        title += m_clip.name.empty() ? clipNameFromPath(m_path) : m_clip.name;
+        title += clip().name.empty() ? clipNameFromPath(m_path) : clip().name;
         if (m_dirty) title += " *";
     }
     title += "###panel_bonecurv";
@@ -1061,11 +1106,11 @@ void BoneCurvePanel::drawToolbar() {
     // ---- 第二行：通道 / 光标 / 适配 ----
     ImGui::SetNextItemWidth(220.0f);
     const std::string cur =
-        haveChannel() ? animation::boneChannelId(m_clip, channel()) : std::string("(none)");
+        haveChannel() ? animation::boneChannelId(clip(), channel()) : std::string("(none)");
     if (ImGui::BeginCombo(TR("Channel"), cur.c_str())) {
         for (int i = 0; i < static_cast<int>(m_chans.size()); ++i) {
             const bool sel = (i == m_chan);
-            const std::string id = animation::boneChannelId(m_clip, m_chans[static_cast<std::size_t>(i)]);
+            const std::string id = animation::boneChannelId(clip(), m_chans[static_cast<std::size_t>(i)]);
             if (ImGui::Selectable(id.c_str(), sel)) actSetChannel(i);
             if (sel) ImGui::SetItemDefaultFocus();
         }
@@ -1125,9 +1170,9 @@ void BoneCurvePanel::drawChannelList() {
     std::string lastJoint;
     for (int i = 0; i < static_cast<int>(m_chans.size()); ++i) {
         const animation::BoneChannel& ch = m_chans[static_cast<std::size_t>(i)];
-        if (ch.track < 0 || ch.track >= static_cast<int>(m_clip.tracks.size()))
+        if (ch.track < 0 || ch.track >= static_cast<int>(clip().tracks.size()))
             continue;
-        const animation::EditTrack& tr = m_clip.tracks[static_cast<std::size_t>(ch.track)];
+        const animation::EditTrack& tr = clip().tracks[static_cast<std::size_t>(ch.track)];
         if (tr.joint != lastJoint) {
             if (!lastJoint.empty()) ImGui::Spacing();
             ImGui::TextColored(ImVec4(0.72f, 0.78f, 0.90f, 1.0f), "%s", tr.joint.c_str());
@@ -1147,8 +1192,8 @@ void BoneCurvePanel::drawChannelList() {
         ImGui::PopID();
     }
     ImGui::Separator();
-    ImGui::TextDisabled("%s %d", TR("tracks"), static_cast<int>(m_clip.tracks.size()));
-    ImGui::TextDisabled("%s %d", TR("keys"), m_clip.totalKeys());
+    ImGui::TextDisabled("%s %d", TR("tracks"), static_cast<int>(clip().tracks.size()));
+    ImGui::TextDisabled("%s %d", TR("keys"), clip().totalKeys());
 }
 
 void BoneCurvePanel::drawCanvas() {
@@ -1682,7 +1727,7 @@ void BoneCurvePanel::runInjectedScript() {
         } else if (verb == "digest") {
             const animation::Curve d = sortedForDraw(m_curve);
             VK_LOG_INFO("BONEC-DIGEST ch=%s n=%d d=%llu",
-                        animation::boneChannelId(m_clip, channel()).c_str(),
+                        animation::boneChannelId(clip(), channel()).c_str(),
                         static_cast<int>(d.keys.size()),
                         static_cast<unsigned long long>(animation::curveDigest(d)));
             ok = true;
@@ -1707,9 +1752,9 @@ void BoneCurvePanel::runInjectedScript() {
     VK_LOG_INFO("BONEC-SCRIPT applied=%d failed=%d chan=%d id=%s tracks=%d keys=%d "
                 "sel=%d dirty=%d",
                 applied, failed, m_chan,
-                haveChannel() ? animation::boneChannelId(m_clip, channel()).c_str()
+                haveChannel() ? animation::boneChannelId(clip(), channel()).c_str()
                               : "(none)",
-                static_cast<int>(m_clip.tracks.size()), m_clip.totalKeys(),
+                static_cast<int>(clip().tracks.size()), clip().totalKeys(),
                 static_cast<int>(m_sel.size()), m_dirty ? 1 : 0);
 }
 

@@ -84,6 +84,8 @@
 #include <string>
 #include <vector>
 
+#include "AnimationWorkspace.h"
+
 namespace editor {
 
 class EditorContext;
@@ -91,6 +93,21 @@ class EditorContext;
 class BoneCurvePanel {
   public:
     explicit BoneCurvePanel(EditorContext& ctx);
+
+    // P0：绑定到底部动画坞的共享作者态。绑定期间本面板**不再**持有自己的
+    // 副本，读写都走 CharacterWindow::m_edit；未绑定（Pose Mode 关闭）时
+    // 自动回到独立模式，行为与 P0 之前逐位相同。
+    void attachWorkspace(AnimationWorkspace* ws) { m_ws = ws; }
+    bool shared() const { return m_ws && m_ws->bound(); }
+
+    // 唯一的数据入口。绑定态返回共享副本，独立态返回 m_clip。
+    // ⚠ 所有读写一律走它（包括赋值），这样"谁拥有这份 clip"只有一个答案。
+    animation::EditClip& clip() {
+        return (m_ws && m_ws->clip) ? *m_ws->clip : m_clip;
+    }
+    const animation::EditClip& clip() const {
+        return (m_ws && m_ws->clip) ? *m_ws->clip : m_clip;
+    }
 
     // 打开并读一份 `.anim.json`。`relPath` 为空 = 空手开窗（只剩路径框）。
     // ⚠ 读失败也**开窗**：把错误摆出来比"点了没反应"有用。
@@ -106,7 +123,8 @@ class BoneCurvePanel {
 
   private:
     // ---------------------------------------------------------- 数据
-    animation::EditClip m_clip;
+    animation::EditClip m_clip;   // 独立模式下自己的副本
+    AnimationWorkspace* m_ws = nullptr;   // P0：绑定态指向唯一权威副本（不拥有）
     std::string m_path;
     std::string m_error;     // 读盘 / 存盘错误（致命）
     std::string m_uiError;   // 最近一次被拒的操作（人话）
@@ -242,7 +260,11 @@ class BoneCurvePanel {
     XCheck crossCheck() const;
 
     bool reject(const char* op, const std::string& reason);
-    void markDirty() { m_dirty = true; }
+    void markDirty() {
+        m_dirty = true;
+        // P0：绑定态下通知宿主 / 摄影表 / 坞的状态条"这份 clip 变了"。
+        if (m_ws && m_ws->bound()) m_ws->touch();
+    }
     // "这条轨道的这一段，运行时是不是走 slerp"（约定 ⑤）
     bool segmentUsesSlerp(const animation::EditTrack& tr, float t) const;
 

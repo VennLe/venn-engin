@@ -2272,6 +2272,49 @@ void CharacterWindow::keySelectedBone(bool rot, bool loc, bool scale) {
 // 摄影表绑定（R8）。每帧调一次：Pose Mode 开着就推数据源，关了就解绑。
 // `bind()` 自己只在数据源变了的时候打日志，所以这里不做去重。
 void CharacterWindow::syncDopeSheet() {
+    // 标题里显示"哪份片段"：优先编辑资产自己的名字，其次文件名，最后模型名。
+    // 空串会让标题变成 "Dope sheet —  (live)"，看着像坏掉。
+    if (!m_edit.name.empty()) m_dopeLabel = m_edit.name;
+    else if (!m_editPath.empty())
+        m_dopeLabel = animation::clipNameFromPath(m_editPath);
+    else
+        m_dopeLabel = m_modelPath.empty() ? std::string("Pose Mode") : m_modelPath;
+
+    // ---- P0：先更新共享作者态（不依赖 m_dope 是否存在）----
+    //
+    // ⚠ 绑定是条件性的：只有 Pose Mode 开着才把 m_edit 挂上去。关掉时
+    //   指针清空，骨骼曲线面板自动回到独立模式 —— 于是
+    //   `verify_bone_curves.py`（不开 Pose Mode）走的仍是 P0 之前的路径。
+    if (m_ws) {
+        if (!m_poseMode) {
+            if (m_ws->bound()) {
+                m_ws->unbind();
+                VK_LOG_INFO("WORKSPACE-UNBIND reason=pose-mode-off");
+            }
+        } else {
+            const bool first = !m_ws->bound();
+            m_ws->clip = &m_edit;
+            m_ws->skel =
+                (m_model && m_model->skeleton) ? m_model->skeleton.get() : nullptr;
+            m_ws->head = &m_animTime;
+            m_ws->path = m_editPath;
+            m_ws->source = m_dopeLabel;
+            // 别的面板（摄影表 / 骨骼曲线）改过共享副本 → 重新解析轨道。
+            // 不做每帧全量拷贝，靠单向 revision 判"谁动过"。
+            if (m_wsRevision != m_ws->revision) {
+                m_wsRevision = m_ws->revision;
+                m_editDirty = true;
+            }
+            if (first) {
+                VK_LOG_INFO("WORKSPACE-BIND clip=%s path=%s tracks=%d keys=%d",
+                            m_dopeLabel.c_str(),
+                            m_editPath.empty() ? "(none)" : m_editPath.c_str(),
+                            static_cast<int>(m_edit.tracks.size()),
+                            m_edit.totalKeys());
+            }
+        }
+    }
+
     if (!m_dope) return;
     if (!m_poseMode) {
         m_dope->unbind();
@@ -2282,14 +2325,9 @@ void CharacterWindow::syncDopeSheet() {
     h.skel = (m_model && m_model->skeleton) ? m_model->skeleton.get() : nullptr;
     h.head = &m_animTime;
     h.dirty = &m_editDirty;
-    // 标题里显示"哪份片段"：优先编辑资产自己的名字，其次文件名，最后模型名。
-    // 空串会让标题变成 "Dope sheet —  (live)"，看着像坏掉。
-    if (!m_edit.name.empty()) m_dopeLabel = m_edit.name;
-    else if (!m_editPath.empty())
-        m_dopeLabel = animation::clipNameFromPath(m_editPath);
-    else
-        m_dopeLabel = m_modelPath.empty() ? std::string("Pose Mode") : m_modelPath;
     h.label = m_dopeLabel.c_str();
+    // P0：摄影表改帧时同时抬共享 revision，坞的状态条与宿主都能看见。
+    h.ws = m_ws;
     m_dope->bind(h);
 }
 

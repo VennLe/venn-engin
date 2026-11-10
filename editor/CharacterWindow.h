@@ -61,6 +61,8 @@ namespace render {
 class Renderer;
 } // namespace render
 
+#include "AnimationWorkspace.h"
+
 namespace editor {
 
 class DopeSheetWindow;
@@ -86,6 +88,10 @@ public:
     // 作者得先存一次再切窗口，而存盘会覆盖磁盘上的版本 —— 中间任何一步
     // 出错都是不可逆的。
     void attachDopeSheet(DopeSheetWindow* d) { m_dope = d; }
+    // P0：注入底部动画坞的共享作者态（AnimationDock::workspace() 的稳定
+    // 引用）。之后 m_edit 就是整个工作台唯一权威副本：摄影表与骨骼曲线
+    // 都只读/写它，不再各自从磁盘加载一份。
+    void attachWorkspace(AnimationWorkspace* ws) { m_ws = ws; }
 
 private:
     // ---- 预览场景 ----
@@ -358,6 +364,10 @@ private:
     std::string m_strideClip;   // 上次量的是哪一段（空 = 还没量过）
     // 摄影表的绑定（R8）。为空 = 编辑器没建它（只在测试/裁剪构建里）。
     DopeSheetWindow* m_dope = nullptr;
+    // P0 共享作者态（不拥有）。m_wsRevision 用来发现"别的面板改了 clip"，
+    // 变了就置 m_editDirty，下一帧 samplePoseInto 重新解析轨道。
+    AnimationWorkspace* m_ws = nullptr;
+    uint64_t m_wsRevision = 0;
     // 摄影表标题里显示的"哪份片段"（bind 时算一次，指针要活到 bind 之后）
     std::string m_dopeLabel;
     // 把 m_edit / 骨架 / 播放头 / 脏标记推给摄影表；退出 Pose Mode 时解绑。

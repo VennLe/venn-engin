@@ -3195,6 +3195,31 @@ const Entry kZh[] = {
     {"Revert##prefab", "还原##prefab"},
     {"%d channel(s) driving %d sub-mesh(es)", "%d 条通道驱动 %d 个子网格"},
     {"controller (empty = single clip)", "控制器（留空 = 单片段）"},
+    // 动画平台 P0（2026-11-10）：Inspector 上作者链的两个开关。
+    {"edit clip (.anim.json, empty = off)", "编辑片段（.anim.json，留空 = 关闭）"},
+    {"constraints (empty = off)", "约束栈（留空 = 关闭）"},
+    // 状态条那一行会显示在屏幕上；占位符顺序必须与英文逐一对齐
+    // （F 组会逐个比 printf 类型字符，错了切中文就是崩）。
+    {"%s  |  %s  |  %d tracks / %d keys  |  %s%s",
+     "%s  |  %s  |  %d 条轨道 / %d 帧  |  %s%s"},
+    // 第一人称视角段的 11 条欠账：以前 TR() 包了但词典里没有，
+    // 中文界面下整段还是英文。补齐译文即归零 B2。
+    {"Eye bone", "眼睛骨骼"},
+    {"empty = eyeHeight", "留空 = eyeHeight"},
+    {"First person eye anchor = this bone's world position (head).\nMatching ignores case and allows the mixamorig: prefix.",
+     "第一人称视点 = 该骨骼的世界位置（头部）。\n匹配忽略大小写，并允许 mixamorig: 前缀。"},
+    {"Eye offset", "眼睛偏移"},
+    {"Offset from the eye bone, in metres along the character's own axes.\nThis is UE's socket relative transform: the head bone sits at the base of\nthe skull, the eyes are ~4 cm above it — that gap is authored data.",
+     "相对眼睛骨骼、沿角色自身轴的偏移（米）。\n对应 UE 的插槽相对变换：头骨位于颅底，\n眼睛在其上方约 4 cm —— 这段距离是作者数据。"},
+    {"First person FOV", "第一人称视野角"},
+    {"UE5's first-person template uses 90.\n80 keeps the edges from stretching.",
+     "UE5 第一人称模板用 90。\n80 可以避免画面边缘被拉伸。"},
+    {"Hide own body in first person", "第一人称隐藏自身"},
+    {"UE's bOwnerNoSee. The shadow still renders (bCastHiddenShadow),\nso looking down shows your own silhouette.",
+     "对应 UE 的 bOwnerNoSee。阴影仍然渲染（bCastHiddenShadow），\n低头时仍能看到自己的轮廓。"},
+    {"View blend", "视角过渡"},
+    {"Camera transition when toggling first/third person (V).\n0 = hard cut.",
+     "切换第一 / 第三人称（V）时的相机过渡。\n0 = 直接切换。"},
     {"params (runtime, not saved):", "参数（运行时，不存盘）："},
     {"Spring Bone  (hair / skirt)", "弹簧骨  （头发 / 裙摆）"},
     {"Add Spring Bone", "添加弹簧骨"},

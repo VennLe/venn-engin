@@ -362,7 +362,10 @@ run("engine/animation/AnimatorSystem.cpp → 三层顺序", OLD,
           # 在底座之后、`applyLayers` 之前。挪到后面（比如表演层之后）的
           # 症状是"拖上片段，角色的头发不再跟着抖"；挪到前面则"一有 strip
           # 角色就再也攻击不了"。两种都只有那条用例的上下带判据抓得住。
-          "verify_nla"})
+          "verify_nla",
+          # P0（2026-11-10）：EditClip 叠加层 / 约束栈的运行时接线，以及
+          # `ANIM-P0` / `ANIM-P0-POSE` 锚点都写在 tick 里。
+          "verify_p0_authoring"})
 run("assets/shaders/fg_taa.frag → taa", OLD,
     with_change("assets/shaders/fg_taa.frag"), want={"verify_taa"})
 # 2026-10-26（B1）：遮罩解算 + 分层混合的原语（`engine/animation/BoneMask.*`）。
@@ -497,7 +500,9 @@ run("editor/CurveEditorPanel.cpp → 曲线编辑器 × 中文化", OLD,
 #   由下面 `ClipEdit.cpp` 与 `CharacterWindow.cpp` 的 fixture 负责。
 run("editor/DopeSheetWindow.cpp → 摄影表 × 中文化", OLD,
     with_change("editor/DopeSheetWindow.cpp"),
-    want={"verify_dope_sheet", "verify_i18n_coverage"})
+    want={"verify_dope_sheet", "verify_i18n_coverage",
+          # P0：markDirty 抬共享 revision，Workspace 状态条据此刷新。
+          "verify_p0_authoring"})
 # 2026-10-29（#334）：骨架编辑的数据层（`engine/animation/RigEdit.*`）。
 # 实际受影响的是四条：自己 + 三条按 `engine/animation/**` 整层登记的动画用例
 # （`verify_anim_runtime` / `verify_character_import` / `verify_player_character`
@@ -529,7 +534,9 @@ run("engine/animation/WeightSet.cpp → 蒙皮权重 × 角色链", OLD,
 run("engine/animation/Constraint.cpp → 约束栈 × 角色链", OLD,
     with_change("engine/animation/Constraint.cpp"),
     want={"verify_constraints", "verify_anim_runtime", "verify_character_import",
-          "verify_player_character"})
+          "verify_player_character",
+          # P0：ConstraintStack::evaluate 被运行时求值链复用。
+          "verify_p0_authoring"})
 # 2026-10-29（#337 S-D）：骨骼曲线的投影/写回层（`engine/animation/CurveBake.*`）。
 # 这一条的**形状很特别** —— 它同时挂在三张网里：
 #   · `verify_bone_curves` —— 自己那条（32 条 `curvebake_*` + 9 组端到端）
@@ -540,7 +547,9 @@ run("engine/animation/Constraint.cpp → 约束栈 × 角色链", OLD,
 run("engine/animation/CurveBake.cpp → 骨骼曲线 × 角色链", OLD,
     with_change("engine/animation/CurveBake.cpp"),
     want={"verify_bone_curves", "verify_anim_runtime", "verify_character_import",
-          "verify_player_character"})
+          "verify_player_character",
+          # P0：缓动烘焙的曲线就是运行时采样用的那一份。
+          "verify_p0_authoring"})
 # 2026-10-29（R9）：NLA 求值器（`engine/animation/NlaTimeline.*`）。
 # 形状与上面两条一样（自己那条 + `engine/animation/**` 整层的三条），
 # 价值在于把 `verify_nla` **标明归属**：改时间映射是为了验时间轴，
@@ -588,7 +597,10 @@ run("engine/animation/ClipEdit.cpp → 骨骼打帧 × 姿势模式", OLD,
     # "逐帧烘焙真的有 49 个键"这条判据读到的就不是同一份东西了。
     want={"verify_pose_mode", "verify_dope_sheet", "verify_bone_curves",
           "verify_anim_runtime", "verify_character_import",
-          "verify_player_character", "verify_gait_cycle"})
+          "verify_player_character", "verify_gait_cycle",
+          # P0：loadEditClip / resolveEditTracks / saveEditClip 是作者链的
+          # 唯一数据入口，存盘格式变了运行时读到的就不是同一份轨道。
+          "verify_p0_authoring"})
 # `Pose.cpp` 是**全动画链的地基**（采样 / FK / 混合），ClipEdit 只是叠在它
 # 上面的一层。⚠ 并集里没有 verify_curve_editor / verify_timeline_editor /
 #   verify_sequencer —— 它们登记的是 `engine/animation/Curve.*` 与
@@ -728,7 +740,9 @@ run("editor/CharacterWindow.cpp → 预览与地形并存", OLD,
           # 以及 `gait:` 脚本命令都长在这里，而它与按钮共用
           # `CharacterWindow::generateWalk()` —— 接线断了就只剩自检那条
           # 纯函数路径还在绿。
-          "verify_gait_cycle"})
+          "verify_gait_cycle",
+          # P0：syncDopeSheet() 是 Workspace 的绑定/解绑点，m_edit 是唯一副本。
+          "verify_p0_authoring"})
 run("engine/render/RenderTarget.cpp → 预览与地形并存", OLD,    with_change("engine/render/RenderTarget.cpp"),
     # 2026-10-25 加 verify_outline：描边的几何缓冲视图
     # （`HdrTarget::geometryView()`）就是在 RenderTarget::apply /

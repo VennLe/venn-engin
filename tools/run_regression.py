@@ -1323,6 +1323,20 @@ DEFAULT = [
     #   A 日志：点中物体 SEL-OUTLINE ids>=1 / 点天空回到 0
     #   B 像素：视口内新增暖橙像素 >=120，取消后回落基线，对照区 <1%
     "verify_selection_outline",
+    # ---- 动画平台 P0（2026-11-10）：闭合作者链 ----
+    # 编辑器打的帧 / 曲线缓动 / 约束不再只是预览里好看，而是**真的进
+    # `AnimatorSystem::tick`**；六张坞面板里持有骨架 clip 的那三张共用一份
+    # `AnimationWorkspace`。判据分三块：
+    #   A 23 条 `p0_*` 数值自检 + `ANIM-TOTAL fail=0`（逐位 / 预览==运行）
+    #   B 真场景 7 程，`MYVK_ANIM_P0_DUMP=1` 打 jointMatrices 摘要 ——
+    #     老场景 / 关键帧 / 缓动 / 约束 / 叠加 / 坏路径 / 老场景复跑，
+    #     用摘要相等与不等把四条 P0 判据钉死
+    #   C 真编辑器三程：摄影表改帧 → 状态条 rev 0→1 → 唯一 Save 写回；
+    #     骨骼曲线面板从自己的 6 帧诱饵切到共享的 3 帧；Pose Mode 关掉
+    #     自动解绑、独立模式逐位不变
+    # ⚠ `engine/ecs/**` 在 GLOBAL_GLOBS（改组件字段一律全量），所以那条
+    #   刻意不登记 TRIGGERS。
+    "verify_p0_authoring",
 ]
 
 # 结果行：兼容几种写法。取**最后一条**，因为有的脚本会先打一堆中间断言。
@@ -3002,6 +3016,24 @@ TRIGGERS = {
                          "editor/ViewportTabs.*",
                          "editor/PanelDock.*",
                          "editor/NlaPanel.*"],
+    # ---- 动画平台 P0（2026-11-10）：作者链 + 共享作者态 ----
+    # 四个落点：运行时求值（AnimatorSystem）、场景读写（SceneSerializer）、
+    # 编辑层纯函数（ClipEdit / Constraint / CurveBake）、共享态（Workspace +
+    # 坞 + 角色窗口 / 摄影表 / 骨骼曲线）。自检是数值侧，改求值必跑。
+    # ⚠ `engine/ecs/Components.h`（两个新字段）在 GLOBAL_GLOBS 里，不登记 ——
+    #   那里一改本来就该全量重跑。
+    "verify_p0_authoring": ["engine/animation/AnimatorSystem.*",
+                            "engine/animation/AnimationSelfTest.cpp",
+                            "engine/animation/ClipEdit.*",
+                            "engine/animation/Constraint.*",
+                            "engine/animation/CurveBake.*",
+                            "engine/scene/SceneSerializer.cpp",
+                            "editor/AnimationWorkspace.h",
+                            "editor/AnimationDock.*",
+                            "editor/CharacterWindow.*",
+                            "editor/DopeSheetWindow.*",
+                            "editor/BoneCurvePanel.*",
+                            "editor/EditorApp.cpp"],
     # ---- 普通选择的轮廓高光（2026-11-05）----
     # 两段实现跨了四个地方：深度预通道写标记（`depth_only.frag` + Renderer
     # 的选中集合）、后处理扩张（`post.frag` + PostProcess 的 camfx.zw）、
