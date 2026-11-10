@@ -369,6 +369,11 @@ private:
     char m_animEditBuf[256] = {0};
     ecs::Entity m_animConBufFor{};
     char m_animConBuf[256] = {0};
+    // P1（2026-11-10）：图 / 骨架契约路径输入框，按实体独立回填。
+    ecs::Entity m_animGraphBufFor{};
+    char m_animGraphBuf[256] = {0};
+    ecs::Entity m_animBoneMapBufFor{};
+    char m_animBoneMapBuf[256] = {0};
 
     // 附加动画层（B1）的两个文本缓冲：层名 + 遮罩根骨（逗号分隔）。
     // ⚠ 是**数组**而不是单个 buffer：一层一对，同时编辑多层时各自独立。

@@ -258,6 +258,20 @@ bones=24 sockets=3`。编辑器 Play 里 W → `MF_Unarmed_Walk_Fwd`、松开 �
 - **稳定骨命名约定**：`adoptUeClips` 只把 UE 包里没有同名骨、且名字以
   `weapon_` 开头的骨当稳定道具骨；换名字需要同步改这里。
 
+### 6.1 P1（2026-11-10）之后的状态
+
+上面四条写的是一键接入管线交付时的边界，P1 之后按实际实现重新记账
+（判据与实测见 `docs/animation_p1_implementation_2026-11-10.md` §5）：
+
+| 原边界 | 现状 |
+|---|---|
+| 8 向只接 `_Fwd` | **能力已补齐**：`assets/graphs/BS_Locomotion2D.animgraph.json` 摆了 Idle + Walk/Jog × 8 向共 17 个可编辑样本，`AnimatorSystem` 每帧从角色控制器灌 `Speed` / `Direction`。但 `game.json` 默认玩家仍走老九段 + `_Fwd`，要启用需在场景里写 `graphPath`。 |
+| `weapon_` 前缀硬编码 | **运行时路径已数据驱动**：`RetargetSource` 读 `BoneMap::propBones`，改 `ue_manny.bonemap.json` 即生效；离线 `adoptUeClips` 仍是前缀判断（`assetio` 不能反向依赖 `engine/animation`）。 |
+| retarget 路径不搬几何 | **仍未关闭**：`BoneMap::attachments` 只是声明 + JSON 往返，没有消费方；伞要撑好仍用剥骨重建路径。顺延 P2。 |
+| `weapon_` 稳定骨前缀 | 同上，运行时已解除、离线仍在。 |
+
+`MM_Fall_Loop` / `MM_Land` 未进 HSM、toon 着色差异两条不变。
+
 ---
 
 ## 7 · 从零复现

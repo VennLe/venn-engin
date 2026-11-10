@@ -9,6 +9,7 @@
 #include "animation/AnimatorSystem.h"
 
 #include "animation/NlaTimeline.h"   // R9 NLA 求值器
+#include "animation/Locomotion.h"    // P1：moveAngleDegFrom（8 向图输入）
 #include "assets/AssetPath.h"        // P0：作者链资产路径
 #include "assets/Model.h"
 #include "core/Logger.h"
@@ -214,6 +215,153 @@ const ConstraintStack* AnimatorSystem::constraintsFor(
     int unresolved = 0;
     if (!loadConstraints(abs, skel, st, err, &unresolved)) return nullptr;
     return &bySkel.emplace(&skel, std::move(st)).first->second;
+}
+
+// ============================================================
+// P1 可组合求值图：资产缓存 + 热重载
+//
+// 与 P0 的 `editClipFor` 同一套纪律（按路径缓存、mtime 热重载、失败也
+// 缓存、空路径连 stat 都不做），额外处理三件事：
+//   · BoneMap 与骨架绑定 → 按 `const Skeleton*` 各解析一次；
+//   · RetargetProfile 可能在图里指另一个文件 → 单独加载；
+//   · RetargetSource 是 9.6 MB 的 UE 包 → 按路径全局共享，只解析一次。
+// ============================================================
+AnimatorSystem::GraphFile* AnimatorSystem::graphFor(
+    const std::string& graphPath, const std::string& boneMapPath,
+    const assets::Skeleton& skel) {
+    if (graphPath.empty()) return nullptr;   // 老场景：连 stat 都不做
+    const auto abs = [](const std::string& p) {
+        return std::filesystem::path(p).is_absolute()
+                   ? p : assets::resolveAssetPath(p);
+    };
+    const std::string graphAbs = abs(graphPath);
+    // 同一张图 + 不同 BoneMap = 不同的缓存项。否则在 Inspector 里换映射
+    // 只会命中第一次解析出来的旧 `resolved`（判据④）。
+    const std::string key = graphPath + '\n' + boneMapPath;
+    GraphFile& f = m_graphFiles[key];
+
+    if (f.checkedFrame != m_frames) {
+        f.checkedFrame = m_frames;
+        std::error_code ec;
+        const auto stamp = std::filesystem::last_write_time(graphAbs, ec);
+        // 图没动、只改了 RetargetProfile / BoneMap 也要重载。文件不存在
+        // 记成 epoch，之后把文件补上会自动生效（与 P0 作者链同纪律）。
+        const auto stampOf = [&abs](const std::string& p) {
+            if (p.empty()) return std::filesystem::file_time_type{};
+            std::error_code e;
+            const auto s = std::filesystem::last_write_time(abs(p), e);
+            return e ? std::filesystem::file_time_type{} : s;
+        };
+        const auto pstamp = stampOf(f.graph.retargetProfilePath);
+        const auto bstamp = stampOf(boneMapPath);
+        const bool profileChanged = pstamp != f.profileStamp;
+        const bool boneMapChanged = bstamp != f.boneMapStamp;
+        const bool graphChanged = !f.loadedOnce || stamp != f.stamp;
+        if (ec) {
+            f.valid = false;
+            f.loadedOnce = false;   // 文件重新出现时（哪怕 mtime 相同）也重试
+            if (!f.missLogged) {
+                f.missLogged = true;
+                VK_LOG_WARN("ANIM-GRAPH-LOAD path=%s ok=0 nodes=0 "
+                            "err=[文件不存在或不可读]", graphPath.c_str());
+            }
+        } else if (graphChanged || profileChanged || boneMapChanged) {
+            VK_LOG_INFO("ANIM-P1-RELOAD path=%s graph=%d profile=%d "
+                        "bonemap=%d", graphPath.c_str(), graphChanged ? 1 : 0,
+                        profileChanged ? 1 : 0, boneMapChanged ? 1 : 0);
+            f.missLogged = false;
+            f.stamp = stamp;
+            f.profileStamp = pstamp;
+            f.boneMapStamp = bstamp;
+            AnimGraph g;
+            std::string err;
+            const bool ok = g.load(graphAbs, err);
+            f.loadedOnce = true;
+            if (ok) {
+                f.graph = std::move(g);
+                // 新图可能改了 `retargetProfilePath`：用**新路径**重记 stamp，
+                // 否则下一帧会把「路径变了」误判成文件变化、每帧重载。
+                f.profileStamp = stampOf(f.graph.retargetProfilePath);
+                f.boneMapStamp = stampOf(boneMapPath);
+                // 只改依赖文件不抬 revision：默认值不该被重灌，否则改
+                // BoneMap 时正在跑的 Speed / Direction 会跳回默认。
+                if (graphChanged) {
+                    ++f.revision;
+                    for (auto& kv : m_graphInstances)
+                        kv.second.graphRevision = 0;
+                }
+
+                // ---- RetargetProfile：图里指定就加载，否则用默认内置 ----
+                f.profile = RetargetProfile{};
+                f.profile.name = "default";
+                f.profile.sourcePackage = "ue/mannequin/ue_clips.json";
+                if (!f.graph.retargetProfilePath.empty()) {
+                    RetargetProfile rp;
+                    if (loadRetargetProfile(
+                            abs(f.graph.retargetProfilePath), rp, err))
+                        f.profile = std::move(rp);
+                    else
+                        VK_LOG_WARN("ANIM-P1-PROFILE path=%s ok=0 "
+                                    "err=[%s] → 用默认策略",
+                                    f.graph.retargetProfilePath.c_str(),
+                                    err.c_str());
+                }
+
+                // ---- BoneMap：组件指定就加载，否则内置 UE5 Mannequin ----
+                BoneMap bm;
+                if (boneMapPath.empty()) {
+                    bm = BoneMap::mannequin();
+                } else {
+                    if (!loadBoneMap(abs(boneMapPath), bm, err)) {
+                        VK_LOG_WARN("ANIM-P1-BONEMAP path=%s ok=0 err=[%s] "
+                                    "→ 用内置模板", boneMapPath.c_str(),
+                                    err.c_str());
+                        bm = BoneMap::mannequin();
+                    }
+                }
+                std::string bmErr;
+                const BoneMapResolveReport rr =
+                    resolveBoneMap(skel, bm, &bmErr);
+                f.boneMap = std::move(bm);
+                VK_LOG_INFO("ANIM-P1-BONEMAP slots=%d missing=%d props=%d "
+                            "err=[%s]", rr.slotsHit, rr.slotsMissing,
+                            rr.propBonesHit,
+                            bmErr.empty() ? "(none)" : bmErr.c_str());
+
+                // ---- RetargetSource：只在真的有 retarget 节点时加载 ----
+                bool needSource = false;
+                for (const auto& n : f.graph.nodes)
+                    if (n.impl && std::string(n.impl->kindName()) == "retarget")
+                        needSource = true;
+                f.source.reset();
+                if (needSource) {
+                    const std::string srcPath = abs(f.profile.sourcePackage);
+                    auto sit = m_retargetSources.find(srcPath);
+                    if (sit == m_retargetSources.end()) {
+                        auto src = std::make_shared<RetargetSource>();
+                        std::string srcErr;
+                        if (!src->load(srcPath, srcErr))
+                            VK_LOG_WARN("RETARGET-SRC path=%s ok=0 err=[%s]",
+                                        srcPath.c_str(), srcErr.c_str());
+                        sit = m_retargetSources.emplace(srcPath, src).first;
+                    }
+                    if (sit->second->valid()) f.source = sit->second;
+                }
+
+                VK_LOG_INFO("ANIM-GRAPH-LOAD path=%s ok=%d nodes=%d "
+                            "output=%d profile=%s source=%s err=[%s]",
+                            graphPath.c_str(), 1, f.graph.nodeCount(),
+                            f.graph.outputNode, f.profile.name.c_str(),
+                            f.source ? "yes" : "no", err.c_str());
+                f.valid = true;
+            } else {
+                f.valid = false;
+                VK_LOG_WARN("ANIM-GRAPH-LOAD path=%s ok=0 nodes=0 err=[%s]",
+                            graphPath.c_str(), err.c_str());
+            }
+        }
+    }
+    return f.valid ? &f : nullptr;
 }
 
 const StridePhaseCurve* AnimatorSystem::strideCurveFor(
@@ -848,6 +996,12 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
     m_lastEditChannels = 0;
     m_lastConstraintsApplied = 0;
     m_lastRootMotion = 0;
+    // P1 图路径：全部在 tick 开头清（与 NLA 同一条纪律 —— 汇总区在
+    // 遍历之后，放那里会把这一帧刚累加的数抹成 0）。
+    m_lastGraphs = 0;
+    m_lastGraphsApplied = 0;
+    m_lastGraphNodes = 0;
+    m_lastGraphProblem.clear();
     // ⚠ 必须在这里（tick 开头）清，不能放在遍历之后的汇总区 —— 那个位置
     //   在 `applyRootMotion` **之后**，会把这一帧刚设上的 true 立刻抹掉，
     //   于是 BONE-MISS 永远不打（第一版就是这么写的，端到端 ② 直接红）。
@@ -1200,6 +1354,87 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
             // 到其中一条 —— 症状是"只有过渡的时候层不生效"。
             Pose* base = &m_pose;
 
+            // ---- 5.0g) P1 可组合求值图（2026-11-10）----
+            //
+            // 位置：**底座采样之前**。图有效时由它产出 `m_pose`，下面
+            // 5.0 / fade / 5.0d 四条老采样分支全部短路（见各自条件里的
+            // `!graphApplied`）；之后的 EditClip / NLA / layers / 表演层 /
+            // 约束 / 根运动**照常叠加** —— 逐段迁移，不一次性重写求值器。
+            //
+            // ⚠ 空 `graphPath` 时连 `graphFor()` 都不调，老场景多出来的
+            //   只有一个 bool 判断，逐位不变（判据①由结构保证）。
+            bool graphApplied = false;
+            if (an && !an->graphPath.empty()) {
+                ++m_lastGraphs;
+                GraphFile* gf =
+                    graphFor(an->graphPath, an->boneMapPath, skel);
+                if (gf && gf->graph.valid()) {
+                    AnimGraphInstance& inst = m_graphInstances[ent.id];
+                    // 图热重载后重灌一次参数默认值；之后每帧只从组件黑板
+                    // 同步，运行时代码改过的参数不会被默认值冲掉。
+                    if (inst.graphRevision != gf->revision) {
+                        inst.graphRevision = gf->revision;
+                        gf->graph.fillDefaults(inst.params);
+                    }
+                    for (const auto& kv : an->graphParams)
+                        inst.params.floats[kv.first] = kv.second;
+
+                    // P1：把本帧**真实**的移动输入灌进图 —— 这是
+                    // `character_ingest.md` §6「8 向只接 _Fwd」闭环的最后一环。
+                    // 图资产里 17 个样本摆好了，没人喂 Direction 就永远只用
+                    // 正前方。只在图路径上做、且要求实体带角色控制器；
+                    // 老场景（graphPath 空）与纯预览实体完全不进这一段。
+                    // 运行时值盖过静态 `graphParams`，但**不写回组件** ——
+                    // 否则编辑器存盘会把播放中的速度固化进场景。
+                    if (const auto* cc =
+                            w.get<ecs::CharacterControllerComponent>(ent)) {
+                        inst.params.floats["Speed"] =
+                            glm::length(glm::vec2(cc->velocity.x,
+                                                  cc->velocity.y));
+                        inst.params.floats["Direction"] =
+                            moveAngleDegFrom(cc->velocity, cc->bodyYaw);
+                    }
+
+                    // BoneMap 的 `resolved` 绑具体骨架，不能直接用按路径
+                    // 缓存的那份（两个不同骨架引用同一张图会串）。本地
+                    // 拷贝重解析一次，开销是 20 次骨名查找。
+                    BoneMap bm = gf->boneMap;
+                    std::string bmErr;
+                    resolveBoneMap(skel, bm, &bmErr);
+
+                    AnimGraphDeps deps;
+                    deps.source = gf->source.get();
+                    deps.boneMap = &bm;
+                    deps.retargetProfile = &gf->profile;
+                    // ⚠ 不注入 `constraints`：图里的 Constraint 节点在
+                    //   没注入时是纯透传，而 6.2 的 P0 约束栈照常跑 ——
+                    //   两处都应用等于把约束做两遍。
+
+                    AnimNodeResult gres;
+                    const bool ok = gf->graph.evaluate(
+                        skel, inst.params, advance ? dt : 0.0f, time, playing,
+                        inst, gres, &deps, nullptr);
+                    if (ok && gres.valid) {
+                        m_pose = std::move(gres.pose);
+                        base = &m_pose;
+                        graphApplied = true;
+                        ++m_lastGraphsApplied;
+                        m_lastGraphNodes += gf->graph.nodeCount();
+                        VK_LOG_INFO("ANIM-P1-GRAPH f=%llu ent=%u path=%s "
+                                    "nodes=%d applied=1",
+                                    static_cast<unsigned long long>(m_frames),
+                                    static_cast<unsigned>(ent.id),
+                                    an->graphPath.c_str(),
+                                    gf->graph.nodeCount());
+                    } else if (m_lastGraphProblem.empty()) {
+                        m_lastGraphProblem = "graph_eval_failed:" +
+                                             an->graphPath;
+                    }
+                } else if (m_lastGraphProblem.empty()) {
+                    m_lastGraphProblem = "graph_load_failed:" + an->graphPath;
+                }
+            }
+
             // ---- 5.0) 混合空间（BlendSpace，2026-11-06）----
             //
             // 优先于 fade（理由见 `SkinnedMeshComponent::blendClip` 的注释：
@@ -1209,7 +1444,9 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
             // ⚠ 与 fade 一样，混合发生在**局部 TRS**（`blendPose` 内部走
             //   slerp + lerp），不是对 mat4 插值 —— 后者会插出缩放与剪切，
             //   肉眼是"角色混合时变瘦"。
-            if (sk.blending()) {
+            // P1：`!graphApplied` 让图路径跳过整条老采样链。老场景该值
+            //     恒为 false，条件逐字等价于改动前。
+            if (!graphApplied && sk.blending()) {
                 const assets::AnimationClip* other = skel.findClip(sk.blendClip);
                 if (other && other != clip) {
                     // 只在"从纯单段变成两段"的那一帧打一条，且两次之间至少
@@ -1241,7 +1478,7 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                     sk.blendWeight = 1.0f;
                     samplePose(skel, clip, time, m_pose);
                 }
-            } else if (sk.fading()) {
+            } else if (!graphApplied && sk.fading()) {
                 // 过渡的**第一帧**（fadeT 还是 0）打一条锚点。
                 // ⚠ 不要靠 `ANIM-TICK ... fading=` 来断言"真的在混"：
                 //   ANIM-TICK 每 60 帧才打一行，而一次过渡只有 0.2 s（12 帧）
@@ -1275,9 +1512,9 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                     base = &m_poseMix;
                     ++fading;
                 }
-            } else {
+            } else if (!graphApplied) {
                 samplePose(skel, clip, time, m_pose);
-            }
+            }   // graphApplied：m_pose 已由图求值写好，不再二次采样
 
             // ---- 5.0d) 额外混合槽：第 3 段起（N 段混合，2026-11-07）----
             //
@@ -1300,7 +1537,7 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
             //   采样结果。
             // ⚠ 只在 `blending()` 成立时生效：额外槽的份额是
             //   `1 - Σextra`，没有"前两段"就没有这个基准。
-            if (sk.blending() && sk.blendExtraCount > 0) {
+            if (!graphApplied && sk.blending() && sk.blendExtraCount > 0) {
                 const int maxSlots = ecs::SkinnedMeshComponent::kMaxBlendExtra;
                 if (sk.blendExtraCount > maxSlots && !sk.blendExtraWarned) {
                     VK_LOG_WARN("ANIM-BLEND extra slots %d > %d, 多余的槽被忽略",
@@ -1501,6 +1738,16 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                         static_cast<unsigned long long>(m_frames),
                         m_lastEditOverlays, m_lastEditChannels,
                         m_lastConstraintsApplied);
+        }
+        // P1 图路径锚点：同样**只在真的接线时打**，老场景零新增日志。
+        // `problem` 非空 = 配了图但没生效，是可观测性的关键一条。
+        if (m_lastGraphs > 0) {
+            VK_LOG_INFO("ANIM-P1 f=%llu graphs=%d applied=%d nodes=%d "
+                        "problem=%s",
+                        static_cast<unsigned long long>(m_frames),
+                        m_lastGraphs, m_lastGraphsApplied, m_lastGraphNodes,
+                        m_lastGraphProblem.empty()
+                            ? "(none)" : m_lastGraphProblem.c_str());
         }
         // 走 Animator 路径的那一份（time 每帧都在变，只按 60 帧的节奏报）。
         if (animators > 0) {

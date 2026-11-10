@@ -2690,6 +2690,53 @@ void InspectorPanel::drawTabAnimation(ecs::Entity e) {
          "reloaded on save (mtime), so Play picks up changes without restart. "
          "Leave either empty to disable it.");
 
+    // ---- P1 可组合求值图 + 骨架契约（2026-11-10）----
+    // 与上面两个字段同一条操作性纪律：必须能在界面上配。空 = 走老九段，
+    // 老场景逐位不变；填了才由图求值器接管底座。
+    const bool sameGraph = (m_animGraphBufFor == e);
+    if (!sameGraph) {
+        std::snprintf(m_animGraphBuf, sizeof(m_animGraphBuf), "%s",
+                      an->graphPath.c_str());
+        m_animGraphBufFor = e;
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##animgraph",
+                             TRL("anim graph (.animgraph.json, empty = legacy)"),
+                             m_animGraphBuf, sizeof(m_animGraphBuf));
+    if (ImGui::IsItemDeactivatedAfterEdit() && m_ctx.isEditing()) {
+        const std::string nv = m_animGraphBuf;
+        if (nv != an->graphPath) {
+            m_ctx.structuralEdit("Set Animator Graph",
+                                 [&]() { an->graphPath = nv; });
+        }
+    }
+    logRect("INS-ANIM-GRAPH", ImGui::GetItemRectMin(),
+            ImGui::GetItemRectMax());
+
+    const bool sameBoneMap = (m_animBoneMapBufFor == e);
+    if (!sameBoneMap) {
+        std::snprintf(m_animBoneMapBuf, sizeof(m_animBoneMapBuf), "%s",
+                      an->boneMapPath.c_str());
+        m_animBoneMapBufFor = e;
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##animbonemap",
+                             TRL("bone map (.bonemap.json, empty = builtin)"),
+                             m_animBoneMapBuf, sizeof(m_animBoneMapBuf));
+    if (ImGui::IsItemDeactivatedAfterEdit() && m_ctx.isEditing()) {
+        const std::string nv = m_animBoneMapBuf;
+        if (nv != an->boneMapPath) {
+            m_ctx.structuralEdit("Set Animator Bone Map",
+                                 [&]() { an->boneMapPath = nv; });
+        }
+    }
+    logRect("INS-ANIM-BONEMAP", ImGui::GetItemRectMin(),
+            ImGui::GetItemRectMax());
+    hint("Anim graph = a composable .animgraph.json (sequence / blend space / "
+         "HSM / retarget nodes). Bone map maps source bone names to skeleton "
+         "slots so one clip plays on many skeletons without re-baking. Both "
+         "hot-reload on save; leave empty for the legacy nine-stage path.");
+
     // defaultClip：只影响"clipName 还空着"的那一次（见 appliedDefaultClip）
     const bool sameDef = (m_animDefBufFor == e);
     if (!sameDef) {

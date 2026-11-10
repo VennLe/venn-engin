@@ -4,6 +4,11 @@
 
 #include "animation/AnimationSelfTest.h"
 #include "animation/BlendSpace2D.h"
+// P1（2026-11-10）：可组合求值图 / 骨架契约 / 运行时重定向
+#include "animation/AnimGraph.h"
+#include "animation/RetargetSource.h"
+#include "animation/SkeletonContract.h"
+#include "assetio/RetargetMath.h"
 
 #include "animation/AnimatorSystem.h"
 #include "animation/AnimController.h"
@@ -40,6 +45,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -6297,6 +6303,578 @@ int runAnimationSelfTest() {
                        sameJoints(comp(*f).jointMatrices, ref), "memcmp");
             report("p0_bad_path_overlay_count",
                    static_cast<double>(sys.lastEditOverlayCount()), 0.0, 0.0);
+        }
+
+        fs::remove_all(dir, ec);
+    }
+
+    // ================================================================
+    // P1（2026-11-10）：可组合求值图 + 骨架契约 + 运行时重定向
+    //
+    // 与 P0 同纪律，全部按**逐位**或**结构性**判定，不靠"看起来差不多"：
+    //   ① 抽出的重定向数学 == 抽之前 Ingest.cpp 的公式（独立 golden）
+    //   ② 老场景（graphPath 空 / 坏路径）jointMatrices 与基线 memcmp 相同
+    //   ③ 图求值结果 == 直接 samplePose 的纯函数链
+    //   ④ 8 向样本点改一个坐标，姿势就变（判据③的纯函数版）
+    //   ⑤ 同一份源 clip 在**换过骨名**的异构骨架上能播（判据②）
+    //   ⑥ HSM 真的转移、坏拓扑真的被拒、序列化老场景不写空键
+    // ================================================================
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path dir = fs::temp_directory_path() / "venn_p1_selftest";
+        fs::create_directories(dir, ec);
+        const std::string graphPath = (dir / "g.animgraph.json").string();
+        const std::string badGraph = (dir / "no_such.animgraph.json").string();
+        const std::string bmPath = (dir / "m.bonemap.json").string();
+        const std::string rpPath = (dir / "r.retarget.json").string();
+        const std::string srcPath = (dir / "src.json").string();
+
+        const auto sameJoints = [](const std::vector<glm::mat4>& a,
+                                   const std::vector<glm::mat4>& b) {
+            if (a.size() != b.size() || a.empty()) return false;
+            return std::memcmp(a.data(), b.data(),
+                               a.size() * sizeof(glm::mat4)) == 0;
+        };
+        const auto samePose = [](const Pose& a, const Pose& b) {
+            if (a.count() != b.count() || a.count() == 0) return false;
+            const std::size_t n = static_cast<std::size_t>(a.count());
+            return std::memcmp(a.translation.data(), b.translation.data(),
+                               n * sizeof(glm::vec3)) == 0 &&
+                   std::memcmp(a.rotation.data(), b.rotation.data(),
+                               n * sizeof(glm::quat)) == 0 &&
+                   std::memcmp(a.scale.data(), b.scale.data(),
+                               n * sizeof(glm::vec3)) == 0;
+        };
+
+        // ---------- ① 重定向数学：独立 golden 参考实现 ----------
+        // 这段是**抽函数之前 Ingest.cpp 的原样副本**（局部变量名换了，
+        // 表达式与运算顺序一个字没动）。与 `assetio::retargetFrame` 对拍，
+        // 证明抽函数没有改变离线烘焙产物的任何一个 bit。
+        {
+            assetio::RetargetFrame f;
+            const glm::quat q90 =
+                glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 0, 1));
+            const glm::quat q45 =
+                glm::angleAxis(glm::radians(45.0f), glm::vec3(0, 1, 0));
+            f.srcParent = {-1, 0, 1};
+            f.srcRestLocal = {glm::quat(1, 0, 0, 0), q45, q90};
+            f.srcLocal = {q45, q90, q45};
+            f.dstParent = {-1, 0, 1};
+            f.dstRestLocal = {glm::quat(1, 0, 0, 0), q90, q45};
+            f.dstToSrc = {0, 1, 2};
+            f.dstStabilizer = {0, 0, 1};   // 第 2 根当稳定骨
+            f.bridge = assetio::yUpToZUpBridge();
+
+            // --- golden：FK → 世界增量 → 共轭 → 目标 FK 反解 ---
+            const auto golden = [&](std::vector<glm::quat>& out) {
+                const int ns = 3, nt = 3;
+                std::vector<glm::quat> srcRestW(ns), srcW(ns), dstRestW(nt);
+                for (int i = 0; i < ns; ++i) {
+                    const int p = f.srcParent[static_cast<std::size_t>(i)];
+                    srcRestW[static_cast<std::size_t>(i)] =
+                        (p < 0) ? f.srcRestLocal[static_cast<std::size_t>(i)]
+                                : srcRestW[static_cast<std::size_t>(p)] *
+                                      f.srcRestLocal[static_cast<std::size_t>(i)];
+                    srcW[static_cast<std::size_t>(i)] =
+                        (p < 0) ? f.srcLocal[static_cast<std::size_t>(i)]
+                                : srcW[static_cast<std::size_t>(p)] *
+                                      f.srcLocal[static_cast<std::size_t>(i)];
+                }
+                for (int i = 0; i < nt; ++i) {
+                    const int p = f.dstParent[static_cast<std::size_t>(i)];
+                    dstRestW[static_cast<std::size_t>(i)] =
+                        (p < 0) ? f.dstRestLocal[static_cast<std::size_t>(i)]
+                                : dstRestW[static_cast<std::size_t>(p)] *
+                                      f.dstRestLocal[static_cast<std::size_t>(i)];
+                }
+                const glm::quat qC = f.bridge;
+                const glm::quat qCInv = glm::inverse(qC);
+                std::vector<glm::quat> dstW(nt);
+                for (int i = 0; i < nt; ++i) {
+                    if (f.dstToSrc[static_cast<std::size_t>(i)] < 0 ||
+                        f.dstStabilizer[static_cast<std::size_t>(i)]) {
+                        dstW[static_cast<std::size_t>(i)] =
+                            dstRestW[static_cast<std::size_t>(i)];
+                        continue;
+                    }
+                    const int u = f.dstToSrc[static_cast<std::size_t>(i)];
+                    const glm::quat D =
+                        srcW[static_cast<std::size_t>(u)] *
+                        glm::inverse(srcRestW[static_cast<std::size_t>(u)]);
+                    const glm::quat Dz = qC * D * qCInv;
+                    dstW[static_cast<std::size_t>(i)] =
+                        Dz * dstRestW[static_cast<std::size_t>(i)];
+                }
+                out.assign(nt, glm::quat(1, 0, 0, 0));
+                for (int i = 0; i < nt; ++i) {
+                    if (f.dstToSrc[static_cast<std::size_t>(i)] < 0 &&
+                        !f.dstStabilizer[static_cast<std::size_t>(i)])
+                        continue;
+                    const int p = f.dstParent[static_cast<std::size_t>(i)];
+                    out[static_cast<std::size_t>(i)] =
+                        glm::normalize(
+                            (p >= 0)
+                                ? glm::inverse(
+                                      dstW[static_cast<std::size_t>(p)]) *
+                                      dstW[static_cast<std::size_t>(i)]
+                                : dstW[static_cast<std::size_t>(i)]);
+                }
+            };
+            std::vector<glm::quat> want;
+            golden(want);
+            const assetio::RetargetResult got = assetio::retargetFrame(f);
+            bool bit = want.size() == got.local.size();
+            for (std::size_t i = 0; bit && i < want.size(); ++i)
+                bit = std::memcmp(&want[i], &got.local[i],
+                                  sizeof(glm::quat)) == 0;
+            reportFlag("p1_retarget_math_bitwise", bit, "memcmp");
+            report("p1_retarget_valid_count",
+                   static_cast<double>(std::count(got.valid.begin(),
+                                                  got.valid.end(), 1)),
+                   3.0, 0.0);
+
+            // 同一份输入跑两次必须逐位相同（纯函数、无隐藏状态）。
+            const assetio::RetargetResult again = assetio::retargetFrame(f);
+            bool det = again.local.size() == got.local.size();
+            for (std::size_t i = 0; det && i < got.local.size(); ++i)
+                det = std::memcmp(&again.local[i], &got.local[i],
+                                  sizeof(glm::quat)) == 0;
+            reportFlag("p1_retarget_deterministic", det, "memcmp");
+
+            // 输入长度不齐 → 全 invalid，不崩不越界。
+            assetio::RetargetFrame bad = f;
+            bad.dstToSrc.pop_back();
+            reportFlag("p1_retarget_bad_input_safe",
+                       assetio::retargetFrame(bad).valid.empty(),
+                       "no_crash");
+        }
+
+        // ---------- ② 骨架契约：JSON 往返 / 解析 / 槽位 ----------
+        {
+            BoneMap bm = BoneMap::mannequin();
+            bm.attachments.push_back({"umbrella", "weapon_r", glm::vec3(0)});
+            std::string err;
+            const bool saved = saveBoneMap(bmPath, bm, err);
+            BoneMap loaded;
+            const bool read = loadBoneMap(bmPath, loaded, err);
+            reportFlag("p1_bonemap_roundtrip",
+                       saved && read && loaded.name == bm.name &&
+                           loaded.propBones == bm.propBones &&
+                           loaded.attachments.size() == 1 &&
+                           loaded.candidates[static_cast<int>(
+                               BoneSlot::HandR)].size() >= 2,
+                       saved && read ? "ok" : "io_failed");
+            report("p1_bonemap_slot_count",
+                   static_cast<double>(kBoneSlotCount), 20.0, 0.0);
+
+            const assets::Skeleton skel = makeChainSkeleton();
+            BoneMapResolveReport rr;
+            std::string rerr;
+            rr = resolveBoneMap(skel, loaded, &rerr);
+            reportFlag("p1_bonemap_resolve",
+                       loaded.resolvedOk &&
+                           loaded.resolved[static_cast<int>(BoneSlot::Root)] == 0 &&
+                           rr.slotsMissing > 0,
+                       "partial_skeleton_ok");
+
+            // 换过骨名的骨架：BoneMap 的候选名必须还能认出来。
+            assets::Skeleton mixa = makeChainSkeleton();
+            mixa.joints[1].name = "LeftArm";
+            BoneMap mb = BoneMap::mannequin();
+            mb.candidates[static_cast<int>(BoneSlot::Root)] = {"arm"};
+            resolveBoneMap(mixa, mb, &rerr);
+            reportFlag("p1_bonemap_alias_hit",
+                       mb.resolved[static_cast<int>(BoneSlot::Root)] == 1,
+                       "name_alias");
+
+            RetargetProfile rp;
+            rp.name = "t";
+            rp.sourcePackage = "ue/mannequin/ue_clips.json";
+            rp.heightScale = 0.9f;
+            std::string e2;
+            const bool s2 = saveRetargetProfile(rpPath, rp, e2);
+            RetargetProfile rp2;
+            const bool r2 = loadRetargetProfile(rpPath, rp2, e2);
+            reportFlag("p1_profile_roundtrip",
+                       s2 && r2 && std::fabs(rp2.heightScale - 0.9f) < 1e-6f &&
+                           rp2.sourcePackage == rp.sourcePackage,
+                       "ok");
+        }
+
+        // ---------- ③ 图：解析 / 往返 / 拓扑校验 / 求值 ----------
+        {
+            const assets::Skeleton skel = makeChainSkeleton();
+            assets::AnimationClip clip = makeClip(1.0f, "p1clip");
+            auto sk = std::make_shared<assets::Skeleton>(skel);
+            sk->clips.push_back(clip);
+            // ④ 的混合空间需要**两段姿势不同**的 clip：若两个样本点指向
+            // 同一段 clip，播放头又停在 t=0，则无论权重怎么变，采样结果
+            // 都逐位相同，"拖样本点 → 姿势变" 这条判据就永远验不出来。
+            // 这里把第二段的 t=0 旋转改成 45°，制造一个可观测的差异。
+            assets::AnimationClip clipB = makeClip(1.0f, "p1clipB");
+            const glm::quat q45 = glm::angleAxis(glm::radians(45.0f),
+                                                 glm::vec3(0.0f, 0.0f, 1.0f));
+            clipB.tracks[0].values[0] =
+                glm::vec4(q45.x, q45.y, q45.z, q45.w);
+            sk->clips.push_back(clipB);
+            (void)sk;
+
+            const std::string text = R"({
+              "version": 1, "name": "t",
+              "parameters": [ {"name":"Time","type":"float","default":0.25} ],
+              "nodes": [
+                {"name":"A","type":"sequence","clip":"p1clip",
+                 "timeParam":"Time"},
+                {"name":"B","type":"constraint","inputs":[0]},
+                {"name":"Out","type":"output","inputs":[1]}
+              ], "output": "Out"
+            })";
+            AnimGraph g;
+            std::string err;
+            const bool parsed = parseAnimGraphJson(text, g, err);
+            reportFlag("p1_graph_parse",
+                       parsed && g.valid() && g.nodeCount() == 3 &&
+                           g.outputNode == 2,
+                       parsed ? "ok" : "parse_failed");
+
+            const std::string dumped = animGraphToJson(g);
+            AnimGraph g2;
+            std::string e2;
+            const bool reparsed = parseAnimGraphJson(dumped, g2, e2);
+            reportFlag("p1_graph_roundtrip",
+                       reparsed && g2.valid() && g2.nodeCount() == 3 &&
+                           g2.name == g.name,
+                       reparsed ? "ok" : "roundtrip_failed");
+
+            // 输入下标 >= 自身下标 = 破坏拓扑序，必须被拒。
+            const std::string badTopo = R"({
+              "version": 1, "name": "bad",
+              "nodes": [
+                {"name":"A","type":"output","inputs":[1]},
+                {"name":"B","type":"sequence","clip":"p1clip"}
+              ], "output": "A"
+            })";
+            AnimGraph gbad;
+            std::string ebad;
+            const bool badOk = parseAnimGraphJson(badTopo, gbad, ebad);
+            reportFlag("p1_graph_topology_rejected",
+                       !badOk && !ebad.empty(), "rejected");
+
+            // 求值结果 == 直接 samplePose 的纯函数链（逐位）。
+            ParamBlock params;
+            g.fillDefaults(params);
+            AnimGraphInstance inst;
+            AnimNodeResult res;
+            const bool eval = g.evaluate(*sk, params, 0.0f, 0.25f, false,
+                                         inst, res);
+            Pose want;
+            samplePose(*sk, sk->findClip("p1clip"), 0.25f, want);
+            std::vector<glm::mat4> jGot, jWant;
+            poseToJoints(*sk, res.pose, jGot);
+            poseToJoints(*sk, want, jWant);
+            reportFlag("p1_graph_eval_bitwise",
+                       eval && sameJoints(jGot, jWant), "memcmp");
+
+            // ---------- ④ 8 向样本点：改一个坐标，姿势就变 ----------
+            const std::string bsText = R"({
+              "version": 1, "name": "bs",
+              "parameters": [
+                {"name":"Direction","type":"float","default":0.0},
+                {"name":"Speed","type":"float","default":1.0}
+              ],
+              "nodes": [
+                {"name":"BS","type":"blendSpace2D",
+                 "xParam":"Direction","yParam":"Speed",
+                 "samples":[
+                   {"clip":"p1clip","pos":[0.0,1.0]},
+                   {"clip":"p1clipB","pos":[90.0,1.0]}
+                 ]},
+                {"name":"Out","type":"output","inputs":[0]}
+              ], "output": "Out"
+            })";
+            AnimGraph bs;
+            std::string bse;
+            const bool bsOk = parseAnimGraphJson(bsText, bs, bse);
+            // 同一份图，只把第 2 个样本点从 90° 挪到 180°，查询点不变。
+            std::string moved = bsText;
+            const std::size_t at = moved.find("[90.0,1.0]");
+            if (at != std::string::npos)
+                moved.replace(at, 10, "[180.0,1.0]");
+            AnimGraph bs2graph;
+            std::string bse2;
+            const bool bs2Ok = parseAnimGraphJson(moved, bs2graph, bse2);
+            ParamBlock bp;
+            bs.fillDefaults(bp);
+            bp.setFloat("Direction", 60.0f);
+            bp.setFloat("Speed", 1.0f);
+            AnimGraphInstance bi1, bi2;
+            AnimNodeResult r1, r2;
+            const bool e1 = bsOk && bs.evaluate(*sk, bp, 0.0f, 0.0f, false,
+                                                bi1, r1);
+            const bool e2v = bs2Ok && bs2graph.evaluate(*sk, bp, 0.0f, 0.0f,
+                                                        false, bi2, r2);
+            std::vector<glm::mat4> jb1, jb2;
+            if (e1) poseToJoints(*sk, r1.pose, jb1);
+            if (e2v) poseToJoints(*sk, r2.pose, jb2);
+            reportFlag("p1_samples_editable_affects_pose",
+                       e1 && e2v && !sameJoints(jb1, jb2),
+                       "drag_changes_pose");
+
+            // ---------- ⑥ HSM 真的转移 ----------
+            const std::string hsmText = R"({
+              "version": 1, "name": "hsm",
+              "parameters": [{"name":"Speed","type":"float","default":0.0}],
+              "nodes": [
+                {"name":"Idle","type":"sequence","clip":"p1clip"},
+                {"name":"Run","type":"sequence","clip":"p1clip"},
+                {"name":"SM","type":"stateMachine",
+                 "states":[{"name":"Idle","node":0},{"name":"Run","node":1}],
+                 "defaultState":0,
+                 "transitions":[{"from":"Idle","to":"Run","duration":0.1,
+                                 "param":"Speed","op":">","value":1.0}]},
+                {"name":"Out","type":"output","inputs":[2]}
+              ], "output": "Out"
+            })";
+            AnimGraph hsm;
+            std::string he;
+            const bool hOk = parseAnimGraphJson(hsmText, hsm, he);
+            ParamBlock hp;
+            hp.setFloat("Speed", 5.0f);
+            AnimGraphInstance hi;
+            AnimNodeResult hr;
+            const bool hEval = hOk &&
+                               hsm.evaluate(*sk, hp, 0.2f, 0.0f, true, hi, hr);
+            reportFlag("p1_hsm_transition",
+                       hEval && hi.states.size() >= 3 &&
+                           hi.states[2].curState == 1,
+                       hEval ? "state_advanced" : "eval_failed");
+        }
+
+        // ---------- ⑤ 运行时重定向：同一份源 clip 在换名骨架上播 ----------
+        {
+            // 造一个 3 骨的 UE 风格源包（root / pelvis / spine_01），
+            // 目标骨架骨名换成 Hips / Spine —— 只能靠 BoneMap 槽位认出来。
+            const std::string srcJson = R"({
+              "sourceHeight": 1.8,
+              "restPose": [
+                {"name":"root","parent":null,"t":[0,0,0],"r":[0,0,0,1]},
+                {"name":"pelvis","parent":"root","t":[0,0,1],"r":[0,0,0,1]},
+                {"name":"spine_01","parent":"pelvis","t":[0,0,0.3],"r":[0,0,0,1]}
+              ],
+              "clips": [
+                {"name":"MM_Idle","duration":1.0,"tracks":[
+                  {"joint":"spine_01","path":1,"step":false,
+                   "times":[0.0,1.0],
+                   "values":[0,0,0,1, 0,0,0.7071068,0.7071068]},
+                  {"joint":"spine_01","path":2,"step":false,
+                   "times":[0.0,1.0],"values":[1,1,1, 1,1,1]}
+                ]}
+              ]
+            })";
+            {
+                std::ofstream f(srcPath, std::ios::binary | std::ios::trunc);
+                f << srcJson;
+            }
+            RetargetSource src;
+            std::string err;
+            const bool loaded = src.load(srcPath, err);
+            reportFlag("p1_source_load",
+                       loaded && src.hasClip("MM_Idle") &&
+                           src.stats().bones == 3 &&
+                           src.stats().clips == 1,
+                       loaded ? "ok" : "load_failed");
+            // S 轨道必须被丢（三条铁律第 3 条）：tracks 只数到 R + T。
+            report("p1_source_drop_scale",
+                   static_cast<double>(src.stats().tracks), 1.0, 0.0);
+
+            assets::Skeleton hetero = makeChainSkeleton();
+            hetero.joints[0].name = "root";
+            hetero.joints[1].name = "Hips";       // 槽位 pelvis
+            hetero.joints[2].name = "Spine";      // 槽位 spine
+            BoneMap bm = BoneMap::mannequin();
+            // chain 骨架只有 3 根，只让 root / pelvis / spine 三个槽命中。
+            bm.candidates[static_cast<int>(BoneSlot::Pelvis)] = {"Hips"};
+            bm.candidates[static_cast<int>(BoneSlot::Spine)] = {"Spine"};
+            std::string rerr;
+            resolveBoneMap(hetero, bm, &rerr);
+            RetargetProfile rp;
+            rp.sourcePackage = srcPath;
+            rp.heightScale = 0.9f;
+
+            Pose rest, animated;
+            rest.setRest(hetero);
+            const bool sampled = src.sample("MM_Idle", 1.0f, hetero, bm, rp,
+                                            animated, &err);
+            std::vector<glm::mat4> jRest, jAnim;
+            poseToJoints(hetero, rest, jRest);
+            poseToJoints(hetero, animated, jAnim);
+            reportFlag("p1_retarget_hetero_skeleton",
+                       sampled && !sameJoints(jRest, jAnim),
+                       sampled ? "clip_plays_without_rebake"
+                               : "sample_failed");
+            reportFlag("p1_retarget_pose_not_rest",
+                       sampled && !samePose(rest, animated), "pose_changed");
+        }
+
+        // ---------- ② 老场景逐位不变 / 坏路径不崩 / 序列化 ----------
+        {
+            const auto makeBase = [&]() {
+                auto* f = new Fixture;
+                buildFixture(*f, makeClip(1.0f, "base"), true, true);
+                addAnimator(*f, 0.5f, 1.0f, true, true, "base");
+                return std::unique_ptr<Fixture>(f);
+            };
+            const auto referenceJoints = [&](const assets::Skeleton& skel) {
+                Pose p;
+                samplePose(skel, skel.findClip("base"), 0.5f, p);
+                std::vector<glm::mat4> out;
+                poseToJoints(skel, p, out);
+                return out;
+            };
+            {
+                auto f = makeBase();
+                AnimatorSystem sys;
+                sys.tick(f->scene, 0.0f);
+                const auto ref = referenceJoints(*f->model.skeleton);
+                reportFlag("p1_empty_graph_bitwise",
+                           sameJoints(comp(*f).jointMatrices, ref), "memcmp");
+                report("p1_empty_graph_count",
+                       static_cast<double>(sys.lastGraphCount()), 0.0, 0.0);
+            }
+            {
+                auto f = makeBase();
+                anim(*f).graphPath = badGraph;
+                AnimatorSystem sys;
+                sys.tick(f->scene, 0.0f);
+                const auto ref = referenceJoints(*f->model.skeleton);
+                reportFlag("p1_bad_graph_bitwise",
+                           sameJoints(comp(*f).jointMatrices, ref), "memcmp");
+                reportFlag("p1_bad_graph_diagnosed",
+                           !sys.lastGraphProblem().empty(),
+                           "problem_logged");
+            }
+            // 图真的接管时，姿势与老采样不同（图里播的是另一段 clip）。
+            {
+                auto f = makeBase();
+                f->model.skeleton->clips.push_back(makeClip(2.0f, "alt"));
+                const std::string altGraph = R"({
+                  "version":1,"name":"alt",
+                  "nodes":[
+                    {"name":"A","type":"sequence","clip":"alt","loop":true},
+                    {"name":"Out","type":"output","inputs":[0]}
+                  ],"output":"Out"
+                })";
+                {
+                    std::ofstream gf(graphPath,
+                                     std::ios::binary | std::ios::trunc);
+                    gf << altGraph;
+                }
+                anim(*f).graphPath = graphPath;
+                AnimatorSystem sys;
+                sys.tick(f->scene, 0.0f);
+                const auto ref = referenceJoints(*f->model.skeleton);
+                reportFlag("p1_graph_takes_over",
+                           sys.lastGraphApplied() == 1 &&
+                               !sameJoints(comp(*f).jointMatrices, ref),
+                           "different_pose");
+                report("p1_graph_node_count",
+                       static_cast<double>(sys.lastGraphNodes()), 2.0, 0.0);
+            }
+            // ---------- ⑦ 8 向图的运行时输入：控制器 → Direction / Speed ----------
+            // 图资产里摆了 8 向样本，但没人把移动方向喂进去就永远只用
+            // 正前方。这里让静态 graphParams 把 Direction 钉成 0，再挂一个
+            // 向左（+Y）移动的角色控制器：运行时值必须盖过静态值，姿势
+            // 从「正前方那份 clip」切到「左侧那份 clip」。
+            {
+                const std::string dirGraph =
+                    (dir / "dir.animgraph.json").string();
+                const std::string dirText = R"({
+                  "version":1,"name":"dir",
+                  "parameters":[
+                    {"name":"Direction","type":"float","default":0.0},
+                    {"name":"Speed","type":"float","default":1.0},
+                    {"name":"Time","type":"float","default":0.0}
+                  ],
+                  "nodes":[
+                    {"name":"BS","type":"blendSpace2D",
+                     "xParam":"Direction","yParam":"Speed","timeParam":"Time",
+                     "samples":[
+                       {"clip":"base","pos":[0.0,1.0]},
+                       {"clip":"side","pos":[90.0,1.0]}]},
+                    {"name":"Out","type":"output","inputs":[0]}
+                  ],"output":"Out"
+                })";
+                {
+                    std::ofstream gf(dirGraph,
+                                     std::ios::binary | std::ios::trunc);
+                    gf << dirText;
+                }
+                const auto makeDir = [&](bool withController) {
+                    auto* f = new Fixture;
+                    buildFixture(*f, makeClip(1.0f, "base"), true, false);
+                    assets::AnimationClip side = makeClip(1.0f, "side");
+                    const glm::quat q45 = glm::angleAxis(
+                        glm::radians(45.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+                    side.tracks[0].values[0] =
+                        glm::vec4(q45.x, q45.y, q45.z, q45.w);
+                    f->model.skeleton->clips.push_back(side);
+                    addAnimator(*f, 0.0f, 1.0f, false, true, "base");
+                    anim(*f).graphPath = dirGraph;
+                    anim(*f).graphParams["Direction"] = 0.0f;
+                    anim(*f).graphParams["Speed"] = 1.0f;
+                    if (withController) {
+                        ecs::CharacterControllerComponent cc;
+                        cc.velocity = glm::vec3(0.0f, 1.0f, 0.0f);
+                        cc.bodyYaw = 0.0f;
+                        f->scene.world().add<ecs::CharacterControllerComponent>(
+                            f->root, cc);
+                    }
+                    return std::unique_ptr<Fixture>(f);
+                };
+                auto f0 = makeDir(false);
+                auto f1 = makeDir(true);
+                AnimatorSystem s0, s1;
+                s0.tick(f0->scene, 0.0f);
+                s1.tick(f1->scene, 0.0f);
+                reportFlag("p1_controller_feeds_direction",
+                           s0.lastGraphApplied() == 1 &&
+                               s1.lastGraphApplied() == 1 &&
+                               !sameJoints(comp(*f0).jointMatrices,
+                                           comp(*f1).jointMatrices),
+                           "velocity_overrides_static_params");
+                // 静态 graphParams 不能被运行时值污染（否则存盘会固化速度）。
+                reportFlag("p1_controller_does_not_write_component",
+                           anim(*f1).graphParams.at("Direction") == 0.0f &&
+                               anim(*f1).graphParams.at("Speed") == 1.0f,
+                           "component_unchanged");
+            }
+            // 序列化：新字段落盘；老场景不写空键。
+            {
+                auto f = makeBase();
+                anim(*f).graphPath = "graphs/BS.animgraph.json";
+                anim(*f).boneMapPath = "graphs/m.bonemap.json";
+                anim(*f).graphParams["Speed"] = 3.5f;
+                std::string text;
+                const scene::SceneIoResult io = scene::sceneToJson(f->scene, text);
+                reportFlag("p1_scene_json_new_fields",
+                           io.ok &&
+                               text.find("graphPath") != std::string::npos &&
+                               text.find("boneMapPath") != std::string::npos &&
+                               text.find("graphParams") != std::string::npos,
+                           "keys_written");
+                anim(*f).graphPath.clear();
+                anim(*f).boneMapPath.clear();
+                anim(*f).graphParams.clear();
+                std::string legacy;
+                const scene::SceneIoResult io2 =
+                    scene::sceneToJson(f->scene, legacy);
+                reportFlag("p1_scene_json_legacy_clean",
+                           io2.ok &&
+                               legacy.find("graphPath") == std::string::npos &&
+                               legacy.find("graphParams") == std::string::npos,
+                           "no_empty_keys");
+            }
         }
 
         fs::remove_all(dir, ec);

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "name": "DefaultAnimGraph",
+  "//": "把引擎写死的九段顺序表达成一张可编辑的图，作为『新建图』模板与逐段迁移的对照。注意：**不是老场景的默认路径** —— 老场景 graphPath 为空，走原九段，逐位不变。",
+  "parameters": [
+    { "name": "Time", "type": "float", "default": 0.0 }
+  ],
+  "nodes": [
+    {
+      "name": "Base",
+      "type": "sequence",
+      "clip": "MM_Idle",
+      "loop": true,
+      "timeParam": "Time",
+      "x": 40.0,
+      "y": 80.0
+    },
+    {
+      "name": "Constraints",
+      "type": "constraint",
+      "inputs": [0],
+      "x": 220.0,
+      "y": 80.0
+    },
+    {
+      "name": "Output",
+      "type": "output",
+      "inputs": [1],
+      "x": 400.0,
+      "y": 80.0
+    }
+  ],
+  "output": "Output"
+}

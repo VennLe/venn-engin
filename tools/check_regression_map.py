@@ -265,7 +265,11 @@ run("editor/InspectorPanel.cpp → 面板块全家族", OLD,
           # （`INS-CARD-ADD/STATS/HAND/DISCARD/DEFS`）。它是作者侧看"这个实体
           # 的牌堆现在有什么"的唯一地方 —— verify_cards 的 C 组验的就是
           # "这一行画出来了，而且读到的数是 draw=11 hand=2"。
-          "verify_cards"})
+          "verify_cards",
+          # P1（2026-11-10）：Animation 页签新增 graphPath / boneMapPath
+          # 两个输入框（INS-ANIM-GRAPH / INS-ANIM-BONEMAP 锚点），
+          # verify_p1_animgraph 的 D 组验的就是它们真的画得出来。
+          "verify_p1_animgraph"})
 # 2026-10-28（#317）：分栏 → 视口几何。
 # `editor/SplitLayout.*` 管的是"左栏多宽"，而视口的左右边界就是它算出来的：
 #   · verify_viewport      —— CONVERGED_VP / V1d2 / V3 骨架全跟着分栏走；
@@ -365,7 +369,10 @@ run("engine/animation/AnimatorSystem.cpp → 三层顺序", OLD,
           "verify_nla",
           # P0（2026-11-10）：EditClip 叠加层 / 约束栈的运行时接线，以及
           # `ANIM-P0` / `ANIM-P0-POSE` 锚点都写在 tick 里。
-          "verify_p0_authoring"})
+          "verify_p0_authoring",
+          # P1：`graphFor()` 的 mtime 热重载、5.0g 图求值分支、以及
+          # `ANIM-P1` / `ANIM-P1-RELOAD` 锚点也都在这个文件里。
+          "verify_p1_animgraph"})
 run("assets/shaders/fg_taa.frag → taa", OLD,
     with_change("assets/shaders/fg_taa.frag"), want={"verify_taa"})
 # 2026-10-26（B1）：遮罩解算 + 分层混合的原语（`engine/animation/BoneMask.*`）。

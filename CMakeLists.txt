@@ -1026,6 +1026,12 @@ function(myvk_copy_runtime_assets target)
             # ⚠ 漏了这一行 = 编辑器里下拉永远是空的，而且 `EXPR-LOAD-FAIL`
             #   报的是 build/bin 下的绝对路径 —— 症状看起来像"资产格式写错了"。
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/expressions|assets/expressions"
+            # P1（2026-11-10）：动画图 / 骨架契约 / 重定向策略
+            # （`.animgraph.json` / `.bonemap.json` / `.retarget.json`）。
+            # 既是"改一次就想立刻看到"的高频作者资产，又是 `graphFor()`
+            # 按 mtime 热重载的对象 —— 不拷进 build/bin/assets 的话，
+            # 场景里写的相对路径 `graphs/...` 在干净构建下根本解析不到。
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/graphs|assets/graphs"
         )
         set(always_asset_cmds "")
         foreach(item IN LISTS VENN_ALWAYS_ASSET_DIRS)
@@ -1055,6 +1061,18 @@ function(myvk_copy_runtime_assets target)
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${CMAKE_CURRENT_SOURCE_DIR}/assets/game.json
                     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets/game.json
+            )
+        endif()
+        # P1：运行时 Retarget 节点读的 UE 源包（9.6 MB）。整个 `assets/ue`
+        # 有 37 MB（含源 glb，运行时用不到），所以只按文件内容变化拷这一个
+        # JSON —— `copy_if_different` 未变时零写入，不拖慢每次构建。
+        if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/assets/ue/mannequin/ue_clips.json)
+            list(APPEND always_asset_cmds
+                COMMAND ${CMAKE_COMMAND} -E make_directory
+                    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets/ue/mannequin
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    ${CMAKE_CURRENT_SOURCE_DIR}/assets/ue/mannequin/ue_clips.json
+                    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets/ue/mannequin/ue_clips.json
             )
         endif()
         if(always_asset_cmds)

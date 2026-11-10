@@ -1881,6 +1881,10 @@ json animatorToJson(const ecs::AnimatorComponent& an) {
     // 输出逐字节不变，回归快照 / 存档 diff 不会凭空多两个空串键。
     if (!an.editClipPath.empty()) j["editClipPath"] = an.editClipPath;
     if (!an.constraintPath.empty()) j["constraintPath"] = an.constraintPath;
+    // P1：图与骨架契约同样只在非空时写，老场景不新增任何键。
+    if (!an.graphPath.empty()) j["graphPath"] = an.graphPath;
+    if (!an.boneMapPath.empty()) j["boneMapPath"] = an.boneMapPath;
+    if (!an.graphParams.empty()) j["graphParams"] = an.graphParams;
     j["time"] = an.time;
     j["speed"] = an.speed;
     j["playing"] = an.playing;
@@ -2018,6 +2022,15 @@ bool animatorFromJson(assets::AssetManager& am, const json& j,
     // P0 作者链。缺省空串 = 不启用，老场景逐位不变（见 Components.h）。
     out.editClipPath = j.value("editClipPath", std::string());
     out.constraintPath = j.value("constraintPath", std::string());
+    // P1：缺省空串 = 走老九段路径，逐位不变。
+    out.graphPath = j.value("graphPath", std::string());
+    out.boneMapPath = j.value("boneMapPath", std::string());
+    if (j.contains("graphParams") && j["graphParams"].is_object()) {
+        for (auto it = j["graphParams"].begin();
+             it != j["graphParams"].end(); ++it)
+            if (it.value().is_number())
+                out.graphParams[it.key()] = it.value().get<float>();
+    }
     out.time = j.value("time", 0.0f);
     out.speed = j.value("speed", 1.0f);
     out.playing = j.value("playing", true);

@@ -2,6 +2,7 @@
 
 #include "assetio/AutoRig.h"
 #include "assetio/MannequinMap.h"
+#include "assetio/RetargetMath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -420,54 +421,25 @@ bool adoptUeClips(SourceModel& m, const std::string& jsonPath,
                                ? -1 : it->second;
         }
     }
-    // UE rest 世界旋转（沿 restPose 父链累乘；父先于子才能一遍算完）。
-    std::vector<glm::quat> ueWorldRest(ue.size(), glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
-    {
-        std::vector<char> done(ue.size(), 0);
-        std::size_t left = ue.size();
-        while (left > 0) {
-            bool progress = false;
-            for (std::size_t i = 0; i < ue.size(); ++i) {
-                if (done[i]) continue;
-                const int p = ue[i].parent;
-                if (p >= 0 && !done[static_cast<std::size_t>(p)]) continue;
-                ueWorldRest[i] = (p < 0)
-                    ? ue[i].restR
-                    : ueWorldRest[static_cast<std::size_t>(p)] * ue[i].restR;
-                done[i] = 1;
-                --left;
-                progress = true;
-            }
-            if (!progress) break;   // 环：剩下保持单位阵
-        }
-    }
-
-    // Y-up → Z-up 共轭（绕 X +90°）。C 作用向量：(x,y,z) → (x,-z,y)。
-    const glm::quat qC = glm::angleAxis(1.57079637f, glm::vec3(1.0f, 0.0f, 0.0f));
-    const glm::quat qCInv = glm::inverse(qC);
+    // ⚠ P1（2026-11-10）：UE rest 世界旋转 / 世界增量共轭 / 目标 FK 反解
+    //    这整段数学已经抽到 `assetio/RetargetMath.h::retargetFrame`，
+    //    离线烘焙与运行时 `Retarget` 节点共用同一份实现。这里只保留
+    //    「构造帧描述」的胶水；公式不再有第二份副本。
+    //    T 轨道的 `upSwap` 是精确的轴交换（比四元数乘法少一次浮点误差），
+    //    刻意保留原样 —— 重烤产物必须与 P0 之前逐位一致。
+    const glm::quat qC = yUpToZUpBridge();
     auto upSwap = [](const glm::vec3& v) {
         return glm::vec3(v.x, -v.z, v.y);
     };
 
     // ---------- 目标骨架侧 ----------
-    // rest 世界旋转：只取 restLocal 的旋转块（restLocal = T·R，无缩放）。
-    // 按 topoOrder 累乘，保证父先于子。
-    std::vector<glm::quat> ourRestWorld(m.joints.size(),
-                                        glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+    // rest 局部旋转（restLocal = T·R，无缩放）。世界旋转交给 RetargetMath
+    // 的 `worldRotations`，不再在这里按 topoOrder 手算第二份 FK。
     std::vector<glm::quat> ourRestLocal(m.joints.size(),
                                         glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
     for (std::size_t i = 0; i < m.joints.size(); ++i) {
         ourRestLocal[i] = glm::quat_cast(
             glm::mat3(m.joints[i].restLocal));
-    }
-    for (int idx : m.topoOrder) {
-        if (idx < 0 || idx >= static_cast<int>(m.joints.size())) continue;
-        const int p = m.joints[static_cast<std::size_t>(idx)].parent;
-        ourRestWorld[static_cast<std::size_t>(idx)] =
-            (p >= 0 && p < static_cast<int>(m.joints.size()))
-                ? ourRestWorld[static_cast<std::size_t>(p)] *
-                      ourRestLocal[static_cast<std::size_t>(idx)]
-                : ourRestLocal[static_cast<std::size_t>(idx)];
     }
     // 目标骨的局部 rest 平移（T 增量锚点），不是世界位置。
     std::vector<glm::vec3> ourRestT(m.joints.size(), glm::vec3(0.0f));
@@ -588,47 +560,41 @@ bool adoptUeClips(SourceModel& m, const std::string& jsonPath,
             continue;
         }
 
-        // ---- 逐帧：UE FK → 世界增量 → 共轭 → 目标 FK 反解 ----
+        // ---- 逐帧：调 `assetio::retargetFrame`（P1 共用数学）----
+        //
+        // 静态骨架描述只构造一次，每帧只换 `srcLocal`。公式逐字符等价于
+        // 抽之前那段 UE FK → 世界增量 → 共轭 → 目标 FK 反解，所以重烤出的
+        // `.vmesh` 与 P0 之前逐位相同（自检 `p1_retarget_math_bitwise` 守）。
+        RetargetFrame frame;
+        frame.srcParent.reserve(ue.size());
+        frame.srcRestLocal.reserve(ue.size());
+        for (std::size_t i = 0; i < ue.size(); ++i) {
+            frame.srcParent.push_back(ue[i].parent);
+            frame.srcRestLocal.push_back(ue[i].restR);
+        }
+        frame.srcLocal.assign(ue.size(), glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+        frame.dstParent.reserve(m.joints.size());
+        for (std::size_t i = 0; i < m.joints.size(); ++i)
+            frame.dstParent.push_back(m.joints[i].parent);
+        frame.dstRestLocal = ourRestLocal;
+        frame.dstToSrc = ourToUe;
+        frame.dstStabilizer.assign(stabilizer.begin(), stabilizer.end());
+        frame.bridge = qC;
+
         std::vector<std::vector<glm::quat>> outR(m.joints.size());
         for (std::size_t i = 0; i < m.joints.size(); ++i)
             if (ourToUe[i] >= 0 || stabilizer[i])
                 outR[i].reserve(axis.size());
 
-        std::vector<glm::quat> ueW(ue.size(),
-                                  glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
-        std::vector<glm::quat> ourW(m.joints.size(),
-                                   glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
         for (float t : axis) {
-            // UE 世界旋转：按 restPose 顺序（父先于子）累乘。
             for (std::size_t i = 0; i < ue.size(); ++i) {
                 const RotTrack& rt = rotTracks[i];
-                const glm::quat q = (rt.ueIdx >= 0) ? rt.at(t) : ue[i].restR;
-                const int p = ue[i].parent;
-                ueW[i] = (p >= 0) ? ueW[static_cast<std::size_t>(p)] * q : q;
+                frame.srcLocal[i] =
+                    (rt.ueIdx >= 0) ? rt.at(t) : ue[i].restR;
             }
-            // 目标世界旋转 = D_z · W_rest_ours
-            for (std::size_t i = 0; i < m.joints.size(); ++i) {
-                if (ourToUe[i] < 0) {
-                    ourW[i] = ourRestWorld[i];
-                    continue;
-                }
-                const int u = ourToUe[i];
-                const glm::quat D = ueW[static_cast<std::size_t>(u)] *
-                    glm::inverse(ueWorldRest[static_cast<std::size_t>(u)]);
-                const glm::quat Dz = qC * D * qCInv;
-                ourW[i] = Dz * ourRestWorld[i];
-            }
-            // 反解局部旋转：r(i) = W(parent)⁻¹ · W(i)（按目标父链）
-            for (std::size_t i = 0; i < m.joints.size(); ++i) {
-                if (ourToUe[i] < 0 && !stabilizer[i]) continue;
-                const int p = m.joints[i].parent;
-                const glm::quat r =
-                    (p >= 0 && p < static_cast<int>(m.joints.size()))
-                        ? glm::inverse(ourW[static_cast<std::size_t>(p)]) *
-                              ourW[i]
-                        : ourW[i];
-                outR[i].push_back(glm::normalize(r));
-            }
+            const RetargetResult res = retargetFrame(frame);
+            for (std::size_t i = 0; i < m.joints.size(); ++i)
+                if (res.valid[i]) outR[i].push_back(res.local[i]);
         }
 
         for (std::size_t i = 0; i < m.joints.size(); ++i) {

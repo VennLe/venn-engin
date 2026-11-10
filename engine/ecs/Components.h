@@ -55,6 +55,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -529,6 +530,25 @@ struct AnimatorComponent {
     //    文件按 mtime 热重载：编辑器存盘后不用重启 Play 就能看到改动。
     std::string editClipPath;
     std::string constraintPath;
+
+    // ---- P1（2026-11-10）：可组合求值图 + 骨架契约 ----
+    //
+    // graphPath   → `.animgraph.json`。**非空才走图求值器**：
+    //   此时 `AnimatorSystem::tick` 用图算出底座姿势，替换原来写死的
+    //   「采样 → fade → 混合空间」那一段；后面的 EditClip / NLA / layers /
+    //   表演层 / 约束 / 根运动仍按原顺序叠加（逐段迁移，绝不一次性重写）。
+    // boneMapPath → `.bonemap.json`。空 = 用内置 UE5 Mannequin 模板。
+    //
+    // ⚠⚠ **两个都为空 = 完全不进新分支**，连加载函数 / stat 都不调，
+    //    老场景求值结果与 P1 之前逐位相同。别给默认路径。
+    // ⚠ 与 controllerPath 可共存：状态机照常推进，图产出的是最终底座
+    //    姿势（图里的 StateMachine 节点是**另一层**，两者不互相覆盖）。
+    std::string graphPath;
+    std::string boneMapPath;
+    // 图的参数黑板（Speed / Direction / Grounded ...）。名字由
+    // `.animgraph.json` 的 `parameters` 定义，引擎不硬编码。
+    // 空 = 全用资产默认值。存盘时只在非空时写（同 P0 纪律）。
+    std::map<std::string, float> graphParams;
 
     // ---- 附加动画层（B1）----
     // 空 = 只有底座（**与加这个字段之前逐位相同**，老场景不会飘）。

@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "name": "BS_Locomotion2D",
+  "//": "P1 可编辑二维混合空间。样本点的 pos = [方向角(度), 速度(m/s)]，编辑器里可拖；改完存盘由 mtime 热重载，视口立刻生效。方向/速度由 AnimatorSystem 从 CharacterControllerComponent 每帧灌进 Speed / Direction（graphParams 是静态兜底）。速度环取 4.5 / 9.0 m/s，与 Locomotion 的 maxSpeed / sprint 对齐。关闭 character_ingest.md §6 的『8 向只接 _Fwd』边界。",
+  "parameters": [
+    { "name": "Direction", "type": "float", "default": 0.0 },
+    { "name": "Speed", "type": "float", "default": 0.0 }
+  ],
+  "nodes": [
+    {
+      "name": "Locomotion2D",
+      "type": "blendSpace2D",
+      "xParam": "Direction",
+      "yParam": "Speed",
+      "wrapX": true,
+      "falloff": 2.0,
+      "maxSamples": 4,
+      "samples": [
+        { "clip": "MM_Idle", "pos": [0.0, 0.0] },
+
+        { "clip": "MF_Unarmed_Walk_Fwd", "pos": [0.0, 4.5] },
+        { "clip": "MF_Unarmed_Walk_Fwd_Left", "pos": [45.0, 4.5] },
+        { "clip": "MF_Unarmed_Walk_Left", "pos": [90.0, 4.5] },
+        { "clip": "MF_Unarmed_Walk_Bwd_Left", "pos": [135.0, 4.5] },
+        { "clip": "MF_Unarmed_Walk_Bwd", "pos": [180.0, 4.5] },
+        { "clip": "MF_Unarmed_Walk_Bwd_Right", "pos": [-135.0, 4.5] },
+        { "clip": "MF_Unarmed_Walk_Right", "pos": [-90.0, 4.5] },
+        { "clip": "MF_Unarmed_Walk_Fwd_Right", "pos": [-45.0, 4.5] },
+
+        { "clip": "MF_Unarmed_Jog_Fwd", "pos": [0.0, 9.0] },
+        { "clip": "MF_Unarmed_Jog_Fwd_Left", "pos": [45.0, 9.0] },
+        { "clip": "MF_Unarmed_Jog_Left", "pos": [90.0, 9.0] },
+        { "clip": "MF_Unarmed_Jog_Bwd_Left", "pos": [135.0, 9.0] },
+        { "clip": "MF_Unarmed_Jog_Bwd", "pos": [180.0, 9.0] },
+        { "clip": "MF_Unarmed_Jog_Bwd_Right", "pos": [-135.0, 9.0] },
+        { "clip": "MF_Unarmed_Jog_Right", "pos": [-90.0, 9.0] },
+        { "clip": "MF_Unarmed_Jog_Fwd_Right", "pos": [-45.0, 9.0] }
+      ],
+      "x": 60.0,
+      "y": 80.0
+    },
+    {
+      "name": "Output",
+      "type": "output",
+      "inputs": [0],
+      "x": 320.0,
+      "y": 80.0
+    }
+  ],
+  "output": "Output"
+}

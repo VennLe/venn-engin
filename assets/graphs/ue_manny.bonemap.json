@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "name": "UE5_Mannequin",
+  "profile": "UE5_Mannequin",
+  "//": "源骨名 → 角色槽位。候选名从 assetio/MannequinMap.cpp 的 35 骨表派生（3ds Max Biped / Mixamo / UE 三套），此处显式落盘方便美术在不改 C++ 的前提下增删。",
+  "//propBones": "稳定道具骨显式声明，取代 P0 的 weapon_ 前缀硬编码；换名字只改这里。",
+  "slots": {
+    "root": ["root"],
+    "pelvis": ["pelvis", "Hips", "Hip"],
+    "spine": ["spine_01", "spine_02", "Spine", "Spine1"],
+    "chest": ["spine_03", "spine_04", "spine_05", "Spine2"],
+    "neck": ["neck_01", "neck_02", "Neck"],
+    "head": ["head", "Head"],
+
+    "clavicle_l": ["clavicle_l", "LeftShoulder", "shoulder.L", "Bip001 L Clavicle"],
+    "upperarm_l": ["upperarm_l", "LeftArm", "upper_arm.L", "Bip001 L UpperArm"],
+    "lowerarm_l": ["lowerarm_l", "LeftForeArm", "forearm.L", "Bip001 L Forearm"],
+    "hand_l": ["hand_l", "LeftHand", "hand.L", "Bip001 L Hand"],
+
+    "clavicle_r": ["clavicle_r", "RightShoulder", "shoulder.R", "Bip001 R Clavicle"],
+    "upperarm_r": ["upperarm_r", "RightArm", "upper_arm.R", "Bip001 R UpperArm"],
+    "lowerarm_r": ["lowerarm_r", "RightForeArm", "forearm.R", "Bip001 R Forearm"],
+    "hand_r": ["hand_r", "RightHand", "hand.R", "Bip001 R Hand"],
+
+    "thigh_l": ["thigh_l", "LeftUpLeg", "thigh.L", "Bip001 L Thigh"],
+    "calf_l": ["calf_l", "LeftLeg", "shin.L", "Bip001 L Calf"],
+    "foot_l": ["foot_l", "LeftFoot", "Bip001 L Foot"],
+
+    "thigh_r": ["thigh_r", "RightUpLeg", "thigh.R", "Bip001 R Thigh"],
+    "calf_r": ["calf_r", "RightLeg", "shin.R", "Bip001 R Calf"],
+    "foot_r": ["foot_r", "RightFoot", "Bip001 R Foot"]
+  },
+  "propBones": ["weapon_r", "weapon_l"],
+  "attachments": [
+    {
+      "subMesh": "umbrella",
+      "socket": "weapon_r",
+      "offset": [0.0, 0.0, 0.0]
+    }
+  ]
+}

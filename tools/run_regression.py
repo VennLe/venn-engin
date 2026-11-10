@@ -1337,6 +1337,17 @@ DEFAULT = [
     # ⚠ `engine/ecs/**` 在 GLOBAL_GLOBS（改组件字段一律全量），所以那条
     #   刻意不登记 TRIGGERS。
     "verify_p0_authoring",
+    # ---- 动画平台 P1（2026-11-10）：可组合求值图 + 骨架契约 ----
+    # 从「写死九段」变「可组合图」，从「每角色烤一套 clip」变「一份源包
+    # 给所有兼容骨架」。判据分四块：
+    #   A 29 条 `p1_*` 数值自检 + `ANIM-TOTAL fail=0`
+    #   B 真场景 8 程姿势摘要 —— 老场景 / 图接管 / 样本点 / 换映射 /
+    #     坏图路径，用 digest 相等与不等把「逐位不变」和「真的变了」钉死
+    #   C 两个 300 帧**不重启进程**的热重载：改 BoneMap / 拖样本点，
+    #     下一帧姿势就变，且前后分别对上独立基线
+    #   D Inspector 两个新输入框 + 中文词条
+    # ⚠ 按用户约定，本用例单跑即可，不代表授权启动全量回归。
+    "verify_p1_animgraph",
 ]
 
 # 结果行：兼容几种写法。取**最后一条**，因为有的脚本会先打一堆中间断言。
@@ -1394,6 +1405,11 @@ WATCH_ROOTS = [
     "assets/shaders",
     "assets/models",
     "assets/textures",
+    # P1（2026-11-10）：动画图 / 骨架映射 / 重定向策略，以及运行时
+    # Retarget 节点读的那一份 UE 源包。不进快照 = 改了样本点或骨名映射，
+    # 影响分析完全看不见，TRIGGERS 里那几条也就永远不会触发。
+    "assets/graphs",
+    "assets/ue/mannequin/ue_clips.json",
     # 出厂配置（G05）：只读、由人写，运行时不改它 → 可以进快照。
     # ⚠ `assets/scenes/**` 仍然**不能**进来（编辑器会写它们，见下）。
     "assets/game.json",
@@ -3034,6 +3050,22 @@ TRIGGERS = {
                             "editor/DopeSheetWindow.*",
                             "editor/BoneCurvePanel.*",
                             "editor/EditorApp.cpp"],
+    # ---- 动画平台 P1（2026-11-10）：图 / 骨架契约 / 运行时重定向 ----
+    # 图资产与求值器、骨架映射、UE 源包、离线烘焙共用的那份重定向数学，
+    # 以及运行时接线（AnimatorSystem / SceneSerializer / Inspector）与
+    # 自检。改 `assets/graphs/*` 就是改图的样本点与策略，必须重跑。
+    # ⚠ `engine/ecs/Components.h` 在 GLOBAL_GLOBS 里，刻意不登记。
+    "verify_p1_animgraph": ["engine/animation/AnimGraph.*",
+                            "engine/animation/SkeletonContract.*",
+                            "engine/animation/RetargetSource.*",
+                            "engine/animation/AnimatorSystem.*",
+                            "engine/animation/AnimationSelfTest.cpp",
+                            "assetio/RetargetMath.*",
+                            "assetio/Ingest.cpp",
+                            "engine/scene/SceneSerializer.cpp",
+                            "editor/InspectorPanel.*",
+                            "engine/i18n/ZhTable.cpp",
+                            "assets/graphs/*"],
     # ---- 普通选择的轮廓高光（2026-11-05）----
     # 两段实现跨了四个地方：深度预通道写标记（`depth_only.frag` + Renderer
     # 的选中集合）、后处理扩张（`post.frag` + PostProcess 的 camfx.zw）、

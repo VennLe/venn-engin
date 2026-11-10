@@ -3198,6 +3198,11 @@ const Entry kZh[] = {
     // 动画平台 P0（2026-11-10）：Inspector 上作者链的两个开关。
     {"edit clip (.anim.json, empty = off)", "编辑片段（.anim.json，留空 = 关闭）"},
     {"constraints (empty = off)", "约束栈（留空 = 关闭）"},
+    // 动画平台 P1（2026-11-10）：可组合求值图 / 骨架契约。
+    {"anim graph (.animgraph.json, empty = legacy)",
+     "动画图（.animgraph.json，留空 = 老九段）"},
+    {"bone map (.bonemap.json, empty = builtin)",
+     "骨骼映射（.bonemap.json，留空 = 内置模板）"},
     // 状态条那一行会显示在屏幕上；占位符顺序必须与英文逐一对齐
     // （F 组会逐个比 printf 类型字符，错了切中文就是崩）。
     {"%s  |  %s  |  %d tracks / %d keys  |  %s%s",

@@ -46,6 +46,9 @@
 
 #include "animation/AnimController.h"
 #include "animation/AnimEvent.h"
+#include "animation/AnimGraph.h"      // P1：可组合求值图
+#include "animation/RetargetSource.h" // P1：UE 源包（运行时重定向）
+#include "animation/SkeletonContract.h" // P1：BoneMap / RetargetProfile
 #include "animation/BoneAttachment.h"
 #include "animation/BoneMask.h"
 #include "animation/ClipEdit.h"      // P0：EditClip / ResolvedTrack / overlay
@@ -118,6 +121,13 @@ public:
     int lastEditOverlayCount() const { return m_lastEditOverlays; }
     int lastEditChannelCount() const { return m_lastEditChannels; }
     int lastConstraintAppliedCount() const { return m_lastConstraintsApplied; }
+    // ---- P1 可组合求值图（2026-11-10）----
+    // 配了图的实体数 / 其中真的由图产出底座的 / 图内节点数合计 /
+    // 本帧发生的图热重载次数。全 0 = 老场景（走九段老路径）。
+    int lastGraphCount() const { return m_lastGraphs; }
+    int lastGraphApplied() const { return m_lastGraphsApplied; }
+    int lastGraphNodes() const { return m_lastGraphNodes; }
+    const std::string& lastGraphProblem() const { return m_lastGraphProblem; }
     // 本帧真的提取了根运动位移的实体数（B3）。注意它统计的是
     // **"提到了非零增量"**，不是"配了 rootMotion ≠ Off" —— 两者之差 =
     // 配了但一步没走（骨选错 / 动画是原地做的 / 第一帧）。
@@ -392,6 +402,45 @@ private:
     std::map<std::string, ConFile> m_conFiles;
     std::map<std::string,
              std::map<const assets::Skeleton*, ConstraintStack>> m_conCache;
+
+    // ---- P1 图求值资产缓存（2026-11-10）----
+    //
+    // 与 P0 同样的两级 / mtime 纪律，多两样东西：
+    //   · `RetargetSource` 是 9.6 MB 的 UE 包，**按路径全局共享**（不是按图、
+    //     也不是按实体）—— 20 个角色用同一个包只解析一次；
+    //   · `BoneMap::resolved` 绑具体骨架，所以按骨架各存一份解析结果。
+    // ⚠ 空 `graphPath` 永远不进 `graphFor`，老场景连 stat 都不做。
+    // ⚠ 缓存键是 `graphPath + '\n' + boneMapPath`：在 Inspector 里换一张
+    //   BoneMap 必须命中**另一个** GraphFile，否则会一直用旧映射（判据④）。
+    //   profileStamp / boneMapStamp 让「只改了映射或策略文件、图本身没动」
+    //   也能触发热重载 —— 否则改 BoneMap 存盘后视口不会实时更新。
+    struct GraphFile {
+        std::filesystem::file_time_type stamp{};        // 图
+        std::filesystem::file_time_type profileStamp{}; // RetargetProfile
+        std::filesystem::file_time_type boneMapStamp{}; // BoneMap
+        uint64_t checkedFrame = 0;
+        uint64_t revision = 0;
+        bool valid = false;
+        bool missLogged = false;
+        bool loadedOnce = false;      // 坏图不在每帧反复解析，等 mtime 变了再试
+        AnimGraph graph;
+        RetargetProfile profile;
+        std::shared_ptr<RetargetSource> source;
+        BoneMap boneMap;             // 内置模板（boneMapPath 为空时）
+    };
+    GraphFile* graphFor(const std::string& graphPath,
+                        const std::string& boneMapPath,
+                        const assets::Skeleton& skel);
+    std::map<std::string, GraphFile> m_graphFiles;
+    std::map<std::string, std::shared_ptr<RetargetSource>> m_retargetSources;
+    // 每实体一份图运行时状态（播放头 / 状态机当前态）。按实体 id 存，
+    // 图热重载时只清受影响实体的 revision，不整体重置（否则所有角色
+    // 会在某个人改图那一帧一起跳回第 0 帧）。
+    std::map<uint32_t, AnimGraphInstance> m_graphInstances;
+    int m_lastGraphs = 0;
+    int m_lastGraphsApplied = 0;
+    int m_lastGraphNodes = 0;
+    std::string m_lastGraphProblem;
 
     // ---- 相位速率曲线的缓存（A4b）----
     //

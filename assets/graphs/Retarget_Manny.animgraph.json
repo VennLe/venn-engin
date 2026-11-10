@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "Retarget_Manny",
+  "//": "P1 运行时重定向：目标骨架里**没有** MM_Idle 也能播 —— 从 UE 源包按 BoneMap 实时重定向。判据②的载体。",
+  "retargetProfile": "graphs/ue_manny.retarget.json",
+  "parameters": [
+    { "name": "Time", "type": "float", "default": 0.0 }
+  ],
+  "nodes": [
+    {
+      "name": "MM_Idle_retargeted",
+      "type": "retarget",
+      "clip": "MM_Idle",
+      "loop": true,
+      "x": 60.0,
+      "y": 80.0
+    },
+    {
+      "name": "Output",
+      "type": "output",
+      "inputs": [0],
+      "x": 320.0,
+      "y": 80.0
+    }
+  ],
+  "output": "Output"
+}

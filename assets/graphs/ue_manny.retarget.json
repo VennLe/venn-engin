@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "UE5_Manny_to_Engine",
+  "sourcePackage": "ue/mannequin/ue_clips.json",
+  "boneMapPath": "graphs/ue_manny.bonemap.json",
+  "heightScale": 0.9,
+  "keepRootTranslation": true,
+  "dropScale": true,
+  "bridgeDeg": 90.0
+}
