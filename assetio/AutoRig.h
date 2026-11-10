@@ -71,20 +71,36 @@ struct AutoRigOptions {
 
     // 已有骨架时是否覆盖。默认 false（保护厂商绑定）。
     bool overwriteExisting = false;
+
+    // UE 动画包路径（ue_clips.json）。非空时读包里的 restPose + Armature，
+    // 生成的骨架 **rest 旋转逐骨照抄 UE Mannequin**（根骨复合 up 轴修正
+    // 前缀）—— 这样 UE 包的 R 轨道（绝对局部旋转）直抄才语义正确。
+    // 空串 / 读不到 → 回落"局部 X 沿骨方向"的自造约定（旧行为），
+    // 该约定下 UE 包 R 轨道直抄是**错位**的，只适合不套 UE 动画的场景。
+    std::string ueClipsPath;
 };
 
 struct AutoRigReport {
     // ---- 量测 ----
-    float height = 0.0f;      // H：AABB 的 Z 向高度（米）
-    float armSpan = 0.0f;     // 臂展（手臂轴上的跨度）
+    float height = 0.0f;      // H：**主质量带**的 Z 向高度（米）——骨架比例的基准。
+                              // 道具（举过头顶的伞、横展开的翅膀）不算进来：
+                              // 拿全 AABB 当身高，Q 版角色会被撑成 3.4 m 的巨人骨架。
+    float fullHeight = 0.0f;  // 全顶点 AABB 的 Z 向高度（含道具）。与 height 的差
+                              // 就是"被排除的离群件"占了多少——回归里用它断言
+                              // "伞被排除"而不是"模型本身就这么高"。
+    float armSpan = 0.0f;     // 臂展（手臂轴上的跨度，主质量带内）
     int armAxis = 0;          // 0 = X，1 = Y
     int fwdAxis = 1;
     float fwdSign = 1.0f;     // 朝向 = fwdSign × 正 fwdAxis
-    float halfSpan = 0.0f;    // 单侧臂长（中轴到指尖）
+    float halfSpan = 0.0f;    // 单侧臂长（中轴到指尖，主质量带内）
 
     // ---- 结果 ----
     int jointCount = 0;
     int vertices = 0;
+    int measuredVerts = 0;    // 参与骨架量测的顶点数（主质量带内）
+    int propSubmeshes = 0;    // 被识别为"道具"整网格绑定的子网格数
+    int propsRelocated = 0;   // 长柄道具重定位到手（整组平移+改绑 hand_r）的子网格数
+                              // （悬浮伞 → head_top / 手持武器 → hand 的那类）
     int verticesRigged = 0;   // 真正拿到 ≥1 根骨权重的顶点数
     float maxWeightError = 0.0f;  // 归一化残差的最大值（应 < 1e-4）
     float maxInfluences = 0.0f;   // 实际出现的最大影响数（≤ 4）
@@ -93,6 +109,24 @@ struct AutoRigReport {
     std::vector<std::string> jointNames;
     std::vector<glm::vec3> jointPositions;
 };
+
+// ------------------------------------------------------------
+// 主质量带量测（导出，Ingest 的动画位移缩放也用它）
+// ------------------------------------------------------------
+// 沿轴 1D 密度扩展：128 bin 直方图，从最密 bin 向两侧走，遇到
+// "连续 4 个密度 < 峰值 2%"的 bin 就停。人体本体是一团连续分布，
+// 道具（悬浮伞 / 翅膀）与本体之间有一段真空隙 —— 在缝隙处截断，
+// 得到的就是"角色本体"的范围。为什么必须这么做：Q 版角色（本体
+// 1.56 m）举一把伞到 3.25 m，全 AABB 3.41 m 拿去当身高，自动绑骨
+// 会造出 3.4 m 的骨架（脸绑到小腿），动画位移缩放会把每一步跨成
+// 1.89 倍 —— 两种症状在日志里都与"正常"不可区分。
+struct MassBand {
+    float lo = 0.0f;
+    float hi = 0.0f;
+    int inside = 0;   // 带内的值个数
+};
+
+MassBand dominantBand(const std::vector<float>& vals, float vLo, float vHi);
 
 // 对 model **就地**生成骨架与权重。
 //   · 已有骨架且 `overwriteExisting=false` → 返回 false，error 说明原因；

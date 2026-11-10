@@ -85,10 +85,15 @@ DEFAULT_HEIGHT = 1.652
 # ---- 默认角色（Shift+A ▸ Player 装的那一具）----
 # 改默认角色时**这一组必须一起改** —— 否则 C5e 会对着旧身份报绿。
 # 路径口径是 `game.json` 的 `player.model`：相对 assets 根。
-PLAYER_CHAR_REL = "ue/mannequin/SKM_Manny_Simple.glb"
-PLAYER_JOINTS = 89
+PLAYER_CHAR_REL = "models/characters/anime_girl_rerig.vmesh"
+PLAYER_JOINTS = 36      # 24 骨 .vmesh 经 UE 35 骨表重定向后的运行时骨数
 PLAYER_CLIPS = 20
-PLAYER_HEIGHT = 1.805
+PLAYER_HEIGHT = 2.558   # 含撑开的伞：本体 1.63 + 伞面到头顶 0.93
+# `.vmesh`（导入链路）与 `.glb`（原生内嵌骨架）的 C5e2/C5e3 语义**相反**：
+# 前者要经 MANNEQUIN 重定向、要走独立 .vskel；后者两者都不该发生。
+# 让判据跟着资产形态走，默认角色换回去时不用再改一遍断言。
+PLAYER_IS_VMESH = PLAYER_CHAR_REL.endswith(".vmesh")
+PLAYER_SKEL_REL = "models/characters/anime_girl_rerig.vskel"
 # 绑键测试用哪一段。**必须是列表靠前、一定在左栏可视区内的**：
 # UE 的 glb 有 20 段 clip，`MM_Jump` 排在第 19 位，左栏（`##char_left`）
 # 需要滚动才看得到，`wait_rect_visible` 等不到它。C4b/C5/C9 验的是
@@ -538,9 +543,9 @@ def main():
         check("C5d Play 后装配默认角色（PLAYER-DEFAULT bound）", m is not None,
               m.group(0)[:120] if m else "没有 PLAYER-DEFAULT bound")
         if m:
-            # ⚠ 判据跟着**默认角色**走（2026-11-07 换成 UE5 Mannequins 的
-            #   glb）。以前这里钉 128 骨 / 4 段 / alicia 的路径，那套期望值
-            #   是"默认角色是第三方 Mixamo 资产"时代的产物。
+            # ⚠ 判据跟着**默认角色**走（2026-11-10 换成一键接入的
+            #   anime_girl_rerig.vmesh）。以前钉 89 骨 / UE glb，那是
+            #   "默认角色就是 UE 原始骨架"时代的产物。
             check("C5e 装的是蒙皮模型且 clip 齐（skinned=1 / clips=%d / "
                   "joints=%d）" % (PLAYER_CLIPS, PLAYER_JOINTS),
                   m.group(1) == PLAYER_CHAR_REL
@@ -550,26 +555,33 @@ def main():
                   "path=%s skinned=%s joints=%s clips=%s height=%s" %
                   (m.group(1), m.group(3), m.group(4), m.group(5), m.group(6)))
 
-            # C5e2：**不该**发生重定向。
-            #
-            # 这条原来是"重定向真的跑了（ue=35）"。默认角色换成 UE 自己的
-            # 骨架之后，语义反过来：它本来就是标准骨架，再重定向一次就是把
-            # 89 骨硬塞成 91 骨（多出来的 weapon_l/r 会占掉渲染的 jointBase
-            # 预算，真实踩过）。所以现在**出现** MANNEQUIN retarget 才是 bug。
+            # C5e2：`.vmesh` 走 UE 骨表重定向（补出 twist/手指等骨），
+            # `.glb` 本身就是标准骨架，再重定向反而是 bug（会多塞
+            # weapon_l/r 占掉 jointBase 预算，真实踩过）。
             mq, _ = wait_regex_after(tap, RE_MANNEQUIN, 0, 3.0)
-            check("C5e2 UE 原始骨架**不被**重定向（没有 MANNEQUIN retarget）",
-                  mq is None,
-                  mq.group(0)[:110] if mq else "没有 MANNEQUIN retarget（正确）")
+            if PLAYER_IS_VMESH:
+                check("C5e2 .vmesh 经 UE 骨表重定向且无缺骨（missing=0）",
+                      mq is not None and mq.group(6) == "0",
+                      mq.group(0)[:110] if mq
+                      else "没有 MANNEQUIN retarget（错）")
+            else:
+                check("C5e2 UE 原始骨架**不被**重定向（没有 MANNEQUIN retarget）",
+                      mq is None,
+                      mq.group(0)[:110] if mq else "没有 MANNEQUIN retarget（正确）")
 
-            # C5e3：glb 自带内嵌骨架，不走 `.vskel` 那条路。
-            #
-            # `.vskel`（独立骨架资产）是 `.vmesh` 导入链路的东西；glTF 的
-            # 骨架就写在文件里（`skins[0].joints`）。这里断言它确实走了
-            # 内嵌路径 —— 否则"UI 里换了模型、实际还在吃旧骨架"会静默通过。
+            # C5e3：`.vmesh` 从独立 .vskel 取骨表；glTF 的骨架写在文件里
+            # （skins[0].joints），不该走 .vskel —— 否则「UI 里换了模型、
+            # 实际还在吃旧骨架」会静默通过。
             ms3, _ = wait_regex_after(tap, RE_SKELSRC, 0, 3.0)
-            check("C5e3 glb 走内嵌骨架（没有 VMESH-SKEL source=asset）",
-                  ms3 is None,
-                  ms3.group(0)[:110] if ms3 else "没有 VMESH-SKEL（正确）")
+            if PLAYER_IS_VMESH:
+                check("C5e3 .vmesh 走独立骨架资产（VMESH-SKEL source=asset）",
+                      ms3 is not None and ms3.group(1) == PLAYER_SKEL_REL,
+                      ms3.group(0)[:110] if ms3
+                      else "没有 VMESH-SKEL source=asset（错）")
+            else:
+                check("C5e3 glb 走内嵌骨架（没有 VMESH-SKEL source=asset）",
+                      ms3 is None,
+                      ms3.group(0)[:110] if ms3 else "没有 VMESH-SKEL（正确）")
 
         # ---- C5c 主视口里那个人到底动没动（T-pose 陷阱的正式判据）----
         # `createPlayer` 成功后会**自动打开 Character 预览窗口**。那是一份

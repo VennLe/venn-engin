@@ -195,6 +195,10 @@ file(GLOB_RECURSE ASSETIO_SOURCES CONFIGURE_DEPENDS
 add_library(VennAssetIO STATIC ${ASSETIO_SOURCES})
 target_include_directories(VennAssetIO PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(VennAssetIO PUBLIC glm)
+# `assetio/Ingest.cpp` 读 UE 动画包（`--ingest-character`）用 JSON。
+# nlohmann_json 是 header-only，不带任何渲染依赖 —— 这一条不会破坏
+# "AssetC 不链 Vulkan"的纪律。
+target_link_libraries(VennAssetIO PUBLIC nlohmann_json)
 target_link_libraries(VennAssetIO PRIVATE ufbx)
 if(NOT MSVC)
     target_compile_options(VennAssetIO PRIVATE -Wall -Wextra -Wno-unused-parameter)

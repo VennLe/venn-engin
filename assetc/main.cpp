@@ -21,6 +21,7 @@
 #include "assetio/AutoRig.h"
 #include "assetio/Binary.h"
 #include "assetio/FbxImport.h"
+#include "assetio/Ingest.h"
 #include "assetio/MeshFormat.h"
 #include "assetio/ProcAnim.h"
 #include "assetio/SkelFormat.h"
@@ -84,6 +85,10 @@ struct Args {
     // ---- 独立骨架资产（UE 的 Skeleton 资产模型，2026-11-06）----
     std::string extractSkel;   // --extract-skel：把骨架另存成 .vskel
     std::string skelRef;       // --skel-ref：写进 .vmesh 的骨架引用
+    // ---- 一键角色接入（2026-11-07）----
+    bool ingestChar = false;   // --ingest-character
+    std::string ueClips;       // --ue-clips：UE 动画包路径（默认资产根下
+                               //   ue/mannequin/ue_clips.json）
 };
 
 void usage() {
@@ -122,7 +127,17 @@ void usage() {
         "                              独立骨架资产，并写入默认挂点\n"
         "                              （weapon_r / weapon_l / eye）\n"
         "  --skel-ref <relpath>        把骨架引用写进 .vmesh（相对资产根），\n"
-        "                              加载器会优先用那个 .vskel 的骨表\n");
+        "                              加载器会优先用那个 .vskel 的骨表\n"
+        "\n"
+        "一键角色接入（2026-11-07，`docs/character_ingest.md`）：\n"
+        "  --ingest-character          本地 FBX 人形模型 → UE5 Mannequin 骨架\n"
+        "                              + UE 动画包，一条命令跑完。两种形态\n"
+        "                              都认：自带骨骼权重（重定向）、纯静态\n"
+        "                              网格（自动绑骨）。默认顺手抽 .vskel\n"
+        "                              并写引用（对齐 alicia 的资产结构）。\n"
+        "  --ue-clips <path>           UE 动画包（默认 <资产根>/ue/mannequin/\n"
+        "                              ue_clips.json，由 tools/ue_export/\n"
+        "                              clips_to_json.py 从 UE 导出的 glb 生成）\n");
 }
 
 bool isFbx(const fs::path& p) {
@@ -339,20 +354,25 @@ void stripSkin(assetio::SourceModel& m) {
 bool runAutoRig(assetio::SourceModel& m, const Args& a) {
     assetio::AutoRigOptions ro;
     ro.overwriteExisting = a.forceRig;
+    // rest 旋转照抄 UE 包（ue_clips.json 的 restPose）——UE 包 R 轨道
+    // 直抄语义正确的唯一前提。包路径由 --ue-clips 给出（与 ingest 共用）。
+    ro.ueClipsPath = a.ueClips;
     assetio::AutoRigReport rep;
     std::string err;
     if (!assetio::autoRigHumanoid(m, ro, &rep, &err)) {
         std::printf("ASSETC AUTORIG ok=0 reason=%s\n", err.c_str());
         return false;
     }
-    std::printf("ASSETC AUTORIG ok=1 height=%.3f armSpan=%.3f armAxis=%d "
-                "fwdSign=%.0f halfSpan=%.3f joints=%d verts=%d rigged=%d "
-                "maxInf=%.0f maxErr=%.2e\n",
+    std::printf("ASSETC AUTORIG ok=1 height=%.3f fullH=%.3f armSpan=%.3f "
+                "armAxis=%d fwdSign=%.0f halfSpan=%.3f joints=%d verts=%d "
+                "measured=%d props=%d rigged=%d maxInf=%.0f maxErr=%.2e\n",
                 static_cast<double>(rep.height),
+                static_cast<double>(rep.fullHeight),
                 static_cast<double>(rep.armSpan), rep.armAxis,
                 static_cast<double>(rep.fwdSign),
                 static_cast<double>(rep.halfSpan), rep.jointCount,
-                rep.vertices, rep.verticesRigged,
+                rep.vertices, rep.measuredVerts, rep.propSubmeshes,
+                rep.verticesRigged,
                 static_cast<double>(rep.maxInfluences),
                 static_cast<double>(rep.maxWeightError));
 
@@ -445,6 +465,92 @@ bool runProcAnim(assetio::SourceModel& m, const Args& a) {
                         static_cast<double>(d.footRange), d.ok ? 1 : 0);
         }
     }
+    return true;
+}
+
+// ---- 一键角色接入（P7，2026-11-07，`docs/character_ingest.md`）----
+//
+// 两种形态自动分派（用户原话："支持既有原生骨骼，又没有任何骨骼的静态
+// 网格体的两种方案"）：
+//   · joints 为空（静态网格）→ 复用 `--autorig` 的实现自动绑骨；
+//   · 有原生骨架 → `retargetSourceToMannequin` 重定向（骨表与 engine 侧
+//     装配路径同一份，`assetio/MannequinMap.h`）。
+// 然后统一合并 UE 动画包（`--ue-clips`，默认资产根下
+// ue/mannequin/ue_clips.json）→ UE 的 20 段真 clip 直接可播。
+//
+// missing>0 / droppedTracks>0 都是 WARN 不是失败：骨架完整、能播，只是
+// 命名不标准的源骨架（或 twist/手指骨）吃不到全部姿势 —— 数字在报告行里，
+// 别把它们藏起来。
+bool runIngest(assetio::SourceModel& m, const Args& a, const std::string& in) {
+    assetio::IngestReport rep;
+
+    // 包路径只算一次：autorig 的 rest 旋转与动画合并必须读**同一份**包。
+    // 曾经 runAutoRig 直接取 a.ueClips（未指定时是空串 → 读不到 restPose
+    // → 回落"沿骨方向"的 fallback），而这里另算默认路径成功读到 UE rest
+    // 的 R 轨道 —— 于是 rest 与轨道来自两套坐标系，FK 第 0 帧就把腿甩
+    // 出 1.6 m。R 轨道是**绝对局部旋转**，rest 必须逐骨照抄 UE restPose。
+    Args aa = a;
+    if (aa.ueClips.empty()) {
+        const std::string root =
+            a.assetRoot.empty() ? guessAssetRoot(in) : a.assetRoot;
+        aa.ueClips = (fs::path(root) / "ue" / "mannequin" /
+                      "ue_clips.json").string();
+    }
+
+    if (m.joints.empty()) {
+        if (!runAutoRig(m, aa)) return false;
+        rep.skelAction = assetio::IngestReport::SkelAction::AutoRigged;
+        rep.resultJoints = static_cast<int>(m.joints.size());
+        rep.ueBones = assetio::mannequinBoneCount();   // autorig 直出 UE 骨名
+    } else if (!assetio::retargetSourceToMannequin(m, rep)) {
+        std::printf("ASSETC INGEST ok=0 reason=retarget_failed\n");
+        return false;
+    }
+
+    if (!assetio::adoptUeClips(m, aa.ueClips, rep)) return false;
+
+    // 材质贴图：Unity 风格的 Materials/*.json（UE/Unity 导出的常态 ——
+    // FBX 里只有材质名，贴图引用在旁边的 JSON 里）。找不到就跳过。
+    {
+        const std::string root =
+            a.assetRoot.empty() ? guessAssetRoot(in) : a.assetRoot;
+        assetio::adoptMaterialTextures(m, fs::path(in).parent_path().string(),
+                                       root, rep);
+    }
+
+    const char* act = "?";
+    switch (rep.skelAction) {
+    case assetio::IngestReport::SkelAction::AutoRigged:      act = "autorig"; break;
+    case assetio::IngestReport::SkelAction::Retargeted:      act = "retarget"; break;
+    case assetio::IngestReport::SkelAction::AlreadyMannequin: act = "already"; break;
+    case assetio::IngestReport::SkelAction::None:            act = "none"; break;
+    }
+    std::printf("ASSETC INGEST ok=1 action=%s srcJoints=%d joints=%d "
+                "ueBones=%d copied=%d synth=%d aux=%d missing=%d "
+                "pkgClips=%d adopted=%d skipped=%d tracks=%d dropped=%d "
+                "mats=%d texCopied=%d "
+                "height=%.3f ueHeight=%.3f scale=%.3f\n",
+                act, rep.sourceJoints, rep.resultJoints, rep.ueBones,
+                rep.copied, rep.synthesized, rep.keptAux, rep.missing,
+                rep.pkgClips, rep.adoptedClips, rep.skippedClips,
+                rep.adoptedTracks, rep.droppedTracks,
+                rep.materialsUpdated, rep.texturesCopied,
+                static_cast<double>(rep.modelHeight),
+                static_cast<double>(rep.ueHeight),
+                static_cast<double>(rep.heightScale));
+    // 缺料明细：最多 8 条，再多只给数（刷屏的日志没人读）。
+    for (std::size_t i = 0; i < rep.missingSources.size() && i < 8; ++i)
+        std::printf("ASSETC INGEST-MISSING %s\n",
+                    rep.missingSources[i].c_str());
+    if (rep.missingSources.size() > 8)
+        std::printf("ASSETC INGEST-MISSING ... +%d more\n",
+                    static_cast<int>(rep.missingSources.size()) - 8);
+    for (std::size_t i = 0; i < rep.missingTrackBones.size() && i < 8; ++i)
+        std::printf("ASSETC INGEST-NOBONE %s\n",
+                    rep.missingTrackBones[i].c_str());
+    if (rep.missingTrackBones.size() > 8)
+        std::printf("ASSETC INGEST-NOBONE ... +%d more\n",
+                    static_cast<int>(rep.missingTrackBones.size()) - 8);
     return true;
 }
 
@@ -640,6 +746,8 @@ int main(int argc, char** argv) {
         else if (s == "--anim-fps") a.animFps = std::stof(next("--anim-fps"));
         else if (s == "--extract-skel") a.extractSkel = next("--extract-skel");
         else if (s == "--skel-ref") a.skelRef = next("--skel-ref");
+        else if (s == "--ingest-character") a.ingestChar = true;
+        else if (s == "--ue-clips") a.ueClips = next("--ue-clips");
         else if (!s.empty() && s[0] == '-') {
             std::printf("ASSETC FAIL reason=unknown_option option=%s\n", s.c_str());
             return 2;
@@ -708,7 +816,8 @@ int main(int argc, char** argv) {
         // 不会因为合并而丢失（合并是**按全属性**比较的，权重也参与比较，
         // 所以合并后再算是最安全的顺序）。
         const bool skelWork = !a.extractSkel.empty() || !a.skelRef.empty();
-        if (isVmesh(in) && (a.autRig || a.stripSkin || a.procAnim || skelWork)) {
+        if (isVmesh(in) && (a.autRig || a.stripSkin || a.procAnim ||
+                            a.ingestChar || skelWork)) {
             bool ok = false;
             const std::vector<std::uint8_t> bytes = readFile(in, ok);
             if (!ok) {
@@ -726,6 +835,10 @@ int main(int argc, char** argv) {
             }
             std::printf("ASSETC OK %s\n", in.c_str());
             if (a.stripSkin) stripSkin(m);
+            if (a.ingestChar && !runIngest(m, a, in)) {
+                ++fails;
+                continue;
+            }
             if (a.autRig && !runAutoRig(m, a)) {
                 ++fails;
                 continue;
@@ -823,6 +936,26 @@ int main(int argc, char** argv) {
         }
 
         if (a.stripSkin) stripSkin(model);
+
+        // 输出路径提前算：ingest 的"默认抽 .vskel"要跟 .vmesh 同名同目录。
+        fs::path outPath;
+        if (a.output.empty()) {
+            outPath = fs::path(in).parent_path() /
+                      (fs::path(in).stem().string() + ".vmesh");
+        } else if (outIsDir) {
+            outPath = fs::path(a.output) /
+                      (fs::path(in).stem().string() + ".vmesh");
+        } else {
+            outPath = a.output;
+        }
+
+        // 一键接入：骨架归一（自动分派 autorig / retarget）+ UE 动画包。
+        // 在 --autorig 显式指定**之前**做 —— 它内部自己会走 autorig。
+        if (a.ingestChar && !runIngest(model, a, in)) {
+            ++fails;
+            continue;
+        }
+
         if (a.autRig && !runAutoRig(model, a)) {
             ++fails;
             continue;
@@ -830,6 +963,32 @@ int main(int argc, char** argv) {
         if (a.procAnim && !runProcAnim(model, a)) {
             ++fails;
             continue;
+        }
+
+        // ingest 默认顺手抽独立骨架 + 写引用（"一键"的最后一环：出来就是
+        // alicia 那种 .vmesh + .vskel 结构，放进工程就能被角色装配用）。
+        // ⚠ 引用必须**在序列化之前**写进 model —— 否则 .vmesh 里没有它。
+        if (a.ingestChar) {
+            if (a.extractSkel.empty())
+                a.extractSkel = fs::path(outPath).replace_extension(".vskel").string();
+            if (a.skelRef.empty()) {
+                const std::string root =
+                    a.assetRoot.empty() ? guessAssetRoot(in) : a.assetRoot;
+                std::error_code ec;
+                fs::path rel = fs::relative(
+                    fs::path(a.extractSkel), fs::path(root), ec);
+                if (ec || rel.empty())
+                    rel = fs::path(a.extractSkel);
+                a.skelRef = rel.generic_string();
+            }
+            std::string skErr;
+            if (!writeSkeletonAsset(model, a.extractSkel, &skErr)) {
+                std::printf("ASSETC FAIL %s reason=%s\n", in.c_str(),
+                            skErr.c_str());
+                ++fails;
+                continue;
+            }
+            model.skeletonPath = a.skelRef;
         }
 
         assetio::WriteOptions wo;
@@ -841,17 +1000,6 @@ int main(int argc, char** argv) {
         assetio::WriteStats st;
         const std::vector<std::uint8_t> bytes =
             assetio::writeMeshFile(model, wo, &st);
-
-        fs::path outPath;
-        if (a.output.empty()) {
-            outPath = fs::path(in).parent_path() /
-                      (fs::path(in).stem().string() + ".vmesh");
-        } else if (outIsDir) {
-            outPath = fs::path(a.output) /
-                      (fs::path(in).stem().string() + ".vmesh");
-        } else {
-            outPath = a.output;
-        }
 
         if (!writeFile(outPath, bytes)) {
             std::printf("ASSETC FAIL %s reason=write_error out=%s\n", in.c_str(),

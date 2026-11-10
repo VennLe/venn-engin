@@ -152,6 +152,7 @@ struct PrimResult {
 //   逻辑顶点、48k 面角），所以后面的 `weldVertices` 不是可选项 ——
 //   它是这一层最有效的优化（实测 5~6 倍顶点削减）。
 bool extractMesh(const ufbx_mesh& mesh, const ufbx_skin_deformer* skin,
+                 const std::vector<int>* clusterRemap,
                  std::vector<PrimResult>& out) {
     if (mesh.num_faces == 0 || mesh.num_indices == 0) return false;
 
@@ -350,7 +351,15 @@ bool extractMesh(const ufbx_mesh& mesh, const ufbx_skin_deformer* skin,
                 float sum = 0.0f;
                 for (std::uint32_t k = 0; k < nw; ++k) sum += tmp[k].w;
                 for (std::uint32_t k = 0; k < nw; ++k) {
-                    v.joints[k] = tmp[k].cluster;
+                    // deformer 内部的 cluster 下标 → 全局骨架下标。
+                    // 骨架是全局收集的（见 buildSkeleton 的注释），
+                    // 不映射的话权重会指到完全不相干的骨上。
+                    int g = tmp[k].cluster;
+                    if (clusterRemap && static_cast<std::size_t>(g) <
+                                            clusterRemap->size()) {
+                        g = (*clusterRemap)[static_cast<std::size_t>(g)];
+                    }
+                    v.joints[k] = static_cast<std::uint32_t>(g);
                     v.weights[k] = (sum > 1.0e-8f) ? (tmp[k].w / sum) : 0.0f;
                 }
                 if (nw == 0) {
@@ -576,15 +585,26 @@ SourceMaterial convertMaterial(const ufbx_material& mat, const fs::path& fbxDir,
 }
 
 // ------------------------------------------------------------ 骨架
-std::vector<SourceJoint> buildSkeleton(const ufbx_skin_deformer& skin,
-                                       std::vector<int>& topoOrder) {
-    const int n = static_cast<int>(skin.clusters.count);
+//
+// 2026-11-07 改造：接受**骨骼节点列表**而不是单个 deformer。
+// 原因（anime-girl 实测）：一个 FBX 里每个 mesh 各有自己的 skin_deformer
+// （面部一个、身体一个……），每个 deformer 的 cluster 只覆盖自己那部分骨
+// —— 原来只拿"第一个 mesh 的第一个 deformer"，结果骨架只剩 16 根面部骨
+// （身体主链全丢），症状是"重定向后角色全身僵直、只有眉毛嘴在动"。
+//
+// 第二个坑（同一次实测）：**零权重骨不在任何 cluster 里** —— Biped 的
+// `L Forearm / L Thigh / L Calf` 没有顶点直接绑它们（美术把权重直接挂在
+// UpperArm/Hand 上），cluster 收集会漏掉这 6 根 → 重定向 missing。
+// 所以全局骨架 = cluster 引用的骨 ∪ 场景里全部 Skeleton 属性节点。
+std::vector<SourceJoint> buildSkeleton(
+    const std::vector<const ufbx_node*>& bones,
+    std::vector<int>& topoOrder) {
+    const int n = static_cast<int>(bones.size());
     std::vector<SourceJoint> joints(static_cast<std::size_t>(n));
     std::vector<glm::mat4> W(static_cast<std::size_t>(n), glm::mat4(1.0f));
 
     for (int j = 0; j < n; ++j) {
-        const ufbx_skin_cluster* cl = skin.clusters.data[j];
-        const ufbx_node* bone = cl ? cl->bone_node : nullptr;
+        const ufbx_node* bone = bones[static_cast<std::size_t>(j)];
         SourceJoint& J = joints[static_cast<std::size_t>(j)];
         J.name = bone && bone->name.length ? str(bone->name)
                                           : ("bone" + std::to_string(j));
@@ -600,13 +620,12 @@ std::vector<SourceJoint> buildSkeleton(const ufbx_skin_deformer& skin,
 
     std::unordered_map<const ufbx_node*, int> nodeToJoint;
     for (int j = 0; j < n; ++j) {
-        const ufbx_skin_cluster* cl = skin.clusters.data[j];
-        if (cl && cl->bone_node) nodeToJoint[cl->bone_node] = j;
+        if (bones[static_cast<std::size_t>(j)])
+            nodeToJoint[bones[static_cast<std::size_t>(j)]] = j;
     }
 
     for (int j = 0; j < n; ++j) {
-        const ufbx_skin_cluster* cl = skin.clusters.data[j];
-        const ufbx_node* bone = cl ? cl->bone_node : nullptr;
+        const ufbx_node* bone = bones[static_cast<std::size_t>(j)];
         if (!bone) continue;
         // 沿父链找最近的**也是骨骼**的祖先（中间可能有 Armature 之类的
         // 普通节点，它们不是 joint，但它们的变换要烘进 restLocal）。
@@ -938,32 +957,84 @@ SourceModel importFbx(const std::string& absPath, const ImportOptions& opt,
 
     const fs::path fbxDir = fs::path(absPath).parent_path();
 
-    // ---- 1. 找 skin（一个 FBX 通常只有一个骨架）----
+    // 每个 deformer 的"cluster 下标 → 全局骨下标"映射（第 1 步填；walk 里
+    // 顶点权重要用）。声明在函数级 —— walk lambda 是跨作用域的。
+    std::unordered_map<const ufbx_skin_deformer*, std::vector<int>> remapBySkin;
+
+    // ---- 1. 找 skin（**全局收集**，2026-11-07 改造）----
+    //
+    // 原来"第一个 mesh 的第一个 deformer 定骨架"——anime-girl.fbx 实测：
+    // 每个 mesh 各有自己的 skin_deformer（面部 16 骨、身体引 Bip 主链），
+    // 第一个被遍历到的是面部 → 骨架只剩 16 根，身体主链全丢。
+    //
+    // 现在：遍历**所有 mesh 的所有 deformer**，按 bone_node 指针去重收集
+    // cluster，合成一副全局骨架；同时给每个 deformer 记一张
+    // "deformer 内部 cluster 下标 → 全局骨下标"的映射（顶点权重里存的是
+    // 前者，extractMesh 时经它转成后者）。
     //
     // 没有 skin 时退到"纯动画 FBX"那条路：UE 的 AnimSequence 导出就是这种
     // 文件（只有骨架节点 + 曲线）。两条路产出的 `joints` 结构完全一样，
     // 后面的动画采样完全共用 —— 区别只在"谁是骨"的判定。
-    const ufbx_skin_deformer* skinForAnim = nullptr;
+    // （历史上这里存过"第一个 skin deformer"的指针；2026-11-07 全局收集
+    //   改造后骨架不再绑定某一个 deformer，该指针失去意义，删除。）
     std::vector<SourceJoint> joints;
     std::vector<int> topo;
     std::vector<const ufbx_node*> boneForAnim;   // 与 joints 同下标
     {
+        std::vector<const ufbx_node*> allBones;      // 全局骨架（去重）
+        std::unordered_map<const ufbx_node*, int> boneSeen;
+        std::vector<const ufbx_skin_cluster*> allClusters;   // 动画取 boneForAnim 用
+
+        auto addBone = [&](const ufbx_node* bone) -> int {
+            if (!bone) return -1;
+            auto it = boneSeen.find(bone);
+            if (it != boneSeen.end()) return it->second;
+            const int g = static_cast<int>(allBones.size());
+            allBones.push_back(bone);
+            boneSeen.emplace(bone, g);
+            return g;
+        };
+
         for (std::size_t i = 0; i < scene->meshes.count; ++i) {
             const ufbx_mesh* meshPtr = scene->meshes.data[i];
-            if (!meshPtr || meshPtr->skin_deformers.count == 0) continue;
-            const ufbx_skin_deformer* skinPtr = meshPtr->skin_deformers.data[0];
-            if (!skinPtr) continue;
-            skinForAnim = skinPtr;
-            joints = buildSkeleton(*skinPtr, topo);
-            boneForAnim.resize(joints.size(), nullptr);
-            for (std::size_t j = 0;
-                 j < joints.size() && j < skinPtr->clusters.count; ++j) {
-                const ufbx_skin_cluster* cl = skinPtr->clusters.data[j];
-                boneForAnim[j] = cl ? cl->bone_node : nullptr;
+            if (!meshPtr) continue;
+            for (std::size_t d = 0; d < meshPtr->skin_deformers.count; ++d) {
+                const ufbx_skin_deformer* skinPtr =
+                    meshPtr->skin_deformers.data[d];
+                if (!skinPtr) continue;
+                std::vector<int>& remap = remapBySkin[skinPtr];
+                for (std::size_t c = 0; c < skinPtr->clusters.count; ++c) {
+                    const ufbx_skin_cluster* cl = skinPtr->clusters.data[c];
+                    const int g = addBone(cl ? cl->bone_node : nullptr);
+                    remap.push_back(g);
+                    if (cl) allClusters.push_back(cl);
+                }
             }
-            break;
         }
-        if (!skinForAnim && opt.importAnimations) {
+
+        // 零权重骨补全：cluster 只覆盖"绑了顶点"的骨，`L Forearm / L Thigh`
+        // 这类过渡骨可能一根顶点都没绑 —— 但 UE 动画要驱动它们。
+        // ufbx 的 Bone 属性节点 = 骨架本体（`attrib_type == UFBX_ELEMENT_BONE`）。
+        for (std::size_t i = 0; i < scene->nodes.count; ++i) {
+            const ufbx_node* nd = scene->nodes.data[i];
+            if (nd && nd->attrib_type == UFBX_ELEMENT_BONE) addBone(nd);
+        }
+
+        if (!allBones.empty()) {
+            joints = buildSkeleton(allBones, topo);
+            boneForAnim.resize(joints.size(), nullptr);
+            for (std::size_t j = 0; j < allClusters.size(); ++j) {
+                const ufbx_skin_cluster* cl = allClusters[j];
+                if (cl && cl->bone_node) {
+                    auto it = boneSeen.find(cl->bone_node);
+                    if (it != boneSeen.end() &&
+                        it->second < static_cast<int>(boneForAnim.size()))
+                        boneForAnim[static_cast<std::size_t>(it->second)] =
+                            cl->bone_node;
+                }
+            }
+        }
+        if (joints.empty() && opt.importAnimations) {
             AnimOnlySkeleton as = buildSkeletonFromAnimNodes(*scene);
             if (!as.joints.empty()) {
                 joints = std::move(as.joints);
@@ -992,9 +1063,24 @@ SourceModel importFbx(const std::string& absPath, const ImportOptions& opt,
             const ufbx_mesh& mesh = *n->mesh;
             const ufbx_skin_deformer* skin =
                 mesh.skin_deformers.count > 0 ? mesh.skin_deformers.data[0] : nullptr;
+            // 该 deformer 的 cluster 下标 → 全局骨下标（骨架是全局收集的，
+            // 见第 1 步；找不到 = 无蒙皮或老路径，恒等映射由 nullptr 表示）。
+            std::vector<int> identity;
+            const std::vector<int>* remap = nullptr;
+            if (skin) {
+                auto it = remapBySkin.find(skin);
+                if (it != remapBySkin.end()) {
+                    remap = &it->second;
+                } else {
+                    identity.resize(skin->clusters.count);
+                    for (std::size_t c = 0; c < skin->clusters.count; ++c)
+                        identity[c] = static_cast<int>(c);
+                    remap = &identity;
+                }
+            }
 
             std::vector<PrimResult> prims;
-            if (extractMesh(mesh, skin, prims)) {
+            if (extractMesh(mesh, skin, remap, prims)) {
                 // geometry_to_world 是把**几何空间**送到世界的那一步。
                 // ufbx 已经把轴/单位换算烘进去了，所以这里拿到的就是
                 // "引擎坐标系、米"。

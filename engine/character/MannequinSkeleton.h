@@ -39,6 +39,7 @@
 // ============================================================
 
 #include "assets/Skeleton.h"
+#include "assetio/MannequinMap.h"   // 骨表住在这里（AssetC 也要用，唯一一份）
 
 #include <string>
 #include <vector>
@@ -49,38 +50,18 @@ struct Model;
 
 namespace character {
 
-// 骨是怎么来的 —— 决定重定向时用哪条规则算它的静止变换。
-enum class MannequinOrigin : unsigned char {
-    // 照抄某根源骨的静止世界矩阵（`from` 是源骨名，可写多个候选）。
-    Copy,
-    // 在两根源骨之间线性插值（新加的过渡骨：spine_04/05、neck_02）。
-    Lerp,
-    // 与另一根**UE 骨**完全重合（ik_* / weapon_* 与 foot_* / hand_* 重合）。
-    Follow,
-    // 落在骨架原点（root / ik_foot_root / ik_hand_root）。
-    AtOrigin,
-};
+// ---- 骨表（`assetio/MannequinMap.h` 的转发别名）----
+//
+// 2026-11-07 下沉：表本体搬到了 assetio（AssetC 的 `--ingest-character`
+// 不链引擎库，也要用同一张表）。这里的名字全部保留 —— 现网的调用方
+// （`upgradeModelSkeletonForPlay`、MannequinSelfTest、编辑器装配）不用改。
+using MannequinOrigin = assetio::MannequinOrigin;
+using MannequinBoneDef = assetio::MannequinBoneDef;
 
-// 一条 UE 骨的定义。**表必须保持拓扑序**（parent 下标 < 自己的下标）——
-// 重定向是单遍正向扫描，靠这个前提一次算完世界矩阵。
-struct MannequinBoneDef {
-    const char* name;         // UE 骨名
-    int parent;               // 表内下标，-1 = 根
-    MannequinOrigin origin;
-    const char* from;         // Copy/Lerp 的源骨名候选（逗号分隔）
-    const char* to;           // Lerp 的终点源骨名
-    float t;                  // Lerp 参数（0..1）
-    int follow;               // Follow 的目标表内下标
-    bool deform;              // UE 的 bDeform
-};
-
-// UE5 Mannequin 的完整骨骼表（35 根，拓扑序）。
-const MannequinBoneDef* mannequinBones();
-int mannequinBoneCount();
-
-// 按名字取骨下标（精确、区分大小写）；-1 = 没有。
-int mannequinBoneIndex(const std::string& name);
-bool mannequinBoneDeforms(int index);
+inline const MannequinBoneDef* mannequinBones() { return assetio::mannequinBones(); }
+inline int mannequinBoneCount() { return assetio::mannequinBoneCount(); }
+inline int mannequinBoneIndex(const std::string& name) { return assetio::mannequinBoneIndex(name); }
+inline bool mannequinBoneDeforms(int index) { return assetio::mannequinBoneDeforms(index); }
 
 // ---- 重定向结果 ----
 struct MannequinRetargetReport {

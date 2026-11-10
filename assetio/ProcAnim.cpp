@@ -67,7 +67,14 @@ struct Skel {
         world.assign(n, glm::mat4(1.0f));
         for (std::size_t i = 0; i < n; ++i) {
             const SourceJoint& j = m->joints[i];
-            const glm::quat q = i < rot.size() ? rot[i] : glm::quat(1, 0, 0, 0);
+            // 缺省旋转 = restLocal 的旋转分量（不再是单位阵）：
+            // autorig 现在照抄 UE Mannequin 的 rest 旋转（美术随意轴，
+            // pelvis ≈ 绕 Z 178°），"restLocal[3] + 单位旋转"会算出
+            // 错位的 rest 世界 —— 摆动轴与朝向全部跟着歪。
+            const glm::quat qRest =
+                glm::quat_cast(glm::mat3(j.restLocal));
+            const glm::quat q =
+                i < rot.size() ? rot[i] : qRest;
             const glm::vec3 t =
                 i < trans.size() ? trans[i] : glm::vec3(j.restLocal[3]);
             const glm::mat4 local =
@@ -146,7 +153,15 @@ void buildClip(SourceModel& model, const Skel& skel, const Frame& f,
         tr.times.reserve(static_cast<std::size_t>(samples));
         tr.values.reserve(static_cast<std::size_t>(samples));
         for (int i = 0; i < samples; ++i) {
-            const glm::quat q = poses[static_cast<std::size_t>(i)].rot[j];
+            // 轨道值 = rest 旋转 × 摆动增量。PoseFn 写进 poses.rot 的是
+            // "相对 rest 摆多少度"的增量；采样器是"覆盖"语义（轨道值就是
+            // 绝对局部旋转），rest 旋转不是单位阵时必须把 rest 乘回去，
+            // 否则每个摆动都绕错轴 —— pelvis 的 rest 旋转 ≈ 绕 Z 178°，
+            // 直抄增量的效果是"腿往天上踢"。
+            const glm::quat qRest =
+                glm::quat_cast(glm::mat3(model.joints[j].restLocal));
+            const glm::quat q =
+                qRest * poses[static_cast<std::size_t>(i)].rot[j];
             tr.times.push_back(static_cast<float>(i) / opt.fps);
             tr.values.push_back(glm::vec4(q.x, q.y, q.z, q.w));
         }

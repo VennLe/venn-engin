@@ -12,6 +12,12 @@
   "language": "en",
   "quality": "high",
   "startState": "playing",
+  "player": {
+    "model": "models/characters/anime_girl_rerig.vmesh",
+    "idleClip": "MM_Idle",
+    "walkClip": "MF_Unarmed_Walk_Fwd",
+    "runClip": "MF_Unarmed_Jog_Fwd"
+  },
   "audio": {
     "enabled": true,
     "device": "default",
