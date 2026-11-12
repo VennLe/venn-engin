@@ -6,6 +6,14 @@
 > 性质：**审视报告**，本轮不改任何运行时代码。证据来自当日三路只读实地盘点
 > （运行时能力 / 开发者上手链路 / AI 可操作性）与 `check_feature_surface.py --coverage` 实跑。
 >
+> **状态指针（同日追加）：§4 的 P0 已全部交付**，提交 `2050c68`
+> `feat(engine): P0 能力契约层 / 在线会话 / 首启链路`，实测
+> `verify_engine_p0.py` 54 PASS / 0 FAIL。逐条落地、已知边界与顺延项见
+> **`docs/engine_p0_delivery_2026-11-12.md`**；P1/P2/P3 仍按本文分级。
+> 本文 §5「细节债」中的根目录 README / `getting_started.md` 过时 /
+> 「AssetC 导入时自动调」错误 / 脚本语言二义四项已关闭，
+> `check_feature_surface.py` 闸门与其余细节债仍在。
+>
 > 与既有文档的分工：
 > - `usability_2026-11-03.md` = 可上手性体检（**列出了现象**）
 > - `developer_workflow_gaps.md` = 工作流断点（**列出了环节**）
