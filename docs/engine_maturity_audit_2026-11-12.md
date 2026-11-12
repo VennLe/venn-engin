@@ -9,7 +9,13 @@
 > **状态指针（同日追加）：§4 的 P0 已全部交付**，提交 `2050c68`
 > `feat(engine): P0 能力契约层 / 在线会话 / 首启链路`，实测
 > `verify_engine_p0.py` 54 PASS / 0 FAIL。逐条落地、已知边界与顺延项见
-> **`docs/engine_p0_delivery_2026-11-12.md`**；P1/P2/P3 仍按本文分级。
+> **`docs/engine_p0_delivery_2026-11-12.md`**。
+> **状态指针（同日再追加）：§4 的 P1 已全部交付**——九项（崩溃兜底 /
+> DEVICE_LOST / 异步加载 / VMA / PipelineCache / 资产预算 / CI+CTest /
+> 日志健壮性 / 版本单点）+ P0 §8 顺延项处置（任务式首启向导 / SCR-LANG
+> 告警 / 特性闸门清零），实测 `verify_engine_p1.py` 37 PASS / 0 FAIL、
+> `check_feature_surface.py` PASS（50 特性，无裸 env）。落地与边界见
+> **`docs/engine_p1_delivery_2026-11-12.md`**；P2/P3 仍按本文分级。
 > 本文 §5「细节债」中的根目录 README / `getting_started.md` 过时 /
 > 「AssetC 导入时自动调」错误 / 脚本语言二义四项已关闭，
 > `check_feature_surface.py` 闸门与其余细节债仍在。

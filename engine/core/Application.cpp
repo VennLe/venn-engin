@@ -2,6 +2,7 @@
 #include "core/CpuProfiler.h"
 #include "core/Input.h"
 #include "core/Logger.h"
+#include "rhi/DeviceLoss.h"   // P1：DEVICE_LOST 帧末恢复 / 模拟注入
 #include "assets/AssetManager.h"
 #include "assets/AssetPath.h"
 
@@ -230,6 +231,32 @@ int Application::run(uint64_t maxFrames) {
                     static_cast<double>(p.lastMs(core::CpuProfiler::kRecord)),
                     static_cast<double>(p.lastMs(core::CpuProfiler::kSubmit)),
                     static_cast<double>(p.lastMs(core::CpuProfiler::kPresent)));
+            }
+        }
+
+        // ---- P1：设备丢失的帧末处置 ----
+        // `MYVK_DEVICE_LOST_SIMULATE=<frame>` 是**真进程**里的注入钩子：
+        // 让 CI 不需要真的把 GPU 拖死就能验证整条「检测 → 隔离 → 诊断
+        // → restart.request → 有序停机」链。默认不设时这段代码只有一次
+        // 原子布尔判断，对 211 个 GUI 用例零影响。
+        {
+            static const char* simEnv =
+                std::getenv("MYVK_DEVICE_LOST_SIMULATE");
+            static bool simDone = false;
+            if (simEnv && !simDone) {
+                const std::uint64_t at = static_cast<std::uint64_t>(
+                    std::strtoull(simEnv, nullptr, 10));
+                if (frameCounter >= at) {
+                    simDone = true;
+                    rhi::deviceLoss().simulate("simulate", frameCounter);
+                }
+            }
+            if (rhi::deviceLoss().shouldSkipFrame() &&
+                !rhi::deviceLoss().tryRecover()) {
+                VK_LOG_ERROR("DEVICE-LOST ordered shutdown at frame=%llu "
+                             "restart_marker=1",
+                             static_cast<unsigned long long>(frameCounter));
+                break;
             }
         }
 

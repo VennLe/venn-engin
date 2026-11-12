@@ -37,6 +37,7 @@
 
 #include "ecs/Entity.h"       // Entity 按值持有，需要完整类型
 #include "ecs/Components.h"  // PrimitiveEditCommand 按值持有 MeshComponent
+#include "scene/SceneDelta.h"  // P1：实体级增量撤销
 
 namespace assets {
 class AssetManager;
@@ -339,6 +340,43 @@ private:
 // 命令对象无从知道编辑器当前选中了什么。把这件事故意留给 EditorContext ——
 // 它持有名字，在每次 undo/redo 之后按名字重新 find 一次即可（见
 // EditorContext::rebuildSelectionByName），命令本身保持纯粹。
+// ---------------------------------------------------------------- P1 增量撤销
+//
+// 与 SceneSnapshotCommand 的语义**完全相同**（undo/redo 都走
+// sceneFromJson 重建世界），但只存变化实体的 JSON + 两份 key 顺序，
+// 而不是两份整场景文本。一次「加一个空物体」的历史从 O(场景 × 2)
+// 降到 O(变化实体)，这正是审计 §5 点名的那条债。
+//
+// ⚠ 每次 apply 都把重建出的 JSON 与当时快照的 digest 比对，不一致
+//    就打 ERROR 而不是静默应用半个状态。`computeSceneDelta` 判定不可
+//    表达的改动（顶层字段变化 / 缺 guid / 重复 guid）时，调用方回退到
+//    SceneSnapshotCommand —— 正确性永远优先于省内存。
+class SceneDeltaCommand : public Command {
+public:
+    SceneDeltaCommand(std::string name, scene::Scene* scene,
+                      assets::AssetManager* assets, scene::SceneDelta delta,
+                      std::string beforeDigest, std::string afterDigest)
+        : m_name(std::move(name)), m_scene(scene), m_assets(assets),
+          m_delta(std::move(delta)),
+          m_beforeDigest(std::move(beforeDigest)),
+          m_afterDigest(std::move(afterDigest)) {}
+
+    void undo() override { apply(false); }
+    void redo() override { apply(true); }
+    const char* name() const override { return m_name.c_str(); }
+    const scene::SceneDelta& delta() const { return m_delta; }
+
+private:
+    void apply(bool forward);
+
+    std::string m_name;
+    scene::Scene* m_scene = nullptr;
+    assets::AssetManager* m_assets = nullptr;
+    scene::SceneDelta m_delta;
+    std::string m_beforeDigest;
+    std::string m_afterDigest;
+};
+
 class SceneSnapshotCommand : public Command {
 public:
     SceneSnapshotCommand(std::string name, scene::Scene* scene,

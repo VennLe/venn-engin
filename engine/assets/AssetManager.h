@@ -5,6 +5,7 @@
 // 析构时统一释放（须发生在 Device 销毁之前）
 // ============================================================
 
+#include "assets/AssetBudget.h"   // P1：引用计数 / 显存预算 / GC
 #include "assets/Mesh.h"
 #include "assets/Lod.h"
 #include "assets/Texture.h"
@@ -189,7 +190,31 @@ public:
     const LodChain* ensureLod(Mesh* base);
     const LodChain* findLod(const Mesh* base) const;
 
+    // ----------------------------------------------------------
+    // P1 · 资产引用计数 / 显存预算 / 显式 GC
+    // ----------------------------------------------------------
+    // ⚠ 语义见 AssetBudget.h：登记时 refs=1，只有显式 release 才归零。
+    //    默认没有任何调用方 release → collectGarbage() 一个都收不走，
+    //    行为与 P1 之前逐位一致。要回收必须先证明"没人再引用"。
+    AssetBudget& budget() { return m_budget; }
+    const AssetBudget& budget() const { return m_budget; }
+    void retainAsset(const std::string& key) { m_budget.retain(key); }
+    void releaseAsset(const std::string& key) { m_budget.release(key); }
+    void pinAsset(const std::string& key, bool on = true) {
+        m_budget.pin(key, on);
+    }
+    void noteAssetBytes(const std::string& key, std::uint64_t vram,
+                        std::uint64_t ram) {
+        m_budget.track(key, vram, ram);
+    }
+
+    // 真正从缓存里 erase refs==0 且未 pinned 的资产，并释放 GPU 对象
+    // （unique_ptr 析构发生在 Device 仍存活的帧边界，由调用方保证）。
+    // dryRun=true 只返回数量，用于面板 / 自检，不改任何状态。
+    size_t collectGarbage(bool dryRun = false);
+
 private:
+    AssetBudget m_budget;
     TextureContext m_ctx;
     std::unordered_map<std::string, std::unique_ptr<Mesh>> m_meshes;
     std::unordered_map<std::string, std::unique_ptr<Texture>> m_textures;
@@ -626,6 +651,10 @@ inline Texture* AssetManager::solid(const std::string& name, uint8_t color[4]) {
     tex->makeSolid(m_ctx, color);
     Texture* raw = tex.get();
     tagTextureName(raw, name);
+    // P1：缺省色块是常驻资产，pinned=true 保证任何 GC 都碰不到它。
+    const std::uint64_t bytes = estimateTextureBytes(
+        raw->width(), raw->height(), raw->mipLevels());
+    m_budget.track(name, bytes, bytes, /*pinned=*/true);
     m_textures[name] = std::move(tex);
     return raw;
 }
@@ -639,6 +668,11 @@ inline Texture* AssetManager::loadTexture(const std::string& path,
     tex->fromFile(m_ctx, path, srgb);
     Texture* raw = tex.get();
     tagTextureName(raw, key);
+    // P1：登记显存/内存占用（估算值，见 estimateTextureBytes 的说明）。
+    // 加载即持有一个引用；只有显式 releaseAsset(key) 才能进可回收集。
+    const std::uint64_t bytes = estimateTextureBytes(
+        raw->width(), raw->height(), raw->mipLevels());
+    m_budget.track(key, bytes, bytes);
     m_textures[key] = std::move(tex);
     return raw;
 }
@@ -967,6 +1001,38 @@ inline int AssetManager::materialChanged(const Material* parent) {
                     updated, skipped);
     }
     return updated;
+}
+
+// ---------------------------------------------------------------- P1 GC
+// ⚠ 只在帧边界 / 换场景时由宿主显式调用；调用方必须保证此刻没有在途
+//    command buffer 还在引用这些 GPU 对象（Device 仍在，析构是安全的，
+//    但"已在 CB 里录进去的句柄"要等 fence —— 与 rebuildRampTexture 的
+//    `m_rampRetired` 同一条纪律）。默认没人调，行为逐位不变。
+inline size_t AssetManager::collectGarbage(bool dryRun) {
+    const std::vector<std::string> keys = m_budget.collectable();
+    if (dryRun) return keys.size();
+    size_t freed = 0;
+    std::uint64_t bytes = 0;
+    for (const std::string& key : keys) {
+        if (const AssetRecord* rec = m_budget.find(key))
+            bytes += rec->vramBytes;
+        if (auto it = m_textures.find(key); it != m_textures.end())
+            m_textures.erase(it);
+        if (auto it = m_meshes.find(key); it != m_meshes.end()) {
+            m_lods.erase(it->second.get());
+            m_meshes.erase(it);
+        }
+        if (auto it = m_materials.find(key); it != m_materials.end())
+            m_materials.erase(it);
+        if (auto it = m_models.find(key); it != m_models.end())
+            m_models.erase(it);
+        if (auto it = m_ramps.find(key); it != m_ramps.end())
+            m_ramps.erase(it);
+        m_budget.forget(key);
+        ++freed;
+    }
+    if (freed > 0) m_budget.noteGcRun(static_cast<int>(freed), bytes);
+    return freed;
 }
 
 } // namespace assets

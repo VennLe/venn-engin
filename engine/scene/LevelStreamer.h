@@ -62,6 +62,11 @@ public:
         int unloadRequests = 0; // 本次 update 发起的卸载
         int failed = 0;         // 加载失败的累计（不清零）
         int entities = 0;       // 所有已加载关卡的实体总数
+        // P1：异步预读。`prefetchRequests` 是本帧发起数，
+        // hits/misses 是累计（用于证明「跨边界时确实没再同步读盘」）。
+        int prefetchRequests = 0;
+        int prefetchHits = 0;
+        int prefetchMisses = 0;
     };
 
     // ---- 清单 ----

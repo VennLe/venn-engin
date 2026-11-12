@@ -15,9 +15,16 @@
 
 #include "CommandRegistry.h"
 #include "ConsolePanel.h"
+#include "EditorApp.h"
 #include "EditorContext.h"
+#include "assets/AssetBudget.h"
 
+#include "core/CrashHandler.h"
 #include "core/Logger.h"
+#include "core/Version.h"
+#include "rhi/DeviceLoss.h"
+#include "rhi/MemoryAllocator.h"
+#include "rhi/PipelineCache.h"
 #include "ecs/Components.h"
 #include "ecs/Entity.h"
 #include "ecs/World.h"
@@ -693,6 +700,23 @@ void registerAgentCoreCommands() {
                                   {"rotateStep", cx.ctx->snapRotateStep()},
                                   {"scale", cx.ctx->snapScale()},
                                   {"scaleStep", cx.ctx->snapScaleStep()}};
+            // P1：把工程健康状态并进唯一的编辑器状态查询，AI 一次调用
+            // 就能知道「设备还在吗 / 崩溃兜底装了吗 / 管线缓存开了吗」。
+            const auto& pc = rhi::PipelineCacheStore::get().stats();
+            const auto vma = rhi::vmaSuballocator().stats();
+            r.data["health"] = Json{
+                {"version", core::kVennVersion},
+                {"deviceLost", rhi::deviceLoss().lost()},
+                {"deviceLossPhase",
+                 rhi::deviceLossPhaseName(rhi::deviceLoss().phase())},
+                {"crashHandler", core::crashHandlerInstalled()},
+                {"pipelineCacheEnabled", pc.enabled},
+                {"pipelineCachePipelines", pc.pipelinesCreated},
+                {"pipelineCacheSavedBytes", pc.savedBytes},
+                {"vmaEnabled", vma.enabled},
+                {"vmaInitialized", vma.initialized},
+                {"vmaAllocations", vma.allocations},
+                {"vmaUsedBytes", vma.usedBytes}};
             return r;
         };
         addCmd(reg, std::move(c));
@@ -791,6 +815,38 @@ void registerAgentCoreCommands() {
         addCmd(reg, std::move(c));
     }
 
+    // ------------------------------------------------ diagnose.deviceLoss
+    {
+        auto c = base("diagnose.deviceLoss", "Diagnose",
+                      "P1 GPU device-loss state machine: phase, detections, "
+                      "recovery attempts, crash-report path and restart marker. "
+                      "Read-only; use MYVK_DEVICE_LOST_SIMULATE=<frame> to "
+                      "exercise the full chain in a real process.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            const auto s = rhi::deviceLoss().snapshot();
+            const auto& ev = rhi::deviceLoss().lastEvent();
+            CmdResult r = CmdResult::success("device-loss state");
+            r.data["lost"] = s.lost;
+            r.data["phase"] = s.phase;
+            r.data["detections"] = s.detections;
+            r.data["recoverAttempts"] = s.recoverAttempts;
+            r.data["recoverSuccess"] = s.recoverSuccess;
+            r.data["lastStage"] = s.lastStage;
+            r.data["simulated"] = s.simulated;
+            r.data["reportPath"] = s.reportPath;
+            r.data["restartMarker"] = s.restartMarker;
+            r.data["lastEvent"] = Json{{"stage", ev.stage},
+                                       {"frame", ev.frame},
+                                       {"result", ev.result},
+                                       {"detail", ev.detail}};
+            r.data["policy"] =
+                "detect -> isolate -> diagnose -> restart marker -> "
+                "ordered shutdown (VkDevice hot-rebuild is out of P1 scope)";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
     // ------------------------------------------------ console.execute
     {
         auto c = base("console.execute", "Console",
@@ -867,6 +923,59 @@ void registerAgentCoreCommands() {
                 "ScriptComponent paths ending in .lua are NOT executed: "
                 "LuaBackend is only instantiated in LuaSelfTest.cpp. "
                 "See docs/script_language_contract.md for the migration plan.";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ asset.stats
+    {
+        auto c = base("asset.stats", "Asset",
+                      "P1 asset budget: tracked assets, estimated VRAM/RAM, "
+                      "limit, pinned count and how many are collectable. "
+                      "Read-only; no GPU calls.");
+        c.run = [](const Json&, CmdContext& cx) -> CmdResult {
+            if (!cx.ctx) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor context");
+            const auto s = cx.ctx->assets().budget().stats();
+            CmdResult r = CmdResult::success("asset budget");
+            r.data["tracked"] = s.tracked;
+            r.data["collectable"] = s.collectable;
+            r.data["pinned"] = s.pinned;
+            r.data["totalVram"] = s.totalVram;
+            r.data["totalRam"] = s.totalRam;
+            r.data["vramLimit"] = s.vramLimit;
+            r.data["ramLimit"] = s.ramLimit;
+            r.data["overBudget"] = s.overBudget;
+            r.data["gcRuns"] = s.gcRuns;
+            r.data["gcFreedAssets"] = s.gcFreedAssets;
+            r.data["gcFreedVram"] = s.gcFreedVram;
+            r.data["note"] =
+                "refs=1 on load; only explicit releaseAsset() makes an "
+                "asset collectable, so default GC is a no-op";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ asset.gc
+    {
+        auto c = base("asset.gc", "Asset",
+                      "Release assets whose refcount reached zero. Dangerous "
+                      "and not undoable: requires force=true. Default state "
+                      "collects nothing (every loaded asset holds one ref).");
+        c.permission = CmdPermission::Dangerous;
+        c.undo = CmdUndo::NotUndoable;
+        c.run = [](const Json&, CmdContext& cx) -> CmdResult {
+            if (!cx.ctx) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor context");
+            auto& mgr = cx.ctx->assets();
+            const size_t before = mgr.budget().stats().tracked;
+            const size_t freed = mgr.collectGarbage(false);
+            CmdResult r = CmdResult::success("garbage collected");
+            r.data["freed"] = freed;
+            r.data["trackedBefore"] = before;
+            r.data["trackedAfter"] = mgr.budget().stats().tracked;
             return r;
         };
         addCmd(reg, std::move(c));

@@ -9,6 +9,7 @@
 
 #include "assets/AssetManager.h"
 #include "assets/AssetPath.h"
+#include "assets/AsyncLoader.h"   // P1：worker 预读关卡 JSON
 #include "core/Logger.h"
 #include "scene/Scene.h"
 #include "scene/SceneSerializer.h"
@@ -99,7 +100,19 @@ bool LevelStreamer::loadLevel(Scene& sc, assets::AssetManager& assets,
 
     const std::string full = assets::resolveAssetPath(s->entry.path);
     std::vector<ecs::Entity> created;
-    const SceneIoResult r = loadSceneAdditive(sc, assets, full, &created);
+    // P1：优先用 worker 预读好的文本，命中时本帧**完全没有磁盘 IO**。
+    // 未命中（首次进 Play / 预读还没完成 / 缓存被淘汰）就走原同步路径，
+    // 行为与 P1 之前逐位一致 —— 预读是加速，不是正确性依赖。
+    auto& pre = assets::asyncTextLoader();
+    std::string prefetched;
+    const bool hit = pre.take(full, prefetched);
+    const SceneIoResult r = hit
+        ? loadSceneAdditiveText(sc, assets, prefetched, full, &created)
+        : loadSceneAdditive(sc, assets, full, &created);
+    if (hit) ++m_stats.prefetchHits;
+    else ++m_stats.prefetchMisses;
+    VK_LOG_INFO("LEVELS-PREFETCH-USE name=%s hit=%d", s->entry.name.c_str(),
+                hit ? 1 : 0);
     if (!r.ok) {
         s->error = r.error;
         ++m_stats.failed;
@@ -165,6 +178,22 @@ LevelStreamer::Stats LevelStreamer::update(Scene& sc, assets::AssetManager& asse
     m_stats.loadRequests = 0;
     m_stats.unloadRequests = 0;
 
+    // ---- P1：分帧交付 + 未加载关卡的后台预读 ----
+    // 两件事都在这里做，是因为 `update()` 本来就是每帧唯一的流送入口。
+    // poll(2) 限制每帧最多搬 2 份完成结果，避免几十张关卡在同一帧集中
+    // 进就绪表；request() 对同一路径天然去重，所以每帧遍历 slots 很便宜。
+    {
+        auto& pre = assets::asyncTextLoader();
+        pre.setMaxCached(64);
+        pre.poll(2);
+        m_stats.prefetchRequests = 0;
+        for (const Slot& s : m_slots) {
+            if (!s.entry.enabled || s.loaded) continue;
+            const std::string full = assets::resolveAssetPath(s.entry.path);
+            if (pre.request(full)) ++m_stats.prefetchRequests;
+        }
+    }
+
     // ⚠ 两趟，不是一趟：先算"该加载"（可能改变 loaded 状态），再算
     //   "该卸载"。合成一趟时，一张刚被加载的关卡会在同一趟里又被判定
     //   "要不要卸" —— 而它的 `wantsUnload` 依赖的是**加载后的**状态，
@@ -219,6 +248,10 @@ void LevelStreamer::recomputeStats() {
     }
     st.loadRequests = m_stats.loadRequests;
     st.unloadRequests = m_stats.unloadRequests;
+    // 累计量必须跨 recompute 保留（failed 早就是这么做的）。
+    st.prefetchRequests = m_stats.prefetchRequests;
+    st.prefetchHits = m_stats.prefetchHits;
+    st.prefetchMisses = m_stats.prefetchMisses;
     m_stats = st;
 }
 

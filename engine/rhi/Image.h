@@ -43,6 +43,8 @@ private:
     VkImage m_image = VK_NULL_HANDLE;
     VkDeviceMemory m_memory = VK_NULL_HANDLE;
     VkImageView m_view = VK_NULL_HANDLE;
+    // P1：MYVK_VMA=1 时走 VMA 子分配（不透明句柄）。
+    void* m_vmaAlloc = nullptr;
     uint32_t m_width = 0;
     uint32_t m_height = 0;
     VkFormat m_format = VK_FORMAT_UNDEFINED;

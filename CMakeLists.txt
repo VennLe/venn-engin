@@ -2,6 +2,60 @@ cmake_minimum_required(VERSION 3.16)
 # venn —— 从零手写的 Vulkan 引擎。工程里只有一个可执行文件 Editor.exe。
 project(Venn VERSION 0.2.0 LANGUAGES C CXX)
 
+# ============================================================
+# P1 · 版本号单点（审计 §4 P1）
+# ------------------------------------------------------------
+# 以前 `project(Venn VERSION 0.2.0)` 与 `engine/core/Version.h` 里
+# `constexpr kVennVersion = "0.2.0"` 是**两份事实源**，靠注释里一句
+# "改版本时两处一起改" 维持一致 —— 这正是本项目反复踩的"两份数据漂移"。
+# 现在 CMake 是唯一权威：configure 时把 PROJECT_VERSION 编成宏，
+# Version.h 只取宏（缺宏时显示 `0.0.0-unversioned`，让漏接立刻暴露）。
+#
+# 全局 add_compile_definitions：Editor / Game / Launcher / AssetC / 三个
+# 静态库全部拿到同一个值，`core::kVennVersion` 在任何 TU 里都一致。
+# ============================================================
+add_compile_definitions(
+    "VENN_VERSION_STRING=\"${PROJECT_VERSION}\""
+    "VENN_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}"
+    "VENN_VERSION_MINOR=${PROJECT_VERSION_MINOR}"
+    "VENN_VERSION_PATCH=${PROJECT_VERSION_PATCH}"
+)
+# CI 里把 git short hash 也编进去（本地无 git 时就是纯版本号）。
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        OUTPUT_VARIABLE VENN_BUILD_COMMIT
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE _venn_git_rc)
+    if(NOT _venn_git_rc EQUAL 0)
+        set(VENN_BUILD_COMMIT "")
+    endif()
+endif()
+if(VENN_BUILD_COMMIT)
+    add_compile_definitions("VENN_BUILD_COMMIT=\"${VENN_BUILD_COMMIT}\"")
+endif()
+
+# ============================================================
+# P1 · sanitizer 构建开关（审计 §4 P1「CI + sanitizer」）
+# ------------------------------------------------------------
+# 默认 OFF：ASan 与 MSVC Debug 的 /RTC1 冲突，且会让每帧多出数倍开销，
+# 不能混进日常构建与 211 个 GUI 基线用例。CI 单独开一个 build-san 目录。
+#   cmake -S . -B build-san -DVENN_ENABLE_SANITIZERS=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+# ============================================================
+option(VENN_ENABLE_SANITIZERS "Build with address/UB sanitizers (CI only)" OFF)
+if(VENN_ENABLE_SANITIZERS)
+    if(MSVC)
+        add_compile_options(/fsanitize=address)
+        message(STATUS "Venn: ASan enabled (use RelWithDebInfo; /RTC1 is incompatible)")
+    else()
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address,undefined)
+    endif()
+endif()
+
 # 导出 compile_commands.json（供 VS Code IntelliSense / clangd 精确解析）
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -1259,3 +1313,44 @@ add_custom_target(venn_abi_header ALL
     COMMENT "Installing VennAbi.h next to the executables"
     VERBATIM
 )
+
+# ============================================================
+# P1 · CTest / 单元测试入口（审计 §4 P1「enable_testing / add_test 零命中」）
+# ------------------------------------------------------------
+# 不引入第三方测试框架：工程里已有 30+ 个 `run*SelfTest()`，它们都是
+# **纯 CPU、不建 Vulkan、不开窗**的独立入口，本来就是事实上的单元测试，
+# 只是从来没被 CTest 注册过。这里把它们收进 `ctest` 一条命令。
+#
+# ⚠ 全部走 `Editor.exe` 的启动期 env 钩子（在 app.run() 之前 return），
+#    所以 CI 机器不需要 GPU / 显示器，也不需要跑 211 个 GUI 用例。
+#    每个测试独立进程、TIMEOUT 120s，不会互相污染全局状态。
+# ============================================================
+include(CTest)
+if(BUILD_TESTING AND NOT VENN_SHIPPING AND TARGET VennEditor)
+    # name | env | 期望输出（空 = 只看退出码）
+    set(VENN_CTEST_CASES
+        "engine.version|--version|Venn Engine Editor ${PROJECT_VERSION}"
+        "engine.command_contract|MYVK_ENGINE_CMD_TEST=1|CMD-TOTAL"
+        "engine.crash_handler|MYVK_CRASH_TEST=1|CRASH-TOTAL"
+        "engine.p1_selftest|MYVK_P1_SELFTEST=1|P1-TOTAL"
+    )
+    foreach(_case IN LISTS VENN_CTEST_CASES)
+        string(REPLACE "|" ";" _parts "${_case}")
+        list(GET _parts 0 _name)
+        list(GET _parts 1 _arg)
+        list(GET _parts 2 _expect)
+        if(_arg STREQUAL "--version")
+            add_test(NAME ${_name} COMMAND $<TARGET_FILE:VennEditor> --version)
+            set_tests_properties(${_name} PROPERTIES
+                PASS_REGULAR_EXPRESSION "${_expect}")
+        else()
+            add_test(NAME ${_name} COMMAND $<TARGET_FILE:VennEditor>)
+            set_tests_properties(${_name} PROPERTIES
+                ENVIRONMENT "${_arg}"
+                PASS_REGULAR_EXPRESSION "${_expect}")
+        endif()
+        set_tests_properties(${_name} PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
+            TIMEOUT 120)
+    endforeach()
+endif()

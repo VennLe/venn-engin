@@ -3,6 +3,7 @@
 #include "core/Logger.h"
 
 #include <algorithm>
+#include <cctype>
 #include "ecs/Components.h"
 #include "scene/Scene.h"
 
@@ -33,6 +34,31 @@ void noteState(const ScriptRuntime& rt, ScriptInstance& inst, ecs::World& w) {
     const std::string* nm = w.name(inst.entity);
     VK_LOG_INFO("SCR-STATE entity=%u name=%s state=%s vars=%zu", inst.entity.id,
                 nm ? nm->c_str() : "?", ns, inst.vars.size());
+}
+
+// P1：把「脚本语言二义」从**文档声明**升级成**运行时可判定**。
+//
+// 事实（docs/script_language_contract.md）：本运行时只持有 .vks 的树遍历
+// VM；LuaBackend 实现了 IScriptBackend，但只在 LuaSelfTest.cpp 里实例化，
+// 全仓没有一处把它接进 ScriptRuntime。以前给 ScriptComponent 填一个 .lua
+// 路径，症状是「脚本没跑」—— 解析器按 .vks 语法报错，用户却不知道自己
+// 踩的是语言选型问题，还会去翻那份教 106 个 Lua API 的 docs/script_api.md。
+//
+// 这里只加一条**明确、可判定**的告警，不改执行行为：现有全部 .vks 场景
+// 一行日志都不会多（命中 .vks 直接 return），因此不触碰既有回归基线。
+// 真正的双后端接线属于 P2（要先给 ScriptRuntime 抽出后端分派层，断点 /
+// 热重载 / 实例状态 / 统计四条链都得各做一遍），不在 P1 硬化范围内。
+void warnUnsupportedScript(const char* stage, ecs::Entity e,
+                           const std::string& path) {
+    const auto dot = path.rfind('.');
+    std::string ext = dot == std::string::npos ? std::string()
+                                               : path.substr(dot);
+    for (char& ch : ext)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (ext == ".vks") return;
+    VK_LOG_WARN("SCR-LANG stage=%s entity=%u path=%s ext=%s active=vks "
+                "status=not_executed doc=docs/script_language_contract.md",
+                stage, e.id, path.c_str(), ext.c_str());
 }
 
 } // namespace
@@ -248,6 +274,7 @@ void ScriptRuntime::syncInstances(scene::Scene& sc) {
                 //   那边保状态（S-D7），这边换的是另一个文件。
                 if (inst.path != scomp.path) {
                     inst.path = scomp.path;
+                    warnUnsupportedScript("path_changed", e, inst.path);
                     inst.vars.clear();
                     inst.localTime = 0.0;
                     inst.simFrames = 0;
@@ -265,6 +292,7 @@ void ScriptRuntime::syncInstances(scene::Scene& sc) {
             auto inst = std::make_unique<ScriptInstance>();
             inst->entity = e;
             inst->path = scomp.path;
+            warnUnsupportedScript("instance_created", e, inst->path);
             inst->enabled = scomp.enabled;
             inst->timeScale = scomp.timeScale;
             m_index[e.id] = m_instances.size();

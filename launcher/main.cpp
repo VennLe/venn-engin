@@ -25,6 +25,7 @@
 
 #include "LauncherApp.h"
 
+#include "core/CrashHandler.h"
 #include "core/Logger.h"
 #include "project/ProjectFile.h"
 
@@ -64,10 +65,22 @@ int main(int argc, char** argv) {
             return project::runAllProjectSelfTests() == 0 ? 0 : 1;
         }
 
+        // P1：启动器是普通开发者双击的第一个进程，它崩了等于"引擎打不开"。
+        core::CrashHandlerOptions crashOpt;
+        crashOpt.appName = "Launcher";
+        core::installCrashHandler(crashOpt);
+        core::setCrashContext("phase", "launcher.startup");
         launcher::LauncherApp app;
-        return app.run();
+        const int rc = app.run();
+        core::flushLogSinks();
+        core::uninstallCrashHandler();
+        return rc;
     } catch (const std::exception& e) {
         VK_LOG_ERROR("Fatal: %s", e.what());
+        core::appendBreadcrumb("fatal=std::exception");
+        core::writeCrashReport("std::exception escaped main", nullptr,
+                               e.what());
+        core::flushLogSinks();
         return 1;
     }
 }

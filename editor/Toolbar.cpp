@@ -26,9 +26,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>              // P1 任务式向导状态落盘
 #include <functional>
 #include <string>
 #include <vector>
+
+#include <nlohmann/json.hpp>    // P1 getting_started.json（与场景序列化同一份）
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1084,6 +1087,88 @@ void Toolbar::drawShortcutReference() {
 //     自动弹窗会把它们全打红；显式 `MYVK_EDITOR_WELCOME=1` 才首启自动显示，
 //     `Help ▸ Getting Started...` 则永远可点。
 //   · 全部文本走 TR()，词典在 engine/i18n/ZhTable.cpp（唯一权威）。
+// ---------------------------------------------------------------- P1 任务式向导
+namespace {
+
+constexpr int kWelcomeSteps = Toolbar::kWelcomeStepCount;
+const char* const kWelcomeIds[kWelcomeSteps] = {
+    "new_scene", "import_model", "command_palette", "read_guide"};
+
+// CWD 可能是仓库根（从命令行跑），也可能是 build/bin（从 IDE 跑）。
+// 优先落在已经存在的那个 config/ 下 —— 让日志里的路径能自证位置，
+// 而不是在两处各写一份、下次启动读到旧的。
+std::filesystem::path welcomeStatePath() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path dir("config");
+    if (!fs::is_directory(dir, ec) && fs::is_directory("../../config", ec))
+        dir = "../../config";
+    return dir / "getting_started.json";
+}
+
+int welcomeDoneCount(const bool (&done)[kWelcomeSteps]) {
+    int n = 0;
+    for (bool b : done) n += b ? 1 : 0;
+    return n;
+}
+
+} // namespace
+
+void Toolbar::loadWelcomeState() {
+    if (m_welcome.loaded) return;
+    m_welcome.loaded = true;
+    const auto p = welcomeStatePath();
+    m_welcome.path = p.string();
+    std::ifstream in(p);
+    if (!in) {
+        VK_LOG_INFO("WELCOME-LOAD path=%s status=absent", m_welcome.path.c_str());
+        return;
+    }
+    try {
+        const auto j = nlohmann::json::parse(in);
+        const auto d = j.value("done", nlohmann::json::object());
+        for (int i = 0; i < kWelcomeSteps; ++i)
+            m_welcome.done[i] = d.value(kWelcomeIds[i], false);
+        m_welcome.focus = j.value("focus", -1);
+        VK_LOG_INFO("WELCOME-LOAD path=%s status=ok done=%d/%d",
+                    m_welcome.path.c_str(),
+                    welcomeDoneCount(m_welcome.done), kWelcomeSteps);
+    } catch (const std::exception& e) {
+        // 坏文件不当错误：向导进度丢了重来一遍即可，不该挡住编辑器启动。
+        VK_LOG_WARN("WELCOME-LOAD path=%s status=malformed reason=%s",
+                    m_welcome.path.c_str(), e.what());
+    }
+}
+
+void Toolbar::saveWelcomeState() {
+    const auto p = welcomeStatePath();
+    m_welcome.path = p.string();
+    std::error_code ec;
+    std::filesystem::create_directories(p.parent_path(), ec);
+    nlohmann::json j;
+    j["version"] = 1;
+    j["focus"] = m_welcome.focus;
+    j["done"] = nlohmann::json::object();
+    for (int i = 0; i < kWelcomeSteps; ++i)
+        j["done"][kWelcomeIds[i]] = m_welcome.done[i];
+
+    // .tmp + rename：写到一半被关掉不会留下半截 JSON（下次启动会读成
+    // malformed 然后静默重置进度，虽不致命但很恼人）。
+    const auto tmp = p.string() + ".tmp";
+    bool ok = false;
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (out) { out << j.dump(2); ok = out.good(); }
+    }
+    if (ok) {
+        std::filesystem::rename(tmp, p, ec);
+        ok = !ec;
+    }
+    VK_LOG_INFO("WELCOME-SAVE path=%s ok=%d done=%d/%d",
+                m_welcome.path.c_str(), ok ? 1 : 0,
+                welcomeDoneCount(m_welcome.done), kWelcomeSteps);
+}
+
 void Toolbar::drawWelcomeWindow() {
     static bool checkedEnv = false;
     if (!checkedEnv) {
@@ -1096,6 +1181,10 @@ void Toolbar::drawWelcomeWindow() {
     }
     if (!m_showWelcome) return;
 
+    // 只在窗口真的打开之后才碰文件：默认启动（不弹窗）时零 IO，
+    // 211 个 GUI 用例的截图/日志基线因此逐位不变。
+    loadWelcomeState();
+
     ImGui::SetNextWindowSize(ImVec2(620.0f, 440.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(240.0f, 130.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(trId("Getting Started", "welcome"), &m_showWelcome)) {
@@ -1106,6 +1195,116 @@ void Toolbar::drawWelcomeWindow() {
     ImGui::TextWrapped("%s", TR("Welcome to Venn"));
     ImGui::TextWrapped("%s", TR(
         "Pick a task to begin. Every button below performs a real action, not a text hint."));
+    ImGui::Separator();
+
+    // 用系统默认程序打开仓库内的文档。CWD 可能是仓库根，也可能是
+    // build/bin（从 IDE 启动时），两种都试；找不到就静默不动，不弹错误框。
+    // P1：任务清单的第 4 步也要用，所以从函数末尾提前到这里。
+    auto openDoc = [](const char* rel) {
+        std::filesystem::path p(rel);
+        std::error_code ec;
+        if (!std::filesystem::exists(p, ec))
+            p = std::filesystem::path("..") / ".." / rel;
+        if (!std::filesystem::exists(p, ec)) return;
+#ifdef _WIN32
+        ::ShellExecuteA(nullptr, "open", p.string().c_str(), nullptr, nullptr,
+                        SW_SHOWNORMAL);
+#else
+        (void)p;
+#endif
+    };
+
+    // ---- P1：任务式清单 --------------------------------------------
+    // P0 那一版是"三条并列的按钮"，用户看完仍不知道先点哪个、点到哪算完。
+    // 这里补三件让它是**向导**而不只是窗口的东西：进度、下一步聚焦、
+    // 完成态落盘。每步的按钮都执行真实动作（不是提示文字），点完自动
+    // 勾选并推进到下一未完成步；勾选框也允许手动纠错。
+    ImGui::SeparatorText(TR("First-run checklist"));
+    {
+        const int doneN = welcomeDoneCount(m_welcome.done);
+        ImGui::Text("%s", TR("Progress"));
+        ImGui::SameLine();
+        ImGui::ProgressBar(static_cast<float>(doneN) /
+                               static_cast<float>(kWelcomeSteps),
+                           ImVec2(220.0f, 0.0f));
+        ImGui::SameLine();
+        ImGui::TextDisabled("%d / %d", doneN, kWelcomeSteps);
+
+        if (doneN < kWelcomeSteps) {
+            if (ImGui::Button(TR("Go to next step"))) {
+                for (int i = 0; i < kWelcomeSteps; ++i) {
+                    if (!m_welcome.done[i]) { m_welcome.focus = i; break; }
+                }
+                saveWelcomeState();
+                VK_LOG_INFO("WELCOME-FOCUS step=%d done=%d/%d",
+                            m_welcome.focus, doneN, kWelcomeSteps);
+            }
+        } else {
+            ImGui::TextWrapped("%s", TR(
+                "All steps complete — you are ready to build."));
+        }
+
+        static const char* const kTitles[kWelcomeSteps] = {
+            "Create or open a scene",
+            "Import your first model",
+            "Run a command from the palette",
+            "Read the 15-minute guide",
+        };
+        static const char* const kHints[kWelcomeSteps] = {
+            "Start from an empty scene, or open one of the shipped samples.",
+            "Drop in an .fbx: AssetC compiles it and the import is verified before it is reported as done.",
+            "Ctrl+Shift+P opens the palette. Every button and every AI command goes through the same table.",
+            "The guide covers the three entry points, the command table and the troubleshooting table.",
+        };
+        // 复用 P0 已有的四条按钮文案，不额外造同义词条。
+        static const char* const kActions[kWelcomeSteps] = {
+            "New scene", "Import a model...", "Command palette",
+            "Open the 15-minute guide",
+        };
+
+        for (int i = 0; i < kWelcomeSteps; ++i) {
+            ImGui::PushID(i);
+            const bool focused = (m_welcome.focus == i);
+            bool done = m_welcome.done[i];
+            if (ImGui::Checkbox("##stepdone", &done)) {
+                m_welcome.done[i] = done;
+                saveWelcomeState();
+                VK_LOG_INFO("WELCOME-STEP id=%s done=%d progress=%d/%d",
+                            kWelcomeIds[i], done ? 1 : 0,
+                            welcomeDoneCount(m_welcome.done), kWelcomeSteps);
+            }
+            ImGui::SameLine();
+            if (done) ImGui::TextDisabled("%d. %s", i + 1, TR(kTitles[i]));
+            else ImGui::Text("%s%d. %s", focused ? "> " : "  ",
+                             i + 1, TR(kTitles[i]));
+
+            ImGui::Indent(24.0f);
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("%s", TR(kHints[i]));
+            ImGui::PopTextWrapPos();
+            if (ImGui::Button(TR(kActions[i]), ImVec2(190.0f, 0.0f))) {
+                switch (i) {
+                    case 0: newScene(); break;
+                    case 1: m_host.requestImportDialog(); break;
+                    case 2: m_host.showCommandPalette(); break;
+                    case 3: openDoc("docs/getting_started.md"); break;
+                    default: break;
+                }
+                m_welcome.done[i] = true;
+                m_welcome.focus = -1;
+                for (int k = 0; k < kWelcomeSteps; ++k) {
+                    if (!m_welcome.done[k]) { m_welcome.focus = k; break; }
+                }
+                saveWelcomeState();
+                VK_LOG_INFO("WELCOME-ACTION id=%s focus=%d progress=%d/%d",
+                            kWelcomeIds[i], m_welcome.focus,
+                            welcomeDoneCount(m_welcome.done), kWelcomeSteps);
+            }
+            ImGui::Unindent(24.0f);
+            ImGui::Spacing();
+            ImGui::PopID();
+        }
+    }
     ImGui::Separator();
 
     ImGui::SeparatorText(TR("For ordinary developers"));
@@ -1127,22 +1326,7 @@ void Toolbar::drawWelcomeWindow() {
         "Command table: command.list  |  state: editor.state  |  errors: diagnose.lastErrors"));
     ImGui::Spacing();
 
-    // 用系统默认程序打开仓库内的文档。CWD 可能是仓库根，也可能是
-    // build/bin（从 IDE 启动时），两种都试；找不到就静默不动，不弹错误框。
-    auto openDoc = [](const char* rel) {
-        std::filesystem::path p(rel);
-        std::error_code ec;
-        if (!std::filesystem::exists(p, ec))
-            p = std::filesystem::path("..") / ".." / rel;
-        if (!std::filesystem::exists(p, ec)) return;
-#ifdef _WIN32
-        ::ShellExecuteA(nullptr, "open", p.string().c_str(), nullptr, nullptr,
-                        SW_SHOWNORMAL);
-#else
-        (void)p;
-#endif
-    };
-
+    // `openDoc` 已提前到函数开头（任务清单第 4 步共用）。
     ImGui::Separator();
     if (ImGui::Button(TR("Command palette"), ImVec2(170.0f, 0.0f)))
         m_host.showCommandPalette();

@@ -1,6 +1,7 @@
 #include "rhi/Image.h"
 #include "rhi/Device.h"
 #include "rhi/CommandPool.h"
+#include "rhi/MemoryAllocator.h"   // P1：VMA 子分配（opt-in）
 
 namespace rhi {
 
@@ -22,14 +23,19 @@ Image::Image(Device& device, uint32_t width, uint32_t height, VkFormat format,
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VK_CHECK(vkCreateImage(m_device.get(), &ci, nullptr, &m_image));
 
-    VkMemoryRequirements req{};
-    vkGetImageMemoryRequirements(m_device.get(), m_image, &req);
-    VkMemoryAllocateInfo ai{};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = m_device.findMemoryType(req.memoryTypeBits, memoryProps);
-    VK_CHECK(vkAllocateMemory(m_device.get(), &ai, nullptr, &m_memory));
-    VK_CHECK(vkBindImageMemory(m_device.get(), m_image, m_memory, 0));
+    // P1：VMA 启用且成功时跳过下面整段裸分配；否则原路径一字不改。
+    if (!vmaSuballocator().bindImage(m_device.get(), m_image, memoryProps,
+                                     &m_vmaAlloc)) {
+        VkMemoryRequirements req{};
+        vkGetImageMemoryRequirements(m_device.get(), m_image, &req);
+        VkMemoryAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex =
+            m_device.findMemoryType(req.memoryTypeBits, memoryProps);
+        VK_CHECK(vkAllocateMemory(m_device.get(), &ai, nullptr, &m_memory));
+        VK_CHECK(vkBindImageMemory(m_device.get(), m_image, m_memory, 0));
+    }
 
     VkImageViewCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -50,6 +56,10 @@ Image::~Image() {
     if (m_image != VK_NULL_HANDLE) {
         vkDestroyImage(m_device.get(), m_image, nullptr);
         m_image = VK_NULL_HANDLE;
+    }
+    if (m_vmaAlloc) {
+        vmaSuballocator().freeAllocation(m_vmaAlloc);
+        m_vmaAlloc = nullptr;
     }
     if (m_memory != VK_NULL_HANDLE) {
         vkFreeMemory(m_device.get(), m_memory, nullptr);

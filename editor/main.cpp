@@ -28,9 +28,11 @@
 
 #include "EditorArgs.h"              // P0-9：argv 契约（原来 argc/argv 被丢弃）
 #include "EngineCommandSelfTest.h"   // P0：纯 CPU 协议自检
+#include "EngineP1SelfTest.h"        // P1：成熟度自检聚合
 #include "LayoutSelfTest.h"
 #include "MultiSelectSelfTest.h"
 
+#include "core/CrashHandler.h"
 #include "core/Logger.h"
 #include "core/Version.h"
 #include "animation/AnimationSelfTest.h"
@@ -62,6 +64,18 @@ uint64_t envFrames(const char* name) {
 } // namespace
 
 int main(int argc, char** argv) {
+    // ---- P1 纯 CPU 自检钩子 ----
+    // ⚠ 必须早于 installCrashHandler()：自检自己会 install/uninstall，
+    //    装在外面的处理器会被它当作"前一个"还原掉，顺序反了就丢钩子。
+    //    这条路径不建 Vulkan、不开窗，CTest 直接跑（见 CMakeLists 末尾）。
+    if (std::getenv("MYVK_CRASH_TEST") != nullptr) {
+        return core::runCrashHandlerSelfTest() == 0 ? 0 : 1;
+    }
+    // P1 聚合自检：CTest 的 `engine.p1_selftest` 就是这一条。
+    if (std::getenv("MYVK_P1_SELFTEST") != nullptr) {
+        return editor::runEngineP1SelfTest();
+    }
+
     // ---- P0-9：argv 契约 ----
     // 以前这里是 `(void)argc; (void)argv;`：传 `--frames 20` 会照常渲染
     // 到超时且零提示。现在未知参数明确报错 + 列 --help（退出码 2）。
@@ -198,9 +212,49 @@ int main(int argc, char** argv) {
         const int failures = editor::runEngineCommandSelfTest();
         return failures == 0 ? 0 : 1;
     }
+    // ---- P1：崩溃兜底 / 日志落盘 / 启动面包屑 ----
+    // 装在**所有纯 CPU 自检之后**：自检路径在 Vulkan 之前就 return，
+    // 不该产生 crash_reports 目录，也不该改动 211 个 verify 脚本的输出。
+    core::CrashHandlerOptions crashOpt;
+    crashOpt.appName = "Editor";
+    if (const char* dir = std::getenv("MYVK_CRASH_DIR"))
+        crashOpt.reportDir = dir;
+    core::installCrashHandler(crashOpt);
+    // P1：先设级别、再开文件 sink —— 顺序有意为之：`LOG-FILE path=` 那行
+    // 锚点自身是 INFO，先设级别（例如 ERROR）可以让文件里连这一行都不落，
+    // 「级别过滤」的语义才是完整的（先开文件会漏进一行启动期 INFO）。
+    if (const char* lvl = std::getenv("MYVK_LOG_LEVEL")) {
+        const std::string s(lvl);
+        core::LogLevel min = core::LogLevel::Debug;   // 默认全放行
+        if (s == "warn" || s == "WARN") min = core::LogLevel::Warn;
+        else if (s == "error" || s == "ERROR") min = core::LogLevel::Error;
+        else if (s == "info" || s == "INFO") min = core::LogLevel::Info;
+        core::setLogMinLevel(min);
+    }
+    if (const char* logPath = std::getenv("MYVK_LOG_FILE")) {
+        core::configureLogFile(logPath);
+        VK_LOG_INFO("LOG-FILE path=%s", logPath);
+    }
+    core::setCrashContext("phase", "editor.startup");
+
     editor::EditorApp app;
-        return app.run(maxFrames);    } catch (const std::exception& e) {
+    const int rc = app.run(maxFrames);
+    core::setCrashContext("phase", "editor.shutdown");
+    core::flushLogSinks();
+    core::uninstallCrashHandler();
+    return rc;
+    } catch (const std::exception& e) {
         VK_LOG_ERROR("Fatal: %s", e.what());
+        core::appendBreadcrumb("fatal=std::exception");
+        core::writeCrashReport("std::exception escaped main", nullptr,
+                               e.what());
+        core::flushLogSinks();
+        return 1;
+    } catch (...) {
+        VK_LOG_ERROR("Fatal: non-std exception escaped main");
+        core::appendBreadcrumb("fatal=unknown-exception");
+        core::writeCrashReport("non-std exception escaped main", nullptr, "");
+        core::flushLogSinks();
         return 1;
     }
 }

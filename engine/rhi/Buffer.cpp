@@ -1,6 +1,7 @@
 #include "rhi/Buffer.h"
 #include "rhi/Device.h"
 #include "rhi/CommandPool.h"
+#include "rhi/MemoryAllocator.h"   // P1：VMA 子分配（opt-in）
 
 namespace rhi {
 
@@ -13,6 +14,13 @@ Buffer::Buffer(Device& device, VkDeviceSize size, VkBufferUsageFlags usage,
     ci.usage = usage;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     VK_CHECK(vkCreateBuffer(m_device.get(), &ci, nullptr, &m_buffer));
+
+    // P1：先问 VMA。失败 / 未启用时整段原路径一字不改地执行 ——
+    // 这是「默认逐位不变」的实现方式，不是靠开关注释糊过去。
+    if (vmaSuballocator().bindBuffer(m_device.get(), m_buffer, memoryProps,
+                                     &m_vmaAlloc)) {
+        return;
+    }
 
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(m_device.get(), m_buffer, &req);
@@ -31,6 +39,10 @@ Buffer::~Buffer() {
         vkDestroyBuffer(m_device.get(), m_buffer, nullptr);
         m_buffer = VK_NULL_HANDLE;
     }
+    if (m_vmaAlloc) {
+        vmaSuballocator().freeAllocation(m_vmaAlloc);
+        m_vmaAlloc = nullptr;
+    }
     if (m_memory != VK_NULL_HANDLE) {
         vkFreeMemory(m_device.get(), m_memory, nullptr);
         m_memory = VK_NULL_HANDLE;
@@ -39,6 +51,10 @@ Buffer::~Buffer() {
 
 void* Buffer::map() {
     if (m_mapped) return m_mapped;
+    if (m_vmaAlloc) {
+        m_mapped = vmaSuballocator().map(m_device.get(), m_vmaAlloc);
+        return m_mapped;
+    }
     void* ptr = nullptr;
     VK_CHECK(vkMapMemory(m_device.get(), m_memory, 0, m_size, 0, &ptr));
     m_mapped = ptr;
@@ -46,10 +62,10 @@ void* Buffer::map() {
 }
 
 void Buffer::unmap() {
-    if (m_mapped) {
-        vkUnmapMemory(m_device.get(), m_memory);
-        m_mapped = nullptr;
-    }
+    if (!m_mapped) return;
+    if (m_vmaAlloc) vmaSuballocator().unmap(m_vmaAlloc);
+    else vkUnmapMemory(m_device.get(), m_memory);
+    m_mapped = nullptr;
 }
 
 void Buffer::writeData(const void* data, VkDeviceSize size, VkDeviceSize offset) {

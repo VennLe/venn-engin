@@ -79,6 +79,10 @@
 #include "Workspace.h"      // WorkspaceManager / ViewportLayout
 
 #include "core/InputMap.h"
+// P1：structuralEdit() 是模板，GCC 的 -Wtemplate-body 要求在**模板定义处**
+// 就能看到 VK_LOG_* 的声明；以前靠 AssetManager.h 的传递包含偶然成立，
+// 现在模板里真的打了日志，必须显式包含。
+#include "core/Logger.h"
 #include "script/ScriptRuntime.h"  // S5：实例表（只借不拥有）
 #include "ecs/Entity.h"
 // Scene 是本类的**按值成员**，前向声明不够，必须拿到完整定义
@@ -90,6 +94,7 @@
 
 #include <memory>
 #include <cstdint>
+#include <cstdlib>   // std::getenv（MYVK_UNDO_SNAPSHOT 旁路）
 #include <string>
 #include <vector>
 
@@ -598,8 +603,38 @@ public:
         fn();
         const std::string after = snapshot();
         if (before == after) return;  // 什么都没变，不进历史
-        m_commands.pushAlreadyApplied(std::make_unique<SceneSnapshotCommand>(
-            name, &m_editorScene, &m_assets, before, after));
+
+        // ---- P1：默认走实体级增量撤销 ----
+        // 以前这里无条件存两份整场景 JSON；一次「加一个空物体」也要把
+        // 整张场景抄两遍。现在只存变化的实体 + 两份 key 顺序，且
+        // SceneDeltaCommand 每次 apply 都用 digest 逐位校验。
+        // compute 判定不可表达（顶层字段变化 / 缺 guid / 重复 guid）或
+        // MYVK_UNDO_SNAPSHOT=1 时，回退到原来的 SceneSnapshotCommand ——
+        // 正确性永远优先于省内存，也让 A/B 对照有一条明确旁路。
+        const bool forceSnapshot =
+            std::getenv("MYVK_UNDO_SNAPSHOT") != nullptr;
+        std::string derr;
+        const scene::SceneDelta delta = forceSnapshot
+            ? scene::SceneDelta{}
+            : scene::computeSceneDelta(before, after, derr);
+        if (delta.ok) {
+            const std::size_t snapshotBytes = before.size() + after.size();
+            const std::size_t deltaBytes = delta.approxBytes();
+            VK_LOG_INFO("DELTA-UNDO mode=delta name=%s changed=%zu "
+                        "snapshotBytes=%zu deltaBytes=%zu",
+                        name.c_str(),
+                        delta.before.size() + delta.added.size(),
+                        snapshotBytes, deltaBytes);
+            m_commands.pushAlreadyApplied(std::make_unique<SceneDeltaCommand>(
+                name, &m_editorScene, &m_assets, delta,
+                scene::sceneTextDigest(before), scene::sceneTextDigest(after)));
+        } else {
+            VK_LOG_INFO("DELTA-UNDO mode=snapshot name=%s reason=%s",
+                        name.c_str(),
+                        forceSnapshot ? "forced_by_env" : derr.c_str());
+            m_commands.pushAlreadyApplied(std::make_unique<SceneSnapshotCommand>(
+                name, &m_editorScene, &m_assets, before, after));
+        }
         setStatus(name);
         m_dirty = true;
     }

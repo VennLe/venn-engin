@@ -93,6 +93,9 @@ class Toolbar {
 public:
     Toolbar(EditorContext& ctx, EditorHost& host) : m_ctx(ctx), m_host(host) {}
 
+    // P1 任务式向导的步数（cpp 的表与本 struct 的数组共用这一个事实源）。
+    static constexpr int kWelcomeStepCount = 4;
+
     void draw();
 
     // 文件操作（Ctrl+N / Ctrl+S 由 EditorApp 转发到这里）
@@ -120,7 +123,12 @@ private:
     // P0-6：首启链路。Help ▸ Getting Started... 打开的**可点**任务窗口。
     // 审计证据：Help 菜单原先整屏都是 `MenuItem(..., false, false)` 的灰字，
     // 新人看完仍不知道下一步点哪。这里把三条真实入口做成按钮。
+    // P1：升级成任务式清单 —— 4 步、逐步聚焦、进度条、状态落盘。
+    // ⚠ 仍然默认不自动弹：211 个 GUI 验证脚本的截图基线依赖"启动即干净
+    //   编辑器"。状态文件也只在窗口真正打开过之后才读写。
     void drawWelcomeWindow();
+    void loadWelcomeState();
+    void saveWelcomeState();
 
     // 菜单里的两个"由注册表生成"的子菜单
     void drawPanelMenu();
@@ -154,6 +162,18 @@ private:
     bool m_showAbout = false;
     bool m_showShortcuts = false;
     bool m_showWelcome = false;
+
+    // ---- P1 任务式向导状态 ----
+    // `loaded` 故意和 `m_showWelcome` 分开：向导可以由 env 打开，也可以由
+    // Help 菜单打开，两条路径都只该读一次盘。步骤完成态是**用户进度**，
+    // 不是编辑器设置，所以单独一份 JSON，不进 editor_layout.json。
+    struct WelcomeState {
+        bool loaded = false;
+        bool done[kWelcomeStepCount] = {};
+        int focus = -1;         // 当前展开的步骤；-1 = 还没选
+        std::string path;       // 实际读写的路径（日志要能自证落盘位置）
+    };
+    WelcomeState m_welcome;
 };
 
 } // namespace editor

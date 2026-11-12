@@ -4333,6 +4333,27 @@ const Entry kZh[] = {
 
     // ============================================ P0-7 导入向导
     {"Import failed: ", "导入失败："},
+
+    // ============================================ P1 任务式首启向导
+    // 见 editor/Toolbar.cpp::drawWelcomeWindow() 的 First-run checklist 段。
+    // 四步的按钮文案复用 P0 已有的四条，这里只补清单自身的文案。
+    {"First-run checklist", "首次启动任务清单"},
+    {"Progress", "进度"},
+    {"Go to next step", "前往下一步"},
+    {"All steps complete — you are ready to build.",
+     "四步都完成了，可以开始做游戏了。"},
+    {"Create or open a scene", "新建或打开一个场景"},
+    {"Import your first model", "导入第一个模型"},
+    {"Run a command from the palette", "从命令面板执行一条命令"},
+    {"Read the 15-minute guide", "读一遍 15 分钟教程"},
+    {"Start from an empty scene, or open one of the shipped samples.",
+     "从空场景开始，或打开随引擎附带的示例场景。"},
+    {"Drop in an .fbx: AssetC compiles it and the import is verified before it is reported as done.",
+     "拖入 .fbx 后由 AssetC 真编译，校验产物通过才会报告导入成功。"},
+    {"Ctrl+Shift+P opens the palette. Every button and every AI command goes through the same table.",
+     "Ctrl+Shift+P 打开命令面板。界面按钮与 AI 命令走的是同一张命令表。"},
+    {"The guide covers the three entry points, the command table and the troubleshooting table.",
+     "教程里有三条入口、命令表用法和排错对照表。"},
 };
 
 // 跨 TU 拿不到 sizeof(kZh)（这里是不完整类型），所以长度单独导出。

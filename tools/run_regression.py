@@ -1382,6 +1382,20 @@ DEFAULT = [
     # ⚠ 本用例默认不跑任何其它回归；`--with-legacy-smoke` 才单跑一个旧用例。
     # ⚠ 按用户约定，单跑本用例即可，不代表授权启动全量回归。
     "verify_engine_p0",
+    # ---- 引擎成熟度审视 P1（2026-11-12）：鲁棒性与工程健康 ----
+    # 判据见 docs/engine_p1_delivery_2026-11-12.md：
+    #   A P1 七模块自检 + 版本单点（--version ↔ CMake）+ 构建契约
+    #     （CTest 四测 / CI / sanitizer / 日志四件套 / 九项静态证据）
+    #   B 真进程：MYVK_LOG_FILE 落盘 + 级别过滤 + DEVICE_LOST 注入
+    #     （检测→有序停机 rc=0 + crash report schema + restart.request）
+    #     + 会话 health 命令 + 增量 Undo（delta 默认 / snapshot 旁路）
+    #   C 静态契约：任务式首启向导 / SCR-LANG 告警 / 特性闸门 PASS /
+    #     回归登记与 P0 §8 状态回写
+    #   D 日志清洁
+    # ⚠ 本用例注入崩溃路径（crash report 落 _venn_verify/p1_verify/，不
+    #   污染 build/bin/crash_reports）；按用户约定，单跑即可，不代表授权
+    #   启动全量回归。
+    "verify_engine_p1",
 ]
 
 # 结果行：兼容几种写法。取**最后一条**，因为有的脚本会先打一堆中间断言。
@@ -1587,6 +1601,25 @@ TRIGGERS = {
         "engine/scene/SceneSerializer.*", "engine/i18n/ZhTable.cpp",
         "tools/verify_engine_p0.py",
         "README.md",
+    ],
+    # ---- 引擎成熟度审视 P1（2026-11-12）----
+    # 与 P0 同一条纪律：**不登记任何命中 GLOBAL_GLOBS 的文件**
+    # （engine/core/** / engine/rhi/** / engine/assets/** 全部横切，
+    #  CMakeLists.txt 也是 —— 一改就按全量处理，登记反而在 --narrow
+    #  下假跳过）。这里只列"属于 P1、又不横切"的文件：
+    #   · SceneDelta / Command / EditorContext / 三入口 main.cpp —— 崩溃
+    #     兜底安装与增量 Undo 的接线层
+    #   · LevelStreamer / ScriptRuntime —— 预读与 SCR-LANG 告警
+    #   · EngineP1SelfTest / 两个工具脚本 —— 本用例自己的证据链
+    #   editor/Toolbar.*（任务式向导）已由 verify_engine_p0 登记，不重复。
+    "verify_engine_p1": [
+        "engine/scene/SceneDelta.*", "engine/scene/SceneSerializer.*",
+        "engine/scene/LevelStreamer.*",
+        "editor/EngineP1SelfTest.*", "editor/Command.*",
+        "editor/EditorContext.*", "editor/main.cpp",
+        "runtime/main.cpp", "launcher/main.cpp",
+        "engine/script/ScriptRuntime.cpp",
+        "tools/verify_engine_p1.py", "tools/check_feature_surface.py",
     ],
     # ---- 剔除 / LOD / 批次 ----
     "verify_frustum_cull":   ["engine/render/Frustum.*", "engine/scene/Bvh.*"],

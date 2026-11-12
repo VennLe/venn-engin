@@ -1,0 +1,77 @@
+# ============================================================
+# venn CI · 审计 §4 P1「CI + CTest + 单元测试框架 + sanitizer 全零命中」
+#
+# 定位：**纯 CPU 闸门**，不是全量回归。
+#   · 每次 push / PR：configure → build VennEditor → ctest（5 个纯 CPU 自检）
+#   · 手动触发可开 sanitizer 构建（ASan + UBSan，只跑自检，不跑 GUI）
+#
+# ⚠ 为什么不在这里跑 211 个 verify_*.py / run_regression.py --all：
+#    它们要真实 GPU / 窗口 / 截图基线，hosted runner 给不了，而且项目约定
+#    「不主动补跑全量回归，除非用户再次明确要求」。CI 守的是**能在无 GPU
+#    环境里确定性验证的那一层**（命令契约 / 崩溃报告 / P1 数据层 / Undo）。
+#
+# 前置：runner 上要有 Vulkan SDK（find_package(Vulkan REQUIRED)）。
+#    self-hosted Windows runner 直接预装即可；hosted runner 用下面的
+#    `VULKAN_SDK` 检查给出明确报错，而不是让 CMake 报一句看不懂的话。
+# ============================================================
+name: venn-ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      sanitizers:
+        description: "Build with ASan/UBSan (self-contained selftests only)"
+        required: false
+        default: "false"
+
+jobs:
+  windows-cpu-selftests:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # Version.h 的 VENN_BUILD_COMMIT 要 git rev-parse
+
+      - name: Check Vulkan SDK
+        shell: pwsh
+        run: |
+          if (-not $env:VULKAN_SDK) {
+            Write-Host "::warning::VULKAN_SDK is not set; self-hosted runners should preinstall the Vulkan SDK."
+          } else {
+            Write-Host "VULKAN_SDK = $env:VULKAN_SDK"
+          }
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          $san = "${{ github.event.inputs.sanitizers }}"
+          $args = @("-S", ".", "-B", "build", "-G", "Visual Studio 17 2022", "-A", "x64")
+          if ($san -eq "true") { $args += "-DVENN_ENABLE_SANITIZERS=ON" }
+          cmake @args
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Editor
+        shell: pwsh
+        run: |
+          cmake --build build --config RelWithDebInfo --target VennEditor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: CTest (pure CPU selftests)
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C RelWithDebInfo --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload crash reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: venn-crash-reports
+          path: |
+            build/bin/crash_reports/**
+            build/**/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore

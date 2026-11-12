@@ -4915,6 +4915,30 @@ SceneIoResult loadSceneAdditive(Scene& scene, assets::AssetManager& assets,
     return r;
 }
 
+// P1：与 loadSceneAdditive 共用同一段 `loadSceneFromJson`，唯一差别是
+// JSON 已由 worker 线程读到内存。⚠ 不在这里起线程、不碰 GPU。
+SceneIoResult loadSceneAdditiveText(Scene& scene, assets::AssetManager& assets,
+                                    const std::string& text,
+                                    const std::string& pathForLog,
+                                    std::vector<ecs::Entity>* createdOut) {
+    json root;
+    try {
+        root = json::parse(text);
+    } catch (const std::exception& ex) {
+        SceneIoResult r;
+        r.error = std::string("JSON parse error: ") + ex.what();
+        return r;
+    }
+    SceneIoResult r = loadSceneFromJson(scene, assets, root, pathForLog, true,
+                                        createdOut);
+    if (r.ok) {
+        VK_LOG_INFO("SCENE-STREAM load path=%s entities=%d skipped=%d "
+                    "prefetch=hit",
+                    pathForLog.c_str(), r.entities, r.skipped);
+    }
+    return r;
+}
+
 // ============================================================
 // 公开接口：内存版（编辑器）
 // ============================================================

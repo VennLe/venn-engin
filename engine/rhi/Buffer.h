@@ -41,6 +41,8 @@ private:
     VkDeviceMemory m_memory = VK_NULL_HANDLE;
     VkDeviceSize m_size = 0;
     void* m_mapped = nullptr;
+    // P1：MYVK_VMA=1 时走 VMA 子分配；不透明句柄，见 MemoryAllocator.h。
+    void* m_vmaAlloc = nullptr;
 };
 
 } // namespace rhi

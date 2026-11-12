@@ -184,11 +184,20 @@ python tools/run_regression.py --explain                # 只分析，不跑
 
 ---
 
-## 8 · 顺延项（P1 候选，本阶段不做）
+## 8 · 顺延项（P1 处置状态）
 
-1. 崩溃 minidump / 顶层异常兜底、`VK_ERROR_DEVICE_LOST` 恢复。
-2. 交互式首启向导（任务式面板分组 + 逐步引导，且不破坏 GUI 基线）。
-3. Lua 后端接线 + `.vks` 资产迁移 + 双后端回归。
-4. `check_feature_surface.py` 欠账清零（动画平台 P2/P3 的 env 登记）。
-5. 资源异步加载 / VMA 显存子分配 / `VkPipelineCache` 持久化 / CI + CTest。
-6. Undo 从整场景快照改成增量命令。
+1. 崩溃 minidump / 顶层异常兜底、`VK_ERROR_DEVICE_LOST` 恢复 ——
+   **P1 已交付**（`core/CrashHandler` / `rhi/DeviceLoss` 状态机）。
+2. 交互式首启向导（任务式面板分组 + 逐步引导，且不破坏 GUI 基线）——
+   **P1 已交付**（`Toolbar::drawWelcomeWindow` 任务清单 + 进度 + 落盘，
+   默认仍不自动弹）。
+3. Lua 后端接线 + `.vks` 资产迁移 + 双后端回归 ——
+   **P1 只升级可观测性**（`SCR-LANG` 运行时告警）；接线本身顺延 P2，
+   理由见 `docs/script_language_contract.md` §7。
+4. `check_feature_surface.py` 欠账清零（动画平台 P2/P3 的 env 登记）——
+   **P1 已清零**（P1 新增 env 分类登记 + 白名单，闸门转绿）。
+5. 资源异步加载 / VMA 显存子分配 / `VkPipelineCache` 持久化 / CI + CTest ——
+   **P1 已交付**（`assets/AsyncLoader` / `rhi/MemoryAllocator` /
+   `rhi/PipelineCache` / `.github/workflows/ci.yml` + CTest 四测）。
+6. Undo 从整场景快照改成增量命令 —— **P1 已交付**（`scene/SceneDelta` +
+   `SceneDeltaCommand`，digest 逐位校验，`MYVK_UNDO_SNAPSHOT` 为 A/B 旁路）。

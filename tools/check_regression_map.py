@@ -327,7 +327,33 @@ run("editor/EditorContext.cpp → 选择集（多选）", OLD,
           # 包含空实体（`sceneToJson(..., true)`），是 `entity.create →
           # editor.undo` 能把 stateDigest 逐位还原的前提。这条用例的
           # B 组直接断言该行为，所以改 EditorContext 必须一起重跑。
-          "verify_engine_p0"})
+          "verify_engine_p0",
+          # 2026-11-12（成熟度审视 P1）：`structuralEdit()` 默认改走
+          # `computeSceneDelta` + SceneDeltaCommand（digest 逐位校验，
+          # MYVK_UNDO_SNAPSHOT 为旁路）。verify_engine_p1 的 B 组断言
+          # `DELTA-UNDO mode=delta` 与快照旁路两条路径。
+          "verify_engine_p1"})
+# 2026-11-12（成熟度审视 P1）：P1 专属的四条新链。⚠ want 是**精确等价**
+# （got == want 才绿，EditorContext 那条的长并集就是这条纪律的产物）。
+#   · SceneDelta —— 实体级增量 Undo 的数学本体（digest 逐位判据在这）
+#   · Command.cpp —— SceneDeltaCommand 的 apply / digest 校验；同文件还住
+#     设置类命令（undo_settings）与多选/预制件命令，got 集合如实列出
+#   · ScriptRuntime —— SCR-LANG 告警在实例同步点；脚本三用例也触发它
+#   · LevelStreamer —— 预读命中路径与 LEVELS-PREFETCH-USE 锚点
+run("engine/scene/SceneDelta.cpp → 实体级增量撤销", OLD,
+    with_change("engine/scene/SceneDelta.cpp"),
+    want={"verify_engine_p1"})
+run("editor/Command.cpp → 命令对象（增量 Undo apply）", OLD,
+    with_change("editor/Command.cpp"),
+    want={"verify_engine_p1", "verify_i18n_coverage", "verify_multiselect",
+          "verify_prefab", "verify_undo_settings"})
+run("engine/script/ScriptRuntime.cpp → 脚本运行时（SCR-LANG 告警）", OLD,
+    with_change("engine/script/ScriptRuntime.cpp"),
+    want={"verify_engine_p1", "verify_script", "verify_script_debug",
+          "verify_script_editor"})
+run("engine/scene/LevelStreamer.cpp → 关卡流送（预读命中）", OLD,
+    with_change("engine/scene/LevelStreamer.cpp"),
+    want={"verify_levels", "verify_engine_p1"})
 # 2026-10-27（#316）：批量数学（`editor/MultiEditMath.h`）—— 一个**纯函数**头，
 # 只被 GizmoController 与 InspectorPanel 两处共用，所以 owner 应该**只有**
 # verify_multiselect（外加扫字面量的 i18n 覆盖面）。

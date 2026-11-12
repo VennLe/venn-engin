@@ -453,8 +453,8 @@ def group_c(with_smoke):
     # 新前缀不能撞上任何既有日志锚点 / 断言串
     collisions = []
     for p in verify:
-        if os.path.basename(p) == "verify_engine_p0.py":
-            continue   # 本脚本就是解析这个前缀的，不算冲突
+        if os.path.basename(p) in ("verify_engine_p0.py", "verify_engine_p1.py"):
+            continue   # 本脚本与 P1 兄弟脚本就是解析这个前缀的，不算冲突
         txt = open(p, "r", encoding="utf-8", errors="replace").read()
         if "VK-AGENT " in txt:
             collisions.append(os.path.basename(p))

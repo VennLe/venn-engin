@@ -1,6 +1,7 @@
 #include "rhi/ComputePipeline.h"
 
 #include "rhi/Device.h"
+#include "rhi/PipelineCache.h"   // P1：磁盘持久化 cache
 
 namespace rhi {
 
@@ -38,8 +39,10 @@ ComputePipeline::ComputePipeline(
     ci.stage = stage;
     ci.layout = m_layout;
 
-    VK_CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr,
+    const VkPipelineCache cache = pipelineCacheFor(m_device);
+    VK_CHECK(vkCreateComputePipelines(dev, cache, 1, &ci, nullptr,
                                       &m_pipeline));
+    PipelineCacheStore::get().notePipelineCreated(dev);
 
     vkDestroyShaderModule(dev, module, nullptr);
 }

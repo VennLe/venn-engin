@@ -201,6 +201,36 @@ void ParamEditCommand::redo() {
 
 // ---------------------------------------------------------------- 场景快照
 
+// ---------------------------------------------------------------- P1 增量撤销
+void SceneDeltaCommand::apply(bool forward) {
+    if (!m_scene || !m_assets) return;
+    std::string current;
+    scene::sceneToJson(*m_scene, current, /*includeEmpty=*/true);
+
+    std::string next, err;
+    if (!scene::applySceneDelta(current, m_delta, forward, next, err)) {
+        VK_LOG_ERROR("Command '%s': delta apply failed: %s", m_name.c_str(),
+                     err.c_str());
+        return;
+    }
+    // 逐位校验：重建出来的文本必须与当时那份快照 digest 一致，否则
+    // 说明场景在两次编辑之间被别的路径改过（或 delta 表达不全）。
+    const std::string& expect = forward ? m_afterDigest : m_beforeDigest;
+    const std::string got = scene::sceneTextDigest(next);
+    if (got != expect) {
+        VK_LOG_ERROR("Command '%s': delta digest mismatch got=%s want=%s "
+                     "(refusing partial restore)", m_name.c_str(),
+                     got.c_str(), expect.c_str());
+        return;
+    }
+    const scene::SceneIoResult r =
+        scene::sceneFromJson(*m_scene, *m_assets, next);
+    if (!r.ok) {
+        VK_LOG_ERROR("Command '%s': delta scene restore failed: %s",
+                     m_name.c_str(), r.error.c_str());
+    }
+}
+
 void SceneSnapshotCommand::restore(const std::string& json) {
     if (!m_scene || !m_assets) return;
     const scene::SceneIoResult r =

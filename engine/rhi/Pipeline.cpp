@@ -1,5 +1,6 @@
 #include "rhi/Pipeline.h"
 #include "rhi/Device.h"
+#include "rhi/PipelineCache.h"   // P1：磁盘持久化 cache
 
 #include <algorithm>
 
@@ -153,8 +154,12 @@ Pipeline::Pipeline(Device& device, const PipelineDesc& desc) : m_device(device) 
     ci.renderPass = desc.renderPass;
     ci.subpass = desc.subpass;
 
-    VK_CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr,
+    // P1：传入进程级持久化 cache（VK_NULL_HANDLE = 本次不启用，行为与
+    // P1 之前逐位一致）。创建成功后标脏，退出时由 Device 析构统一落盘。
+    const VkPipelineCache cache = pipelineCacheFor(m_device);
+    VK_CHECK(vkCreateGraphicsPipelines(dev, cache, 1, &ci, nullptr,
                                        &m_pipeline));
+    PipelineCacheStore::get().notePipelineCreated(dev);
 
     vkDestroyShaderModule(dev, vert, nullptr);
     vkDestroyShaderModule(dev, frag, nullptr);

@@ -70,6 +70,15 @@ SceneIoResult loadSceneAdditive(Scene& scene, assets::AssetManager& assets,
                                 const std::string& path,
                                 std::vector<ecs::Entity>* createdOut = nullptr);
 
+// P1（异步流送）：与上面逐位等价，只是「文件已经在内存里了」。
+// `pathForLog` 仍传真实路径 —— 日志 / 相对资源解析都要它，不能省。
+// 由 `assets::AsyncTextLoader` 在 worker 线程预读，主线程调本函数解析，
+// 于是跨关卡边界时的**磁盘 IO 不再卡主线程**（Vulkan 资源仍只在主线程建）。
+SceneIoResult loadSceneAdditiveText(Scene& scene, assets::AssetManager& assets,
+                                    const std::string& text,
+                                    const std::string& pathForLog,
+                                    std::vector<ecs::Entity>* createdOut = nullptr);
+
 // ============================================================
 // 内存态往返（编辑器用）
 //

@@ -390,6 +390,45 @@ FEATURES = [
               "MYVK_OUTLINE_NORMAL", "MYVK_OUTLINE_STRENGTH",
               "MYVK_OUTLINE_COLOR"],
          test="verify_outline", gpu="forward"),
+
+    # ---------------- P0/P1 引擎成熟度（2026-11-12） ----------------
+    # 这批特性与上面所有条目都不同：它们是**基础设施**（契约层 / 崩溃
+    # 兜底 / 管线缓存 / 子分配 / 资产预算 / 脚本语言契约），没有也不会有
+    # 专用 ImGui 面板。它们的用户入口是 P0 落地的**统一命令表**（命令面板
+    # Ctrl+Shift+P 是 GUI 里真实可点的输入框，--agent 会话同源）。
+    # 因此 `ui` 的 token 用命令 id 字符串 —— 它们必须在 editor/ 里能 grep
+    # 到（AgentCommands.cpp 的注册块），命令被删掉时这条特性会红，
+    # "面板点不到"的语义在命令面这里完全成立。E 组的 test 用
+    # verify_engine_p0 / verify_engine_p1 真进程钉死这些命令的行为。
+    #   engine_contract      契约层自检入口
+    #   engine_health        崩溃兜底 / 设备丢失 / 日志健壮性 / 增量 Undo
+    #   gpu_resource_health  PipelineCache / VMA / 资产预算与 GC
+    #   script_contract      脚本语言契约（.vks / Lua 二义收敛）
+    dict(id="engine_contract", name="能力契约层 / 在线会话", roadmap="P0",
+         scope="Editor", panel="Diagnostics ▸ command palette (Ctrl+Shift+P)",
+         ui=["command.list", "command.describe"],
+         env=["MYVK_ENGINE_CMD_TEST"],
+         test="verify_engine_p0", gpu=None),
+    dict(id="engine_health", name="引擎健康（崩溃兜底 / 设备丢失 / 日志 / Undo）",
+         roadmap="P1", scope="Editor",
+         panel="Diagnostics ▸ editor.state / diagnose.deviceLoss",
+         ui=["editor.state", "diagnose.deviceLoss", "diagnose.lastErrors"],
+         env=["MYVK_P1_SELFTEST", "MYVK_CRASH_TEST", "MYVK_CRASH_DIR",
+              "MYVK_LOG_FILE", "MYVK_LOG_LEVEL",
+              "MYVK_DEVICE_LOST_SIMULATE", "MYVK_UNDO_SNAPSHOT"],
+         test="verify_engine_p1", gpu=None),
+    dict(id="gpu_resource_health", name="GPU 资源健康（管线缓存 / VMA / 资产预算）",
+         roadmap="P1", scope="Editor",
+         panel="Diagnostics ▸ asset.stats / asset.gc",
+         ui=["asset.stats", "asset.gc"],
+         env=["MYVK_PIPELINE_CACHE", "MYVK_PIPELINE_CACHE_PATH", "MYVK_VMA"],
+         test="verify_engine_p1", gpu=None),
+    dict(id="script_contract", name="脚本语言契约（.vks 权威 / Lua 目标态）",
+         roadmap="P0-8", scope="Editor",
+         panel="Diagnostics ▸ script.info",
+         ui=["script.info"],
+         env=["MYVK_LUA_BUDGET", "MYVK_GAME_DLL"],
+         test="verify_engine_p0", gpu=None),
 ]
 
 # ============================================================
@@ -576,6 +615,27 @@ ALLOW_EXACT = {
     #      而它红着的时候，所有人都不查"新特性有没有 UI 面"了（见 ① 的注释）。
     "MYVK_SKY_CLOUD", "MYVK_SKY_CLOUD_COLOR", "MYVK_SKY_CLOUD_SCALE",
     "MYVK_SKY_HORIZON", "MYVK_SKY_PRESET", "MYVK_SKY_STAR", "MYVK_SKY_SUN",
+
+    # ---------------- P1 清欠（2026-11-12，28 条 D 组清零的另一半） -------
+    # P0/P1 落地的**基础设施** env 分两类登记：有运行时状态可查 / 可在
+    # 命令面操作的 12 条进了 FEATURES（engine_contract / engine_health /
+    # gpu_resource_health / script_contract）；下面 15 条是纯测试注入、
+    # 构建期工具或离线自检，用户界面上不存在也不该存在，逐条写明理由：
+    "MYVK_ANIM_P2_DEBUG",    # 动画 P2 调试注入（自动化会话里灌参数/触发器）
+    "MYVK_ANIM_P2_PARAM",    # 同上（verify_p2_animation.py 的注入手段）
+    "MYVK_ANIM_P2_TRIGGER",  # 同上
+    "MYVK_ANIM_P3_CACHE",    # 动画 P3 pose 缓存 A/B（bench 用；交互入口是 setter）
+    "MYVK_ANIM_P3_LOD",      # 动画 P3 LOD A/B（同上）
+    "MYVK_ANIM_P3_MEASURE",  # P3 100 角色性能采集（bench_anim_scale.py）
+    "MYVK_ANIM_P3_PARALLEL", # P3 并行采样 A/B
+    "MYVK_ANIM_P3_THREADS",  # P3 worker 数（bench）
+    "MYVK_GAMECODE_KEEP",    # 工程代码生成的调试钩子（保留生成物不编译）
+    "MYVK_GAMECODE_RAWENV",  # 工程代码生成：把环境变量原样抄进 Game.cpp
+    "MYVK_MANNEQUIN",        # UE 骨表导出目标（构建期工具，无界面语义）
+    "MYVK_MANNEQUIN_EMIT",   # 同上：生成 MannequinMap 表的开关
+    "MYVK_MANNEQUIN_TEST",   # 无窗口纯 CPU 自检入口（同 MYVK_PHYS_TEST）
+    "MYVK_SHOT_SELECT",      # 截图脚本 tools/_shot_fullwin.py 的选择器
+    "MYVK_VIEWRIG_TEST",     # 无窗口纯 CPU 自检入口（同上）
 }
 # ③ 诊断 dump（`*_DBG`）。`*_DUMP` 同义：只打日志、不改行为，
 #    与 `MYVK_PHYS_DUMP=<N>`（每 N 帧一行 `PHYS-BODY`）是同一类。

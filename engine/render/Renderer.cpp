@@ -21,6 +21,7 @@
 #include "render/RenderSettingsIO.h"
 #include "render/TerrainPass.h"
 #include "render/WaterPass.h"
+#include "rhi/DeviceLoss.h"   // P1：DEVICE_LOST 检测 / 隔离
 #include "ui2/Ui2Settings.h"
 
 // 编辑器视口要把它自己的离屏输出图注册成 ImGui 纹理
@@ -7079,6 +7080,12 @@ void Renderer::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex,
 }
 
 void Renderer::drawFrame(scene::Scene& scene) {
+    // ---- P1：设备已丢失 → 整帧跳过 ----
+    // 以前这里会继续 submit/present，于是一次真故障刷出几十条验证层错误，
+    // 最后才有一句看不出根因的 "vkQueueSubmit failed"。现在第一帧就隔离，
+    // 主循环在帧末走 tryRecover() / 有序停机（见 core/Application.cpp）。
+    if (rhi::deviceLoss().shouldSkipFrame()) return;
+
     // ---- 本帧 dt（自动曝光的适应速度用）----
     // 首帧没有上一帧时间 → 用 60fps 的估计值（不影响后续帧）。
     {
@@ -7320,6 +7327,13 @@ void Renderer::drawFrame(scene::Scene& scene) {
         VK_NULL_HANDLE, &imageIndex);
     if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
         recreateSwapchain();
+        return;
+    }
+    // P1：DEVICE_LOST 不是" acquire 失败"，是设备已经死了 —— 不能重建
+    // swapchain（那会在死设备上继续调 API），必须走隔离 + 诊断 + 重启。
+    if (acq == VK_ERROR_DEVICE_LOST) {
+        rhi::deviceLoss().report(acq, "acquire",
+                                 static_cast<uint64_t>(m_currentFrame));
         return;
     }
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
@@ -7643,8 +7657,20 @@ void Renderer::drawFrame(scene::Scene& scene) {
     si.pSignalSemaphores = &renderFinished;
     {
         VK_CPU_SCOPE(core::CpuProfiler::kSubmit);
-        VK_CHECK(vkQueueSubmit(m_device->graphicsQueue(), 1, &si,
-                               frame.inFlightFence));
+        // P1：显式取 VkResult，让 DEVICE_LOST 走独立路径而不是被 VK_CHECK
+        // 折成一条泛化的 "Vulkan call failed" 异常。
+        const VkResult sub = vkQueueSubmit(m_device->graphicsQueue(), 1, &si,
+                                           frame.inFlightFence);
+        if (sub == VK_ERROR_DEVICE_LOST) {
+            rhi::deviceLoss().report(sub, "submit",
+                                     static_cast<uint64_t>(m_currentFrame));
+            return;
+        }
+        if (sub != VK_SUCCESS) {
+            VK_LOG_ERROR("[VK_CHECK] Vulkan error %d at %s:%d",
+                         static_cast<int>(sub), __FILE__, __LINE__);
+            throw std::runtime_error("vkQueueSubmit failed");
+        }
     }
 
     // 该 slot 的时戳 query 从这一刻起才保证"已提交"——下一次轮到本
@@ -7671,6 +7697,11 @@ void Renderer::drawFrame(scene::Scene& scene) {
     }
     if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) {
         recreateSwapchain();
+    } else if (pres == VK_ERROR_DEVICE_LOST) {
+        // P1：present 也要单独报一次（驱动重置常在这里第一次暴露）。
+        rhi::deviceLoss().report(pres, "present",
+                                 static_cast<uint64_t>(m_currentFrame));
+        return;
     } else if (pres != VK_SUCCESS) {
         throw std::runtime_error("vkQueuePresentKHR failed");
     }

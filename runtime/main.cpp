@@ -36,6 +36,7 @@
 #include "RuntimeLog.h"
 
 #include "core/Build.h"
+#include "core/CrashHandler.h"
 #include "core/Logger.h"
 
 // ------------------------------------------------------------
@@ -729,12 +730,28 @@ int main(int argc, char** argv) {
         }
 #endif   // !VENN_SHIPPING（无窗口自检区）
 
+        // P1：出货程序是玩家真正跑的那份，崩溃现场比编辑器更重要。
+        // 报告落在日志同目录，玩家报 bug 时两个文件一起打包即可。
+        core::CrashHandlerOptions crashOpt;
+        crashOpt.appName = "Game";
+        const std::size_t slash = logPath.find_last_of("/\\");
+        if (slash != std::string::npos)
+            crashOpt.reportDir = logPath.substr(0, slash) + "/crash_reports";
+        core::installCrashHandler(crashOpt);
+        core::setCrashContext("phase", "game.startup");
+
         runtime::RuntimeApp app(cfg);
         const int rc = app.run(cfg.maxFrames);
         VK_LOG_INFO("GAME-EXIT code=%d log=%s", rc, logPath.c_str());
+        core::flushLogSinks();
+        core::uninstallCrashHandler();
         return rc;
     } catch (const std::exception& e) {
         VK_LOG_ERROR("GAME-EXIT fatal: %s", e.what());
+        core::appendBreadcrumb("fatal=std::exception");
+        core::writeCrashReport("std::exception escaped main", nullptr,
+                               e.what());
+        core::flushLogSinks();
         return 1;
     }
 }

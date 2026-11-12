@@ -1,4 +1,6 @@
 #include "rhi/Device.h"
+#include "rhi/MemoryAllocator.h"
+#include "rhi/PipelineCache.h"
 #include "core/Logger.h"
 
 namespace rhi {
@@ -50,12 +52,20 @@ Device::Device(VkInstance instance, VkSurfaceKHR surface)
         throw std::runtime_error("No suitable Vulkan device found");
     }
     createLogicalDevice();
+    // P1：VMA 必须在任何 Buffer/Image 构造之前 init（MYVK_VMA=1 时）。
+    // 未启用时这是个只读 env 判断，零副作用。
+    vmaSuballocator().init(m_instance, m_physical, m_device);
     VK_LOG_INFO("Device created: %s (graphics family %u)", m_props.deviceName,
                 m_graphicsFamily);
 }
 
 Device::~Device() {
     if (m_device != VK_NULL_HANDLE) {
+        // P1：cache handle 与 VMA allocator 的生命都必须比 VkDevice 短。
+        //    先 flush + destroy，再销毁 device —— 反过来就是在野句柄上
+        //    调 Vulkan API。
+        PipelineCacheStore::get().shutdown(m_device);
+        vmaSuballocator().shutdown(m_device);
         vkDestroyDevice(m_device, nullptr);
         m_device = VK_NULL_HANDLE;
     }
