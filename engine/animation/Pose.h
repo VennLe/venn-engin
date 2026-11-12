@@ -107,4 +107,24 @@ void blendPose(const Pose& a, const Pose& b, float w, Pose& out);
 // 否则"淡入时长 0 就是硬切"这条语义会退化成 1e-7 的软切。
 float smoothFade(float x);
 
+// ---- P3（2026-11-12）：并行采样前的静止 TRS 预热 -----------------------
+//
+// `assets::Skeleton::Joint` 的 `restT/restR/restS` 是 `mutable` 懒填充，
+// 由 `Pose::setRest` 在**第一次采样**时写。`Skeleton.h` 那句「引擎目前
+// 单线程渲染，没有并发采样同一具骨架的路径」正是它成立的唯一前提。
+// 多个 worker 第一次同时采样同一具骨架时，会并发写同一块
+// `restTRSReady` / `restR` —— 数据竞争，且症状是偶发的姿势跳变，
+// 不是稳定可复现的错值。
+//
+// 解法不是在 `setRest` 里加锁（每根骨一次原子操作，等于把并行的收益
+// 全交出去），而是**在启动 worker 之前、在主线程预热一次**：
+// 预热走的就是 `Pose::setRest` 本身，与运行时用同一份
+// `decomposeTRS()` 浮点路径，因此第一帧与第 N 帧逐位相同。
+// 预热之后 `setRest` 只剩下拷贝，整个采样路径对骨架只读。
+//
+// ⚠ 调用契约：`AnimParallelBatch::sample()` 内部会自动对批次里出现的
+//   每个唯一骨架调一次；手动并行采样前也必须先调它。
+// ⚠ `restLocal` 一旦被就地修改（RigEdit 之外的路径），必须重新预热。
+void prepareSkeletonRestCache(const assets::Skeleton& skel);
+
 } // namespace animation

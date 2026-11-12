@@ -11,6 +11,10 @@
 #include "animation/RetargetSource.h"
 #include "animation/SkeletonContract.h"
 #include "assetio/RetargetMath.h"
+// P3（2026-11-12）：并行批量采样 / LOD·流式·pose 缓存 / 量化压缩
+#include "animation/AnimParallel.h"
+#include "animation/AnimLod.h"
+#include "assetio/AnimQuantize.h"
 
 #include "animation/AnimatorSystem.h"
 #include "animation/AnimController.h"
@@ -7430,6 +7434,340 @@ int runAnimationSelfTest() {
             sys.setDebugCapture(true);
             reportFlag("p2_debug_toggle", sys.debugCapture(), "enabled");
         }
+    }
+
+    // ================================================================
+    // P3 · 规模化（2026-11-12）：并行 / 量化 / LOD / 流式 / pose 缓存
+    // ================================================================
+    {
+        auto sameJoints = [](const std::vector<glm::mat4>& a,
+                             const std::vector<glm::mat4>& b) {
+            if (a.size() != b.size()) return false;
+            if (a.empty()) return true;
+            return std::memcmp(a.data(), b.data(),
+                               a.size() * sizeof(glm::mat4)) == 0;
+        };
+        auto samePose = [](const Pose& a, const Pose& b) {
+            if (a.translation.size() != b.translation.size() ||
+                a.rotation.size() != b.rotation.size() ||
+                a.scale.size() != b.scale.size()) return false;
+            if (a.translation.empty()) return true;
+            return std::memcmp(a.translation.data(), b.translation.data(),
+                               a.translation.size() * sizeof(glm::vec3)) == 0 &&
+                   std::memcmp(a.rotation.data(), b.rotation.data(),
+                               a.rotation.size() * sizeof(glm::quat)) == 0 &&
+                   std::memcmp(a.scale.data(), b.scale.data(),
+                               a.scale.size() * sizeof(glm::vec3)) == 0;
+        };
+
+        // ---- ① 并行批量采样：逐位确定 -------------------------------
+        auto sk1 = std::make_shared<assets::Skeleton>(makeChainSkeleton());
+        auto sk2 = std::make_shared<assets::Skeleton>(makeChainSkeleton());
+        const assets::AnimationClip c0 = makeClip(1.0f, "base");
+        const assets::AnimationClip c1 = makeClip(2.0f, "other");
+        sk1->clips = {c0, c1};
+        sk2->clips = {c0};
+        prepareSkeletonRestCache(*sk1);
+        prepareSkeletonRestCache(*sk2);
+        bool allReady = true;
+        for (const auto& j : sk1->joints)
+            if (!j.restTRSReady) allReady = false;
+        reportFlag("p3_rest_cache_prewarmed", allReady, "all_joints");
+
+        std::vector<AnimSampleRequest> reqs;
+        for (int i = 0; i < 8; ++i) {
+            AnimSampleRequest r;
+            r.skel = (i % 2) ? sk2.get() : sk1.get();
+            r.clip = (i % 3 == 0) ? &sk1->clips[0] : &sk1->clips[1];
+            r.time = 0.125f * static_cast<float>(i);
+            r.entityId = static_cast<std::uint32_t>(100 + i);
+            reqs.push_back(r);
+        }
+        AnimParallelBatch serial(1), par(4);
+        std::vector<Pose> pa, pb, pc;
+        const AnimParallelStats s1 = serial.sample(reqs, pa);
+        const AnimParallelStats s4 = par.sample(reqs, pb);
+        reportFlag("p3_parallel_bitwise_1_vs_4",
+                   s1.digest == s4.digest && pa.size() == pb.size(),
+                   "digest_equal");
+        bool poseSame = pa.size() == pb.size();
+        for (std::size_t i = 0; poseSame && i < pa.size(); ++i)
+            poseSame = samePose(pa[i], pb[i]);
+        reportFlag("p3_parallel_pose_bytes_equal", poseSame, "memcmp");
+        reportFlag("p3_parallel_configured_threads",
+                   par.threads() == 4 && s4.configuredThreads == 4 &&
+                       s4.ranThreads == 4,
+                   "cfg4_ran4");
+        const AnimParallelStats s4b = par.sample(reqs, pc);
+        reportFlag("p3_parallel_two_runs_deterministic",
+                   s4.digest == s4b.digest && pb.size() == pc.size(),
+                   "digest_equal");
+        std::vector<AnimSampleRequest> one(reqs.begin(), reqs.begin() + 1);
+        std::vector<Pose> po;
+        const AnimParallelStats so = par.sample(one, po);
+        reportFlag("p3_parallel_single_job_serial",
+                   so.jobs == 1 && so.configuredThreads == 4 &&
+                       so.ranThreads == 1,
+                   "ran1");
+        std::vector<AnimSampleRequest> none;
+        std::vector<Pose> pn;
+        const AnimParallelStats sn = par.sample(none, pn);
+        reportFlag("p3_parallel_empty_batch",
+                   sn.jobs == 0 && pn.empty() &&
+                       sn.digest == 0xcbf29ce484222325ull,
+                   "fnv_offset");
+        reportFlag("p3_parallel_digest_of",
+                   AnimParallelBatch::digestOf(pa) == s1.digest,
+                   "helper_consistent");
+
+        // ---- ② 量化压缩：误差有界 + 常量轨折叠 ----------------------
+        assetio::SourceClip sc;
+        sc.name = "quant_fixture";
+        sc.duration = 2.0f;
+        assetio::SourceTrack rot;
+        rot.joint = 0;
+        rot.path = 1;
+        for (int i = 0; i < 128; ++i) {
+            rot.times.push_back(2.0f * i / 127.0f);
+            const glm::quat q = glm::angleAxis(
+                glm::radians(0.5f * i), glm::vec3(0.0f, 0.0f, 1.0f));
+            rot.values.push_back(glm::vec4(q.x, q.y, q.z, q.w));
+        }
+        sc.tracks.push_back(rot);
+        assetio::SourceTrack rotConst;
+        rotConst.joint = 1;
+        rotConst.path = 1;
+        for (int i = 0; i < 64; ++i) {
+            rotConst.times.push_back(2.0f * i / 63.0f);
+            rotConst.values.push_back(glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        }
+        sc.tracks.push_back(rotConst);
+        assetio::SourceTrack tr;
+        tr.joint = 2;
+        tr.path = 0;
+        for (int i = 0; i < 128; ++i) {
+            tr.times.push_back(2.0f * i / 127.0f);
+            tr.values.push_back(glm::vec4(0.01f * i, -0.005f * i,
+                                          0.002f * i, 0.0f));
+        }
+        sc.tracks.push_back(tr);
+        assetio::SourceTrack trConst;
+        trConst.joint = 3;
+        trConst.path = 0;
+        for (int i = 0; i < 64; ++i) {
+            trConst.times.push_back(2.0f * i / 63.0f);
+            trConst.values.push_back(glm::vec4(1.0f, 2.0f, 3.0f, 0.0f));
+        }
+        sc.tracks.push_back(trConst);
+        assetio::SourceTrack scConst;
+        scConst.joint = 4;
+        scConst.path = 2;
+        for (int i = 0; i < 32; ++i) {
+            scConst.times.push_back(2.0f * i / 31.0f);
+            scConst.values.push_back(glm::vec4(1.0f, 1.0f, 1.0f, 0.0f));
+        }
+        sc.tracks.push_back(scConst);
+
+        assetio::QuantizedClip q48;
+        const assetio::QuantizeStats st48 =
+            assetio::quantizeClip(sc, q48, assetio::QuantizeOptions{48, 16,
+                                                                    true});
+        reportFlag("p3_quant_constant_fold",
+                   st48.constantTracks == 3 && st48.keysOut < st48.keysIn,
+                   "three_folded");
+        reportFlag("p3_quant_duration_kept",
+                   q48.duration == 2.0f && q48.name == "quant_fixture",
+                   "duration2");
+        reportFlag("p3_quant_bytes_saved",
+                   st48.bytesOut < st48.bytesIn &&
+                       st48.compressionRatio() < 0.8f,
+                   "ratio<0.8");
+        reportFlag("p3_quant_r48_error_bounded",
+                   st48.maxRotErrDeg < 0.05f,
+                   "rot<0.05deg");
+        reportFlag("p3_quant_t16_error_bounded",
+                   st48.maxPosErr < 1.0e-3f, "pos<1e-3");
+        assetio::SourceClip back;
+        assetio::dequantizeClip(q48, back);
+        reportFlag("p3_quant_roundtrip_shape",
+                   back.duration == 2.0f && back.name == "quant_fixture" &&
+                       back.tracks.size() == sc.tracks.size(),
+                   "shape5");
+        reportFlag("p3_quant_constant_bitwise",
+                   back.tracks[1].values.size() == 1 &&
+                       back.tracks[1].values[0] ==
+                           sc.tracks[1].values[0],
+                   "exact");
+
+        assetio::QuantizeOptions opt32;
+        opt32.rotationBits = 32;
+        assetio::QuantizedClip q32;
+        const assetio::QuantizeStats st32 =
+            assetio::quantizeClip(sc, q32, opt32);
+        reportFlag("p3_quant_r32_error_bounded",
+                   st32.maxRotErrDeg < 0.5f, "rot<0.5deg");
+        reportFlag("p3_quant_r48_better_than_r32",
+                   st48.maxRotErrDeg <= st32.maxRotErrDeg &&
+                       st32.bytesOut < st48.bytesOut,
+                   "accuracy_vs_size");
+
+        // q 与 -q 是同一个旋转：符号翻转不能让量化反解出相反旋转。
+        assetio::SourceTrack flip = rot;
+        for (std::size_t i = 0; i < flip.values.size(); ++i)
+            if (i % 2) flip.values[i] = -flip.values[i];
+        assetio::SourceClip flipClip;
+        flipClip.name = "flip";
+        flipClip.duration = 2.0f;
+        flipClip.tracks.push_back(flip);
+        assetio::QuantizedClip qflip;
+        const assetio::QuantizeStats stflip =
+            assetio::quantizeClip(flipClip, qflip);
+        reportFlag("p3_quant_quat_sign_invariant",
+                   stflip.maxRotErrDeg < 0.05f, "sign_folded");
+
+        // ---- ③ 动画 LOD ----------------------------------------------
+        const AnimLodConfig lc;
+        reportFlag("p3_lod_levels",
+                   AnimLodController::levelFor(24.9f, lc) ==
+                           AnimLodLevel::Full &&
+                   AnimLodController::levelFor(25.0f, lc) ==
+                           AnimLodLevel::Reduced &&
+                   AnimLodController::levelFor(60.0f, lc) ==
+                           AnimLodLevel::Coarse &&
+                   AnimLodController::levelFor(120.0f, lc) ==
+                           AnimLodLevel::Frozen,
+                   "four_bands");
+        reportFlag("p3_lod_hz",
+                   AnimLodController::hzFor(AnimLodLevel::Reduced, lc) ==
+                       15.0f &&
+                   AnimLodController::hzFor(AnimLodLevel::Frozen, lc) ==
+                       0.0f,
+                   "15_and_0");
+        AnimLodController lod;
+        lod.beginFrame();
+        const bool d1 = lod.due(7, AnimLodLevel::Reduced, 0.0f);
+        const bool d2 = lod.due(7, AnimLodLevel::Reduced, 0.01f);
+        const bool d3 = lod.due(7, AnimLodLevel::Reduced, 0.07f);
+        reportFlag("p3_lod_reduced_throttle",
+                   d1 && !d2 && d3, "15hz_gate");
+        reportFlag("p3_lod_frozen_never",
+                   !lod.due(8, AnimLodLevel::Frozen, 100.0f),
+                   "frozen");
+        reportFlag("p3_lod_level_change_forces_update",
+                   lod.due(7, AnimLodLevel::Full, 0.011f), "changed");
+        lod.note(AnimLodLevel::Frozen, false);
+        lod.note(AnimLodLevel::Reduced, true);
+        reportFlag("p3_lod_stats",
+                   lod.stats().frozen == 1 && lod.stats().skipped == 1 &&
+                       lod.stats().evaluated == 1,
+                   "counters");
+
+        // ---- ④ 流式热度 ----------------------------------------------
+        ClipStreamer streamer;
+        streamer.configure(2);
+        streamer.beginFrame();
+        streamer.touch("idle");
+        streamer.touch("walk");
+        streamer.touch("run");
+        reportFlag("p3_stream_budget",
+                   streamer.stats().residentClips == 2 &&
+                       streamer.stats().overBudget == 1 &&
+                       streamer.stats().touchedClips == 3,
+                   "2_of_3");
+        streamer.beginFrame();
+        streamer.touch("idle");
+        reportFlag("p3_stream_resident_persists",
+                   streamer.stats().residentClips == 2 &&
+                       streamer.stats().touchedClips == 1 &&
+                       streamer.stats().uniqueClips == 3,
+                   "cross_frame");
+
+        // ---- ⑤ pose 缓存 ---------------------------------------------
+        PoseCache cache;
+        cache.beginFrame();
+        PoseCacheKey ck;
+        ck.skel = sk1.get();
+        ck.clip = &c0;
+        ck.time = 0.5f;
+        ck.signature = 0x1234u;
+        reportFlag("p3_cache_first_miss", !cache.shouldReuse(1, ck), "miss");
+        reportFlag("p3_cache_hit", cache.shouldReuse(1, ck), "hit");
+        ck.time = 0.6f;
+        reportFlag("p3_cache_time_change_miss",
+                   !cache.shouldReuse(1, ck), "miss");
+        ck.time = 0.5f;
+        ck.signature = 0x9999u;
+        reportFlag("p3_cache_signature_miss",
+                   !cache.shouldReuse(1, ck), "miss");
+        cache.invalidate(1);
+        reportFlag("p3_cache_invalidate",
+                   !cache.shouldReuse(1, ck), "miss");
+        reportFlag("p3_cache_hit_rate",
+                   cache.stats().hits == 1 && cache.stats().misses == 4 &&
+                       cache.stats().hitRate() > 0.19f &&
+                       cache.stats().hitRate() < 0.21f,
+                   "1_of_5");
+        float a = 1.0f, b = std::nextafter(1.0f, 2.0f);
+        std::uint32_t ha = 0, hb = 0;
+        PoseCache::foldFloat(ha, a);
+        PoseCache::foldFloat(hb, b);
+        reportFlag("p3_cache_signature_bitwise", ha != hb, "1ulp_differs");
+
+        // ---- ⑥ 系统接线：默认关 + 开并行逐位不变 --------------------
+        AnimatorSystem def;
+        reportFlag("p3_system_defaults_off",
+                   !def.parallelSampling() && !def.animLod() &&
+                       !def.poseCaching() && !def.measure(),
+                   "all_off");
+        auto f = std::unique_ptr<Fixture>(new Fixture);
+        buildFixture(*f, c0, true, true);
+        auto* skc = f->scene.world().get<ecs::SkinnedMeshComponent>(f->root);
+        AnimatorSystem sys0;
+        sys0.tick(f->scene, 0.0f);
+        const std::vector<glm::mat4> j0 = skc ? skc->jointMatrices
+                                             : std::vector<glm::mat4>{};
+        AnimatorSystem sys1;
+        sys1.setParallelSampling(true, 1);
+        sys1.tick(f->scene, 0.0f);
+        const std::vector<glm::mat4> j1 = skc->jointMatrices;
+        AnimatorSystem sys4;
+        sys4.setParallelSampling(true, 4);
+        sys4.tick(f->scene, 0.0f);
+        const std::vector<glm::mat4> j4 = skc->jointMatrices;
+        reportFlag("p3_system_parallel_bitwise",
+                   !j0.empty() && sameJoints(j0, j1) && sameJoints(j0, j4),
+                   "memcmp");
+        reportFlag("p3_system_parallel_hits",
+                   sys1.lastParallelHits() == 1 &&
+                       sys1.lastParallelMisses() == 0 &&
+                       sys4.lastParallelHits() == 1 &&
+                       sys4.lastParallelStats().configuredThreads == 4,
+                   "hit1");
+        AnimatorSystem sysm;
+        sysm.setMeasure(true);
+        sysm.tick(f->scene, 0.0f);
+        reportFlag("p3_system_measure_no_behavior_change",
+                   sameJoints(j0, skc->jointMatrices) &&
+                       sysm.measuredFrames() == 1 &&
+                       sysm.accumulatedTickUs() >= 0.0,
+                   "timed");
+        AnimatorSystem sysl;
+        sysl.setAnimLod(true);
+        sysl.setLodCamera(glm::vec3(10000.0f, 0.0f, 0.0f));
+        sysl.tick(f->scene, 0.0f);
+        reportFlag("p3_system_lod_frozen_reuses",
+                   sysl.lastLodStats().frozen == 1 &&
+                       sysl.lastP3Skipped() == 1 &&
+                       sameJoints(j0, skc->jointMatrices),
+                   "reuse");
+        AnimatorSystem sysc;
+        sysc.setPoseCaching(true);
+        sysc.tick(f->scene, 0.0f);
+        sysc.tick(f->scene, 0.0f);
+        reportFlag("p3_system_cache_hit",
+                   sysc.lastPoseCacheStats().hits == 1 &&
+                       sysc.lastP3Skipped() == 1,
+                   "second_frame");
     }
 
     const int failures = g_fail;

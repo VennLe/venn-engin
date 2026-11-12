@@ -1363,6 +1363,15 @@ DEFAULT = [
     #     `replayRecordedFrame()`，重放摘要与录制帧逐位相等
     # ⚠ 按用户约定，本用例单跑即可，不代表授权启动全量回归。
     "verify_p2_animation",
+    # ---- 动画平台 P3（2026-11-12）：规模化 ----
+    # 并行批量采样（worker 池 + 帧栅栏 + 静止 TRS 预热）、量化压缩、
+    # 动画 LOD / 流式热度 / pose 缓存，外加 100 角色性能基线。判据：
+    #   A 39 条 p3_* 数值自检 + ANIM-TOTAL fail=0 + 静态契约
+    #   B 七种真进程配置下 ANIM-P0-POSE 摘要逐位相同；4 线程全命中；
+    #     LOD / pose 缓存真的跳过求值；不设 env 时零新增日志
+    #   C 100 角色全并行命中 + UE 源包按量化位宽估算的包体/内存对比
+    # ⚠ 按用户约定，本用例单跑即可，不代表授权启动全量回归。
+    "verify_p3_scale",
 ]
 
 # 结果行：兼容几种写法。取**最后一条**，因为有的脚本会先打一堆中间断言。
@@ -3102,6 +3111,22 @@ TRIGGERS = {
                             "editor/PanelRegistry.h",
                             "engine/i18n/ZhTable.cpp",
                             "assets/graphs/*"],
+    # ---- 动画平台 P3（2026-11-12）：规模化 ----
+    # 纯数学/策略层（AnimParallel / AnimLod / AnimQuantize）是 P3 自检的
+    # 直接对象；`Pose.*` 里的 prepareSkeletonRestCache 是并行的线程安全
+    # 前提；`AnimGraphDebug.*` 提供逐位摘要；`AnimOps.*` 提供量化误差
+    # 用的 quatAngleDeg；`AnimatorSystem.*` 是三个开关的接线点。
+    # ⚠ `CMakeLists.txt` 在 GLOBAL_GLOBS 里，刻意不登记。
+    # ⚠ `tools/**` 不在 WATCH_ROOTS（编辑器会写运行时数据），
+    #   改采集器本身走全量，别在这里写死路径。
+    "verify_p3_scale": ["engine/animation/AnimParallel.*",
+                        "engine/animation/AnimLod.*",
+                        "engine/animation/AnimatorSystem.*",
+                        "engine/animation/AnimationSelfTest.cpp",
+                        "engine/animation/Pose.*",
+                        "engine/animation/AnimGraphDebug.*",
+                        "assetio/AnimQuantize.*",
+                        "assetio/AnimOps.*"],
     # ---- 普通选择的轮廓高光（2026-11-05）----
     # 两段实现跨了四个地方：深度预通道写标记（`depth_only.frag` + Renderer
     # 的选中集合）、后处理扩张（`post.frag` + PostProcess 的 camfx.zw）、

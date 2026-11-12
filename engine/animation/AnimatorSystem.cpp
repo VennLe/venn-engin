@@ -934,6 +934,102 @@ LeaderPoseStats AnimatorSystem::applyLeaderPoses(scene::Scene& scene,
 // P2 调试采集 / Rewind 回放
 // ============================================================
 
+// ============================================================
+// P3（2026-11-12）：规模化 —— 开关、预扫描、批量采样
+// ============================================================
+
+namespace {
+
+bool p3EnvOn(const char* name) {
+    // 与 P0/P2 的钩子同一条纪律：只解析一次，未设置时 tick 里多出来的
+    // 只有一个 bool 判断，老场景一行日志都不多。
+    static const std::map<std::string, bool> vals = [] {
+        std::map<std::string, bool> m;
+        for (const char* n : {"MYVK_ANIM_P3_PARALLEL",
+                             "MYVK_ANIM_P3_LOD",
+                             "MYVK_ANIM_P3_CACHE",
+                             "MYVK_ANIM_P3_MEASURE"}) {
+            const char* e = std::getenv(n);
+            m[n] = (e && e[0] && e[0] != '0');
+        }
+        return m;
+    }();
+    const auto it = vals.find(name);
+    return it != vals.end() && it->second;
+}
+
+int p3EnvThreads() {
+    static const int n = [] {
+        const char* e = std::getenv("MYVK_ANIM_P3_THREADS");
+        return e ? std::atoi(e) : 0;
+    }();
+    return n;
+}
+
+} // namespace
+
+void AnimatorSystem::setParallelSampling(bool on, int threads) {
+    m_p3Parallel = on;
+    if (on) m_parallel.configure(threads > 0 ? threads : 0);
+}
+
+bool AnimatorSystem::queueParallelSample(uint32_t entityId,
+                                         ecs::AnimatorComponent* an,
+                                         ecs::SkinnedMeshComponent& sk,
+                                         float dt, bool advance) {
+    // ⚠ 这一份筛选条件就是「主循环里 time 能被精确预测」的契约。
+    //   任何会改 time / 叠加姿态 / 引入第二姿势源的分支都必须排除，
+    //   否则并行预算出来的 time 与主循环推进后的 time 不同，
+    //   命中校验会 miss 并回落老路径（安全但白算），更糟的是漏判。
+    if (m_leaderOf.find(entityId) != m_leaderOf.end()) return false;
+    assets::Model* model = (an && an->model) ? an->model : sk.model;
+    if (!model || !model->skeleton) return false;
+    const assets::Skeleton& skel = *model->skeleton;
+    if (skel.jointCount() <= 0) return false;
+    if (an) {
+        // defaultClip 还没补过 → 主循环这一帧会改 clipName，预算必然错。
+        if (!an->appliedDefaultClip ||
+            !an->graphPath.empty() || !an->controllerPath.empty() ||
+            !an->editClipPath.empty() || !an->constraintPath.empty() ||
+            !an->layers.empty() || !an->nlaTracks.empty() ||
+            !an->eventTracks.empty() ||
+            an->rootMotion != ecs::AnimatorComponent::RootMotionMode::Off)
+            return false;
+    }
+    if (sk.blending() || sk.fading() || m_strideCurveOn) return false;
+    if (m_leadersWanted.find(entityId) != m_leadersWanted.end()) return false;
+
+    const assets::AnimationClip* clip =
+        sk.clipName.empty() ? nullptr : skel.findClip(sk.clipName);
+    float t = an ? an->time : sk.time;
+    const float speed = an ? an->speed : sk.speed;
+    const bool playing = an ? an->playing : sk.playing;
+    const bool loop = an ? an->loop : sk.loop;
+    const float dur = clip ? clip->duration : 0.0f;
+    // 与 tick 第 3 步的**同一串运算**，顺序都不改，保证浮点逐位相同。
+    if (advance && playing) {
+        t += dt * speed;
+        if (dur > 0.0f) {
+            if (loop) {
+                if (t >= dur || t < 0.0f) t = wrapTime(t, dur);
+            } else {
+                t = std::clamp(t, 0.0f, dur);
+            }
+        } else if (t < 0.0f) {
+            t = 0.0f;
+        }
+    }
+
+    AnimSampleRequest r;
+    r.skel = &skel;
+    r.clip = clip;
+    r.time = t;
+    r.entityId = entityId;
+    m_p3Index[entityId] = m_p3Requests.size();
+    m_p3Requests.push_back(r);
+    return true;
+}
+
 void AnimatorSystem::setDebugCapture(bool on) {
     m_debugCapture = on;
     for (auto& kv : m_recorders) kv.second->setEnabled(on);
@@ -992,6 +1088,26 @@ bool AnimatorSystem::replayRecordedFrame(uint32_t entityId, uint64_t frame,
 
 int AnimatorSystem::tick(scene::Scene& scene, float dt) {
     ++m_frames;
+
+    // ---- P3 自动化钩子（默认全关）----
+    // 与 P2 的 DEBUG 钩子同一条纪律：环境变量只给自动化用，交互入口是
+    // 三个 setter。未设置时下面三次查找是常量开销，求值路径一行不走。
+    if (p3EnvOn("MYVK_ANIM_P3_PARALLEL") && !m_p3Parallel)
+        setParallelSampling(true, p3EnvThreads());
+    if (p3EnvOn("MYVK_ANIM_P3_LOD") && !m_p3Lod) m_p3Lod = true;
+    if (p3EnvOn("MYVK_ANIM_P3_CACHE") && !m_p3Cache) m_p3Cache = true;
+    if (p3EnvOn("MYVK_ANIM_P3_MEASURE") && !m_p3Measure) m_p3Measure = true;
+    const bool p3Timed =
+        m_p3Measure || m_p3Parallel || m_p3Lod || m_p3Cache;
+    if (p3Timed) m_p3TickStart = std::chrono::steady_clock::now();
+    m_p3Clock += (dt > 0.0f) ? dt : 0.0f;
+    m_p3Hits = 0;
+    m_p3Misses = 0;
+    m_p3Skipped = 0;
+    m_lastParallel = AnimParallelStats{};
+    m_lod.beginFrame();
+    m_poseCache.beginFrame();
+    m_streamer.beginFrame();
 
     // ---- 物理用的时间步（2026-10-25，弹簧骨）----
     //
@@ -1235,6 +1351,24 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
             m_leadersWanted.insert(led.id);
         });
 
+    // ---- P3 并行预采样（主线程收集请求，worker 池算底座姿势）----
+    // 位置：leader 预扫描之后（要用 m_leaderOf / m_leadersWanted 排除
+    // follower 与 leader）、主遍历之前（主循环推进完 time 后要能命中）。
+    // ⚠ 预扫描全程只读，不写任何组件；time 预算是主循环第 3 步的同一串
+    //   运算的纯函数版，命中校验在主循环里按 (skel, clip, time) 逐位比对，
+    //   对不上就回落原采样路径 —— 猜错只会变慢，不会算错。
+    m_p3Requests.clear();
+    m_p3Index.clear();
+    if (m_p3Parallel) {
+        w.each<ecs::SkinnedMeshComponent>(
+            [&](ecs::Entity ent, ecs::SkinnedMeshComponent& sk) {
+                queueParallelSample(ent.id,
+                                    w.get<ecs::AnimatorComponent>(ent),
+                                    sk, dt, advance);
+            });
+        m_lastParallel = m_parallel.sample(m_p3Requests, m_p3Poses);
+    }
+
     w.each<ecs::SkinnedMeshComponent>(
         [&](ecs::Entity ent, ecs::SkinnedMeshComponent& sk) {
             ecs::AnimatorComponent* an = w.get<ecs::AnimatorComponent>(ent);
@@ -1272,6 +1406,42 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                 w.get<ecs::TwoBoneIKComponent>(ent);
             const ecs::SpringBoneComponent* sbComp =
                 w.get<ecs::SpringBoneComponent>(ent);
+
+            // ---- P3：动画 LOD（URO 降频） / 纯 clip 实体判定 ----
+            //
+            // `p3Simple` 是 pose 缓存的准入条件：弹簧骨 / LookAt / IK 都
+            // **自带状态**，即使 clip 与 time 没变它们也在演化，把它们整帧
+            // 冻住会得到「头发停在半空」这种不报错的错。图 / 层 / NLA /
+            // 约束 / 状态机 / 混合 / 过渡同理：任一存在都可能有独立播放头。
+            const bool p3Simple =
+                !laComp && !ikComp && !sbComp &&
+                (!an || (an->graphPath.empty() &&
+                         an->controllerPath.empty() &&
+                         an->editClipPath.empty() &&
+                         an->constraintPath.empty() &&
+                         an->layers.empty() && an->nlaTracks.empty() &&
+                         an->eventTracks.empty() &&
+                         an->rootMotion ==
+                             ecs::AnimatorComponent::RootMotionMode::Off)) &&
+                !sk.blending() && !sk.fading() && !m_strideCurveOn;
+            if (m_p3Lod &&
+                m_leadersWanted.find(ent.id) == m_leadersWanted.end()) {
+                const ecs::TransformComponent* tf =
+                    w.get<ecs::TransformComponent>(ent);
+                const glm::vec3 p =
+                    tf ? tf->position : glm::vec3(0.0f);
+                const float dist = glm::length(p - m_lodCamera);
+                const AnimLodLevel lv =
+                    AnimLodController::levelFor(dist, m_lod.config());
+                const bool dueNow = m_lod.due(ent.id, lv, m_p3Clock);
+                m_lod.note(lv, dueNow);
+                if (!dueNow) {
+                    // URO：这一帧不更新姿势，`sk.jointMatrices` 保持上一帧。
+                    // 不做插值、不做半帧采样，因此不存在「第三种姿势」。
+                    ++m_p3Skipped;
+                    return;
+                }
+            }
 
             // ---- 1) Animator：defaultClip 补一次 ----
             // 只在**第一次见到这个实体**时补，且只在 clipName 空着时补。
@@ -1493,6 +1663,35 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                 lastAnimLoop = an->loop;
             }
 
+            // ---- P3：静止 / 参数未变时的 pose 缓存 ----
+            // 签名必须覆盖所有会影响姿势的输入。p3Simple 已经把带独立
+            // 播放头与自带状态的组件全排除了，所以这里只需这一段。
+            // ⚠ 命中时整帧求值跳过（jointMatrices 保持上一帧），
+            //   与 LOD 的 URO 是同一种「少算」，不是另一种求值。
+            if (m_p3Cache && p3Simple) {
+                PoseCacheKey key;
+                key.skel = &skel;
+                key.clip = clip;
+                key.time = time;
+                std::uint32_t sig = 0x811c9dc5u;
+                PoseCache::foldFloat(sig, speed);
+                PoseCache::foldU32(sig, playing ? 1u : 0u);
+                PoseCache::foldU32(sig, loop ? 1u : 0u);
+                for (unsigned char c : sk.clipName)
+                    PoseCache::foldU32(sig, c);
+                PoseCache::foldFloat(sig, sk.blendWeight);
+                PoseCache::foldFloat(sig, sk.fadeT);
+                key.signature = sig;
+                if (m_poseCache.shouldReuse(ent.id, key)) {
+                    ++m_p3Skipped;
+                    return;
+                }
+            }
+            // 流式热度：只统计**本帧真的求值了**的实体。被 URO 或 pose
+            // 缓存跳过的实体不该把冷 clip 顶成热的。
+            if (m_p3Lod || m_p3Cache || m_p3Parallel)
+                m_streamer.touch(sk.clipName);
+
             // ---- 5) 采样 → 底座姿势 ----
             //
             // P5（2026-10-22）：状态切换时走**双采样 + 混合**。见
@@ -1507,6 +1706,29 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
             // 到其中一条 —— 症状是"只有过渡的时候层不生效"。
             Pose* base = &m_pose;
 
+            // ---- P3：并行预采样命中 → 直接取用 worker 算好的底座 ----
+            // ⚠ 命中校验按 (骨架, clip, time) **逐位**比对。预算的 time
+            //   与主循环推进后的 time 只要差 1 ulp 就判 miss 回落老路径：
+            //   猜错的代价是白算一次采样，绝不会拿错姿势上屏。
+            bool p3BaseFromParallel = false;
+            if (m_p3Parallel) {
+                const auto pit = m_p3Index.find(ent.id);
+                if (pit != m_p3Index.end()) {
+                    const std::size_t ix = pit->second;
+                    if (ix < m_p3Requests.size() && ix < m_p3Poses.size() &&
+                        m_p3Requests[ix].skel == &skel &&
+                        m_p3Requests[ix].clip == clip &&
+                        m_p3Requests[ix].time == time) {
+                        m_pose = m_p3Poses[ix];
+                        base = &m_pose;
+                        p3BaseFromParallel = true;
+                        ++m_p3Hits;
+                    } else {
+                        ++m_p3Misses;
+                    }
+                }
+            }
+
             // ---- 5.0g) P1 可组合求值图（2026-11-10）----
             //
             // 位置：**底座采样之前**。图有效时由它产出 `m_pose`，下面
@@ -1517,6 +1739,11 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
             // ⚠ 空 `graphPath` 时连 `graphFor()` 都不调，老场景多出来的
             //   只有一个 bool 判断，逐位不变（判据①由结构保证）。
             bool graphApplied = false;
+            // P3：命中并行预采样时整段底座采样短路。下面这段刻意**不整体
+            // 缩进**——200 行的纯缩进 diff 会让「改了什么」完全读不出来，
+            // 而这里只是加一层 if，语义边界由这两行括号说清。
+            // `graphApplied` 留在外层作用域：5.0d 额外混合槽要读它。
+            if (!p3BaseFromParallel) {
             if (an && !an->graphPath.empty()) {
                 ++m_lastGraphs;
                 GraphFile* gf =
@@ -1712,6 +1939,7 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
             } else if (!graphApplied) {
                 samplePose(skel, clip, time, m_pose);
             }   // graphApplied：m_pose 已由图求值写好，不再二次采样
+            }   // P3：!p3BaseFromParallel
 
             // ---- 5.0d) 额外混合槽：第 3 段起（N 段混合，2026-11-07）----
             //
@@ -1919,6 +2147,16 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
         m_lastAttachUnresolvedSeen = m_lastAttach.unresolved;
     }
 
+    // P3：累计整帧 tick 墙钟。放在自检锚点之前，让汇总日志读到的
+    // 是**含本帧**的累计值；日志本身那点格式化开销不计入（可忽略）。
+    // ⚠ 对照组 `MYVK_ANIM_P3_MEASURE=1` 也走这里，两边量法完全一致。
+    if (m_p3Measure || m_p3Parallel || m_p3Lod || m_p3Cache) {
+        m_p3TickUs += std::chrono::duration<double, std::micro>(
+                          std::chrono::steady_clock::now() -
+                          m_p3TickStart).count();
+        ++m_p3TickFrames;
+    }
+
     // ---- 自检锚点 ----
     // 每 60 帧一条：证明"系统真的在跑"（而不是每帧都要看到它）。
     if ((m_frames % 60) == 1) {
@@ -1961,6 +2199,35 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                         m_lastDebug.snapshot.empty()
                             ? "(none)" : m_lastDebug.snapshot.c_str(),
                         debugTraceLine(m_lastDebug).c_str());
+        }
+        // P3 锚点：只在任一规模化开关打开时打，老场景零新增日志。
+        // `digest` 是并行批按输入顺序算出的姿势摘要，与 threads=1 对拍。
+        if (m_p3Parallel || m_p3Lod || m_p3Cache || m_p3Measure) {
+            const AnimLodStats& ls = m_lod.stats();
+            const PoseCacheStats& cs = m_poseCache.stats();
+            const ClipStreamStats& ss = m_streamer.stats();
+            VK_LOG_INFO("ANIM-P3 f=%llu par=%d thr=%d ran=%d "
+                        "queued=%d hits=%d misses=%d digest=%016llx "
+                        "us=%.1f tickus=%.1f frames=%d "
+                        "lod=%d full=%d reduced=%d coarse=%d frozen=%d "
+                        "lskip=%d cache=%d chits=%d cmiss=%d "
+                        "clips=%llu unique=%llu resident=%llu skip=%d",
+                        static_cast<unsigned long long>(m_frames),
+                        m_p3Parallel ? 1 : 0,
+                        m_lastParallel.configuredThreads,
+                        m_lastParallel.ranThreads,
+                        m_lastParallel.jobs, m_p3Hits, m_p3Misses,
+                        static_cast<unsigned long long>(
+                            m_lastParallel.digest),
+                        m_lastParallel.elapsedUs, m_p3TickUs,
+                        m_p3TickFrames,
+                        m_p3Lod ? 1 : 0, ls.full, ls.reduced, ls.coarse,
+                        ls.frozen, ls.skipped,
+                        m_p3Cache ? 1 : 0, cs.hits, cs.misses,
+                        static_cast<unsigned long long>(ss.touchedClips),
+                        static_cast<unsigned long long>(ss.uniqueClips),
+                        static_cast<unsigned long long>(ss.residentClips),
+                        m_p3Skipped);
         }
         // 走 Animator 路径的那一份（time 每帧都在变，只按 60 帧的节奏报）。
         if (animators > 0) {

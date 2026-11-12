@@ -46,6 +46,9 @@
 
 #include "animation/AnimController.h"
 #include "animation/AnimEvent.h"
+// P3（2026-11-12）：规模化 —— 并行批量采样 / LOD / 流式热度 / pose 缓存
+#include "animation/AnimParallel.h"
+#include "animation/AnimLod.h"
 #include "animation/AnimGraph.h"      // P1：可组合求值图
 #include "animation/RetargetSource.h" // P1：UE 源包（运行时重定向）
 #include "animation/SkeletonContract.h" // P1：BoneMap / RetargetProfile
@@ -75,6 +78,11 @@ namespace animation {
 
 class AnimatorSystem {
 public:
+    AnimatorSystem() = default;
+    // P3：AnimParallelBatch 持有常驻 worker 线程，禁止按值复制。
+    AnimatorSystem(const AnimatorSystem&) = delete;
+    AnimatorSystem& operator=(const AnimatorSystem&) = delete;
+
     // 推进 + 采样。dt 的单位是秒；dt <= 0 → 只刷新姿势，不推进时间。
     // 返回本次处理的蒙皮实体数。
     int tick(scene::Scene& scene, float dt);
@@ -182,6 +190,44 @@ public:
     bool strideCurveOn() const { return m_strideCurveOn; }
     // 本帧真的按相位曲线推进了播放头的实体数（0 而开关是开的 = 量不出曲线）
     int lastStrideCurveCount() const { return m_lastStrideCurve; }
+
+    // ---- P3 规模化（2026-11-12）----
+    //
+    // 三个开关**默认全关**：关的时候 tick 连这些对象都不查，老场景与
+    // P0/P1/P2 场景逐位不变。开启时各自只做「少算」不做「算得不同」：
+    //   · parallel → 主循环前把可精确复现的实体收成一批，worker 池并行
+    //     采样底座姿势，主循环命中缓存直接取用（同一份 samplePose）；
+    //   · lod      → 按距离降频，未到期的帧直接沿用上一帧 jointMatrices；
+    //   · cache    → 输入签名未变的纯 clip 实体整帧跳过求值。
+    // ⚠ 三者可以任意组合；组合时先 LOD 再 cache 再 parallel。
+    void setParallelSampling(bool on, int threads = 0);
+    bool parallelSampling() const { return m_p3Parallel; }
+    void setAnimLod(bool on) { m_p3Lod = on; }
+    bool animLod() const { return m_p3Lod; }
+    void setPoseCaching(bool on) { m_p3Cache = on; }
+    bool poseCaching() const { return m_p3Cache; }
+    // 只打开「tick 计时 + ANIM-P3 汇总」，**完全不改求值行为**。
+    // 这是 perf 对照组的基准：关闭并行时也要量得到同一个数。
+    void setMeasure(bool on) { m_p3Measure = on; }
+    bool measure() const { return m_p3Measure; }
+    double accumulatedTickUs() const { return m_p3TickUs; }
+    int measuredFrames() const { return m_p3TickFrames; }
+    void resetMeasurement() { m_p3TickUs = 0.0; m_p3TickFrames = 0; }
+    // LOD 的距离原点（相机位置）。默认世界原点，EditorApp 可按帧喂。
+    void setLodCamera(const glm::vec3& p) { m_lodCamera = p; }
+    const glm::vec3& lodCamera() const { return m_lodCamera; }
+
+    const AnimParallelStats& lastParallelStats() const { return m_lastParallel; }
+    const AnimLodStats& lastLodStats() const { return m_lod.stats(); }
+    const PoseCacheStats& lastPoseCacheStats() const {
+        return m_poseCache.stats();
+    }
+    const ClipStreamStats& lastStreamStats() const {
+        return m_streamer.stats();
+    }
+    int lastParallelHits() const { return m_p3Hits; }
+    int lastParallelMisses() const { return m_p3Misses; }
+    int lastP3Skipped() const { return m_p3Skipped; }
 
     // ---- 本帧发出的事件（B2，2026-10-26）----
     //
@@ -544,6 +590,38 @@ private:
     float m_lastRootDist = 0.0f; // 最近一次的位移模长（米）
     float m_lastRootYaw = 0.0f;  // 最近一次的朝向增量（弧度）
     bool m_rootBoneMissing = false;  // 本帧有实体填了骨名但找不到（B3）
+
+    // ---- P3 规模化状态 -------------------------------------------------
+    // ⚠ `m_parallel` 持有常驻 worker 线程，因此 AnimatorSystem 不可拷贝
+    //   （本来也没有拷贝点；这里显式删掉，避免将来有人按值传系统）。
+    bool m_p3Parallel = false;
+    bool m_p3Lod = false;
+    bool m_p3Cache = false;
+    bool m_p3Measure = false;
+    double m_p3TickUs = 0.0;      // 累计 tick 墙钟（微秒）
+    int m_p3TickFrames = 0;
+    std::chrono::steady_clock::time_point m_p3TickStart{};
+    glm::vec3 m_lodCamera{0.0f};
+    float m_p3Clock = 0.0f;      // LOD 用的单调时钟（dt 累加，自检可复现）
+    AnimParallelBatch m_parallel{1};
+    AnimLodController m_lod;
+    ClipStreamer m_streamer;
+    PoseCache m_poseCache;
+
+    std::vector<AnimSampleRequest> m_p3Requests;   // 本帧预扫描的请求
+    std::vector<Pose> m_p3Poses;                   // 与请求同序的输出
+    // entityId → m_p3Requests 下标。用 map 而不是 unordered_map 只为
+    // 与本项目其它缓存一致（数量小，差异常数级）。
+    std::map<uint32_t, std::size_t> m_p3Index;
+    AnimParallelStats m_lastParallel;
+    int m_p3Hits = 0;
+    int m_p3Misses = 0;
+    int m_p3Skipped = 0;        // LOD + PoseCache 跳过的实体合计
+    // 预扫描：只挑「主循环里 time 能被精确预测、且没有额外姿态源」的实体。
+    // 返回是否收进批次。
+    bool queueParallelSample(uint32_t entityId, ecs::AnimatorComponent* an,
+                             ecs::SkinnedMeshComponent& sk, float dt,
+                             bool advance);
 };
 
 } // namespace animation

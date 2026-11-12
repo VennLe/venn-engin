@@ -80,6 +80,14 @@ void Pose::setRest(const assets::Skeleton& s) {
     }
 }
 
+void prepareSkeletonRestCache(const assets::Skeleton& skel) {
+    // 刻意不自己写一份 decompose：走 setRest 才能保证与运行时采样的
+    // 浮点路径逐字符一致（见 Pose.cpp 文件头 A0-5 的 memcmp 验收）。
+    // 局部 Pose 只用来触发懒填充，构造/析构一次，预热是每骨架一次的事。
+    Pose warm;
+    warm.setRest(skel);
+}
+
 void samplePose(const assets::Skeleton& skel, const assets::AnimationClip* clip,
                 float time, Pose& out) {
     out.setRest(skel);

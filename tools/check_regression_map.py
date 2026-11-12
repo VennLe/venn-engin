@@ -376,7 +376,11 @@ run("engine/animation/AnimatorSystem.cpp → 三层顺序", OLD,
           # P2（2026-11-12）：调试采集开关、Rewind 录制 / 重放、一次性
           # trigger 的消费与清空、P2 参数注入、以及 `ANIM-P2` 汇总锚点
           # 全在 tick 的图分支里。改动这里 P2 用例必须一起被叫醒。
-          "verify_p2_animation"})
+          "verify_p2_animation",
+          # P3（2026-11-12）：并行预扫描 / 命中校验、LOD 与 pose 缓存
+          # 的跳过点、流式热度 touch、tick 计时与 `ANIM-P3` 汇总锚点
+          # 也都在同一个文件里。
+          "verify_p3_scale"})
 run("assets/shaders/fg_taa.frag → taa", OLD,
     with_change("assets/shaders/fg_taa.frag"), want={"verify_taa"})
 # 2026-10-26（B1）：遮罩解算 + 分层混合的原语（`engine/animation/BoneMask.*`）。
@@ -621,8 +625,10 @@ run("engine/animation/ClipEdit.cpp → 骨骼打帧 × 姿势模式", OLD,
 # 淡入曲线，两边都得重验（这条 fixture 出现的理由就是"搬家也得登记"）。
 run("engine/animation/Pose.cpp → 采样地基 × 姿势模式", OLD,
     with_change("engine/animation/Pose.cpp"),
+    # P3：`prepareSkeletonRestCache()` 也在这里 —— 它是并行采样前
+    # 消除 `Joint::restTRSReady` 并发写的唯一预热入口。
     want={"verify_pose_mode", "verify_anim_runtime", "verify_character_import",
-          "verify_player_character", "verify_nla"})
+          "verify_player_character", "verify_nla", "verify_p3_scale"})
 # `SequencerSystem.cpp` 是 **C1 / C2 / C6 的交界**：
 #   · C1 组件路径（playhead / 关键帧 / 事件）
 #   · C2 `kind=Line` → 一次 `cue()`
