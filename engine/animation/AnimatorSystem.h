@@ -128,6 +128,25 @@ public:
     int lastGraphApplied() const { return m_lastGraphsApplied; }
     int lastGraphNodes() const { return m_lastGraphNodes; }
     const std::string& lastGraphProblem() const { return m_lastGraphProblem; }
+    // ---- P2 工业能力 + 调试（2026-11-11）----
+    // 打开后：每帧收集节点权重 / 姿势摘要、录 Rewind 帧、打 `ANIM-P2`
+    // 锚点。默认关（老场景与 P1 图场景零新增日志），编辑器面板的开关、
+    // 环境变量 `MYVK_ANIM_P2_DEBUG=1`、自检都可以打开它。
+    void setDebugCapture(bool on);
+    bool debugCapture() const { return m_debugCapture; }
+    const AnimGraphDebug& lastGraphDebug() const { return m_lastDebug; }
+    const AnimGraphRecorder* recorder(uint32_t entityId) const;
+    int lastMontageCount() const { return m_lastP2Montages; }
+    int lastWarpCount() const { return m_lastP2Warps; }
+    int lastGraphIKCount() const { return m_lastP2IKs; }
+    // 用录制的参数 + 节点播放头重跑一遍图求值器，输出姿势摘要。
+    // 返回 false = 没这个实体 / 没这一帧 / 图已失效。
+    bool replayRecordedFrame(uint32_t entityId, uint64_t frame,
+                             uint64_t& digestOut);
+    // 编辑器调试面板直接改某个实体的 vec3 图参数（IK / warp 目标点）。
+    // 不写回组件，所以存盘不会把调试时的目标点固化进场景。
+    void setGraphVec3(uint32_t entityId, const std::string& name,
+                      const glm::vec3& v);
     // 本帧真的提取了根运动位移的实体数（B3）。注意它统计的是
     // **"提到了非零增量"**，不是"配了 rootMotion ≠ Off" —— 两者之差 =
     // 配了但一步没走（骨选错 / 动画是原地做的 / 第一帧）。
@@ -441,6 +460,26 @@ private:
     int m_lastGraphsApplied = 0;
     int m_lastGraphNodes = 0;
     std::string m_lastGraphProblem;
+
+    // ---- P2 调试 / Rewind（2026-11-11）----
+    // 只在 `m_debugCapture` 打开时创建 recorder，且只对真的走图路径的实体
+    // 创建。老场景一个字节都不多。
+    bool m_debugCapture = false;
+    AnimGraphDebug m_lastDebug;
+    std::map<uint32_t, std::shared_ptr<AnimGraphRecorder>> m_recorders;
+    struct GraphEntityRef {
+        const assets::Skeleton* skel = nullptr;
+        std::string graphPath;
+        std::string boneMapPath;
+    };
+    std::map<uint32_t, GraphEntityRef> m_graphEntityRefs;
+    // 自动化钩子 `MYVK_ANIM_P2_TRIGGER="Attack@30,Snapshot@60"`，
+    // 每帧检查一次；交互入口是 `AnimatorComponent::graphTriggers`。
+    std::vector<std::pair<uint64_t, std::string>> m_scriptedTriggers;
+    bool m_scriptedTriggersLoaded = false;
+    int m_lastP2Montages = 0;
+    int m_lastP2Warps = 0;
+    int m_lastP2IKs = 0;
 
     // ---- 相位速率曲线的缓存（A4b）----
     //

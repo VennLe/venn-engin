@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "name": "P2_Industrial",
+  "//": "P2 工业能力演示图。所有新节点都是 opt-in：权重参数默认 0 / 目标点默认零向量时逐位透传，图本身不会改变基础姿势；把 AdditiveWeight / IKWeight / FootIKWeight 调大，或注入 Attack / Snapshot trigger，才会看到对应能力。骨名取 animate_girl_rigged.glb 的真实 mixamorig 链。",
+  "parameters": [
+    { "name": "Time", "type": "float", "default": 0.5 },
+    { "name": "Speed", "type": "float", "default": 1.4 },
+    { "name": "StateId", "type": "float", "default": 0.0 },
+    { "name": "StrideRate", "type": "float", "default": 1.0 },
+    { "name": "MatchTime", "type": "float", "default": 0.5 },
+    { "name": "AdditiveWeight", "type": "float", "default": 0.0 },
+    { "name": "IKWeight", "type": "float", "default": 0.0 },
+    { "name": "FootIKWeight", "type": "float", "default": 0.0 },
+    { "name": "WarpDistance", "type": "float", "default": 0.0 },
+    { "name": "GroundY", "type": "float", "default": 0.0 },
+    { "name": "WarpTarget", "type": "vec3", "defaultVec3": [0.0, 0.0, 0.0] },
+    { "name": "IKTarget", "type": "vec3", "defaultVec3": [0.0, 0.0, 0.0] },
+    { "name": "Attack", "type": "trigger" },
+    { "name": "Snapshot", "type": "trigger" }
+  ],
+  "nodes": [
+    {
+      "name": "Base",
+      "type": "sequence",
+      "clip": "Idle",
+      "loop": true,
+      "timeParam": "Time",
+      "rateParam": "StrideRate",
+      "x": 40.0,
+      "y": 80.0
+    },
+    {
+      "name": "AttackSlot",
+      "type": "montageSlot",
+      "clip": "Run",
+      "trigger": "Attack",
+      "blendIn": 0.10,
+      "blendOut": 0.20,
+      "bonePrefixes": [
+        "mixamorig:spine",
+        "mixamorig:neck",
+        "mixamorig:head",
+        "mixamorig:leftarm",
+        "mixamorig:rightarm"
+      ],
+      "inputs": [0],
+      "x": 40.0,
+      "y": 200.0
+    },
+    {
+      "name": "AdditiveLayer",
+      "type": "additive",
+      "clip": "Walk",
+      "baseClip": "Idle",
+      "weightParam": "AdditiveWeight",
+      "timeParam": "Time",
+      "inputs": [1],
+      "x": 230.0,
+      "y": 80.0
+    },
+    {
+      "name": "Inertial",
+      "type": "inertialBlend",
+      "switchParam": "StateId",
+      "halfLife": 0.12,
+      "inputs": [2],
+      "x": 420.0,
+      "y": 80.0
+    },
+    {
+      "name": "Stride",
+      "type": "strideWarp",
+      "nominalSpeed": 1.4,
+      "speedParam": "Speed",
+      "rateOutputParam": "StrideRate",
+      "inputs": [3],
+      "x": 610.0,
+      "y": 80.0
+    },
+    {
+      "name": "Warp",
+      "type": "motionWarp",
+      "targetParam": "WarpTarget",
+      "distanceParam": "WarpDistance",
+      "timeOutputParam": "MatchTime",
+      "distanceTimes": [0.0, 0.25, 0.5, 0.75, 1.0],
+      "distanceValues": [1.0, 0.75, 0.5, 0.25, 0.0],
+      "inputs": [4],
+      "x": 800.0,
+      "y": 80.0
+    },
+    {
+      "name": "Fabrik",
+      "type": "fabrikIk",
+      "chain": [
+        "mixamorig:LeftUpLeg",
+        "mixamorig:LeftLeg",
+        "mixamorig:LeftFoot"
+      ],
+      "targetParam": "IKTarget",
+      "weightParam": "IKWeight",
+      "inputs": [5],
+      "x": 990.0,
+      "y": 80.0
+    },
+    {
+      "name": "FootIK",
+      "type": "footIk",
+      "leftChain": [
+        "mixamorig:LeftUpLeg",
+        "mixamorig:LeftLeg",
+        "mixamorig:LeftFoot"
+      ],
+      "rightChain": [
+        "mixamorig:RightUpLeg",
+        "mixamorig:RightLeg",
+        "mixamorig:RightFoot"
+      ],
+      "groundParam": "GroundY",
+      "weightParam": "FootIKWeight",
+      "inputs": [6],
+      "x": 1180.0,
+      "y": 80.0
+    },
+    {
+      "name": "Snapshot",
+      "type": "poseSnapshot",
+      "trigger": "Snapshot",
+      "label": "p2pose",
+      "inputs": [7],
+      "x": 1370.0,
+      "y": 80.0
+    },
+    {
+      "name": "Output",
+      "type": "output",
+      "inputs": [8],
+      "x": 1560.0,
+      "y": 80.0
+    }
+  ],
+  "output": "Output"
+}

@@ -133,6 +133,7 @@ class BoneCurvePanel;         // 2026-10-29（S-D）：骨骼曲线编辑器
 class NlaPanel;               // 2026-10-29（R9）：NLA 时间轴
 class SaveSlotsPanel;         // 2026-10-31（G17-3 尾巴）：存档槽位面板
 class AnimatorGraphPanel;     // 2026-11-01：动画状态机图编辑器
+class AnimGraphDebuggerPanel; // 2026-11-11：P2 动画图调试器
 class CharacterStudioPanel;   // 2026-11-01：角色制作流程壳
 class LandscapeEditor;        // 2026-10-20：地形编辑模式
 class FoliageEditor;          // 2026-10-20：植被编辑模式
@@ -329,6 +330,7 @@ private:
     static void panelDrawNavigation(EditorApp& a);
     // 2026-11-01：动画状态机图编辑器（`.anim.json` 的唯一 GUI 入口）。
     static void panelDrawAnimGraph(EditorApp& a);
+    static void panelDrawAnimDebugger(EditorApp& a);   // P2
     // 2026-11-01：角色流程壳（步骤条 + 各步状态 + 就地跳转）。
     static void panelDrawCharacterStudio(EditorApp& a);
 
@@ -774,6 +776,8 @@ private:
     // 2026-11-01：状态机图编辑器。构造无副作用（不读盘）——
     // 只有 `open(路径)` 才会触发一次加载。
     std::unique_ptr<AnimatorGraphPanel> m_animGraph;
+    // P2：动画图调试器（节点权重 / 姿势摘要 / 快照 / Rewind 回放）。
+    std::unique_ptr<AnimGraphDebuggerPanel> m_animDebugger;
     std::unique_ptr<CharacterStudioPanel> m_charStudio;
     // 2026-10-31（G17-3 尾巴）：存档槽位面板。只拿 EditorContext。
     std::unique_ptr<SaveSlotsPanel> m_saveSlotsPanel;

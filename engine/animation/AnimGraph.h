@@ -40,6 +40,7 @@
 
 #include "animation/Pose.h"
 #include "animation/SkeletonContract.h"
+#include "animation/AnimGraphDebug.h"
 
 #include <glm/glm.hpp>
 
@@ -54,7 +55,6 @@
 namespace animation {
 
 class ConstraintStack;
-struct AnimGraphDebug;
 struct AnimGraphInstance;
 struct AnimGraphDeps;
 class RetargetSource;
@@ -68,6 +68,9 @@ struct ParamBlock {
     std::map<std::string, int> ints;
     std::map<std::string, bool> bools;
     std::map<std::string, glm::vec2> vec2s;
+    // P2：IK 目标点 / warp 目标点是三维的。用 vec2 + 单独一个 z 参数会让
+    // 「目标点」在资产里被拆成两个不相干的键，改一个忘另一个是迟早的事。
+    std::map<std::string, glm::vec3> vec3s;
     std::set<std::string> triggers;
 
     float getFloat(const std::string& n, float def = 0.0f) const;
@@ -75,6 +78,8 @@ struct ParamBlock {
     bool getBool(const std::string& n, bool def = false) const;
     glm::vec2 getVec2(const std::string& n,
                       const glm::vec2& def = glm::vec2(0.0f)) const;
+    glm::vec3 getVec3(const std::string& n,
+                      const glm::vec3& def = glm::vec3(0.0f)) const;
     bool hasTrigger(const std::string& n) const;
     void setFloat(const std::string& n, float v) { floats[n] = v; }
 };
@@ -87,6 +92,23 @@ struct GraphRootDelta {
     glm::vec3 translation{0.0f};
     float yaw = 0.0f;
     bool valid = false;
+};
+
+// ---- P2：节点私有的「重」状态 ----
+//
+// `AnimNodeState` 只放 POD 播放头，因为它要被 Rewind 逐帧录下来。
+// Montage / Inertialization 这类节点需要缓存**一整份 Pose**，塞进
+// AnimNodeState 会让录制缓冲每帧拷几十 KB。所以按实体另开一层 runtime，
+// 求值器按 nodeIndex 递给节点 —— 仍然是「状态按实体」，不是全局可变状态，
+// P3 并行求值的契约没破。
+struct AnimNodeRuntime {
+    Pose poseA;                  // inertialBlend：切换瞬间的源姿势
+    Pose poseB;                  // inertialBlend：源姿势的姿态速度
+    float elapsed = 0.0f;
+    float a = 0.0f;              // inertialBlend：上次 switch 参数值
+    float b = 0.0f;              // montageSlot：淡出进度
+    std::string snapshot;        // poseSnapshot：最近一次快照名
+    bool initialized = false;
 };
 
 // ---- 节点求值上下文 / 结果 ----
@@ -113,6 +135,13 @@ struct AnimNodeContext {
     const ConstraintStack* constraints = nullptr;
 
     AnimGraphDebug* debug = nullptr;   // release 下 nullptr
+
+    // ---- P2：当前节点下标与所属实体实例 ----
+    // 只有需要「重状态」的节点会调 runtime()；其它节点完全不碰，
+    // 老图多出来的只是两个指针赋值。
+    int nodeIndex = -1;
+    AnimGraphInstance* instance = nullptr;
+    AnimNodeRuntime* runtime() const;   // 定义在 AnimGraph.cpp
 };
 
 struct AnimNodeResult {
@@ -120,6 +149,10 @@ struct AnimNodeResult {
     float weight = 1.0f;
     GraphRootDelta root;
     bool valid = false;
+    // P2 调试读数：节点自己写，求值器原样拷进 `AnimGraphDebug::NodeTrace`。
+    // 「调试器读的权重与求值器输出一致」由这个拷贝保证，面板不另算一份。
+    float detail = 0.0f;
+    std::string note;      // 短诊断，**不含空格**（日志正则用）
 };
 
 // ---- 每节点一份的可变状态（放在 AnimGraphInstance 里）----
@@ -130,6 +163,13 @@ struct AnimNodeState {
     float blendT = 1.0f;          // 转移进度 0..1，1 = 无转移
     float blendDur = 0.15f;       // 本次转移时长（采纳转移时写入）
     std::string curStateName;
+
+    // ---- P2 节点播放头（POD，便于 Rewind 逐帧录制）----
+    float montageTime = 0.0f;     // montageSlot 的一次性动作播放头
+    float montageBlend = 0.0f;    // 当前混合权重 0..1
+    float inertialElapsed = 0.0f; // inertialBlend 距切换已过去的时间
+    int montageActive = 0;        // 0 = 空闲 / 1 = 播放中 / 2 = 淡出
+    int inertialArmed = 0;        // 惯性混合是否已捕获源姿势
 };
 
 // ---- 节点契约 ----
@@ -147,16 +187,9 @@ public:
     virtual const char* kindName() const = 0;
 };
 
-// ---- 图调试输出（默认关闭；P2 的 AnimGraph Debugger 会读它）----
-struct AnimGraphDebug {
-    struct NodeTrace {
-        std::string name;
-        std::string kind;
-        float weight = 0.0f;
-        bool valid = false;
-    };
-    std::vector<NodeTrace> nodes;
-};
+// 图调试输出 `AnimGraphDebug` / `AnimGraphRecorder` 在
+// `animation/AnimGraphDebug.h`（P2）。P1 那份只有名字+权重的最小结构已经
+// 被这边替换，求值器写的是同一份数据，面板不另算权重。
 
 // ---- 图资产 ----
 class AnimGraph {
@@ -177,6 +210,7 @@ public:
         int i = 0;
         bool b = false;
         glm::vec2 v{0.0f};
+        glm::vec3 v3{0.0f};        // P2：IK / warp 目标点
     };
 
     std::string name;
@@ -202,6 +236,18 @@ public:
                   const AnimGraphDeps* deps = nullptr,
                   AnimGraphDebug* debug = nullptr) const;
 
+    // P2 Rewind：用录制帧里的参数 + 节点播放头**重跑一遍求值器**（dt=0，
+    // 不再推进），返回是否产出有效姿势。调用方拿 `poseDigestOf(out.pose)`
+    // 与 `f.poseDigest` 比；一致 = 这条轨迹是可复现的，不是面板画着好看。
+    // ⚠ 含内部 Pose 状态的节点（montageSlot / inertialBlend）不参与逐位
+    //   复现：它们的 runtime 没录，回放从当前状态继续。`hasPoseState()`
+    //   给调用方一个明确的标记，别把「不一致」误报成 bug。
+    bool replay(const RewindFrame& f, const assets::Skeleton& skel,
+                AnimGraphInstance& inst, AnimNodeResult& out,
+                const AnimGraphDeps* deps = nullptr,
+                AnimGraphDebug* debug = nullptr) const;
+    bool hasPoseState() const;
+
     // JSON I/O。加载失败返回 false，`error` 写中文原因。
     bool load(const std::string& path, std::string& err);
     bool save(const std::string& path, std::string& err) const;
@@ -224,9 +270,22 @@ struct AnimGraphDeps {
 // ---- 每实体一份的运行时状态 ----
 struct AnimGraphInstance {
     std::vector<AnimNodeState> states;
+    std::vector<AnimNodeRuntime> runtime;   // P2：与 states 同下标
     ParamBlock params;
+    // P2：节点写给「下一帧」的输出黑板。Stride Warping 算出的播放速率、
+    // Distance Matching 算出的播放头都不能在本帧反向改上游节点的输入，
+    // 于是写这里；宿主在下一帧 evaluate 之前合并进 params 并清空。
+    // 不做成「节点直接改 ctx.params」是为了本帧语义保持只读、可复现。
+    ParamBlock pending;
     std::uint64_t graphRevision = 0;   // 图热重载时用于识别
 };
+
+// 把 pending 合并进 params 并清空。由宿主每帧求值前调用一次。
+void consumePending(AnimGraphInstance& inst);
+
+// 录制 Rewind 帧时把 POD 播放头拷出来（不拷 runtime 里的 Pose）。
+std::vector<RewindNodeState> captureNodeStates(
+    const AnimGraphInstance& inst);
 
 // ---- 从 JSON 构造一张图（供自检 / 工具直接调用）----
 bool parseAnimGraphJson(const std::string& text, AnimGraph& out,

@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>
@@ -929,6 +930,66 @@ LeaderPoseStats AnimatorSystem::applyLeaderPoses(scene::Scene& scene,
     return st;
 }
 
+// ============================================================
+// P2 调试采集 / Rewind 回放
+// ============================================================
+
+void AnimatorSystem::setDebugCapture(bool on) {
+    m_debugCapture = on;
+    for (auto& kv : m_recorders) kv.second->setEnabled(on);
+    if (!on) {
+        m_lastDebug.nodes.clear();
+        m_lastDebug.poseDigest = 0;
+        m_lastDebug.snapshot.clear();
+    }
+}
+
+void AnimatorSystem::setGraphVec3(uint32_t entityId,
+                                  const std::string& name,
+                                  const glm::vec3& v) {
+    m_graphInstances[entityId].params.vec3s[name] = v;
+}
+
+const AnimGraphRecorder* AnimatorSystem::recorder(uint32_t entityId) const {
+    const auto it = m_recorders.find(entityId);
+    return it == m_recorders.end() ? nullptr : it->second.get();
+}
+
+bool AnimatorSystem::replayRecordedFrame(uint32_t entityId, uint64_t frame,
+                                         uint64_t& digestOut) {
+    digestOut = 0;
+    const auto rit = m_recorders.find(entityId);
+    if (rit == m_recorders.end()) return false;
+    const RewindFrame* f = rit->second->find(frame);
+    if (!f) return false;
+
+    const auto eit = m_graphEntityRefs.find(entityId);
+    if (eit == m_graphEntityRefs.end() || !eit->second.skel) return false;
+    const auto iit = m_graphInstances.find(entityId);
+    if (iit == m_graphInstances.end()) return false;
+
+    GraphFile* gf = graphFor(eit->second.graphPath,
+                             eit->second.boneMapPath,
+                             *eit->second.skel);
+    if (!gf || !gf->graph.valid()) return false;
+
+    BoneMap bm = gf->boneMap;
+    std::string bmErr;
+    resolveBoneMap(*eit->second.skel, bm, &bmErr);
+    AnimGraphDeps deps;
+    deps.source = gf->source.get();
+    deps.boneMap = &bm;
+    deps.retargetProfile = &gf->profile;
+
+    // 拷贝实例：回放不能把实时播放头 / montage 状态改掉。
+    AnimGraphInstance inst = iit->second;
+    AnimNodeResult out;
+    if (!gf->graph.replay(*f, *eit->second.skel, inst, out, &deps, nullptr))
+        return false;
+    digestOut = poseDigestOf(out.pose);
+    return true;
+}
+
 int AnimatorSystem::tick(scene::Scene& scene, float dt) {
     ++m_frames;
 
@@ -1002,6 +1063,98 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
     m_lastGraphsApplied = 0;
     m_lastGraphNodes = 0;
     m_lastGraphProblem.clear();
+    m_lastP2Montages = 0;
+    m_lastP2Warps = 0;
+    m_lastP2IKs = 0;
+    m_lastDebug.nodes.clear();
+    m_lastDebug.poseDigest = 0;
+    m_lastDebug.snapshot.clear();
+    // P2 自动化钩子只解析一次。`MYVK_ANIM_P2_DEBUG=1` 打开采集与日志；
+    // `MYVK_ANIM_P2_TRIGGER="Attack@30,Snapshot@60"` 在指定帧插 trigger。
+    // 交互入口是 `AnimatorComponent::graphTriggers`，环境变量只给自动化用。
+    static const bool kP2EnvDebug = [] {
+        const char* e = std::getenv("MYVK_ANIM_P2_DEBUG");
+        return e && e[0] && e[0] != '0';
+    }();
+    static const std::vector<std::pair<uint64_t, std::string>> kP2Triggers =
+        [] {
+            std::vector<std::pair<uint64_t, std::string>> v;
+            const char* e = std::getenv("MYVK_ANIM_P2_TRIGGER");
+            if (!e || !e[0]) return v;
+            std::string s(e);
+            std::size_t pos = 0;
+            while (pos < s.size()) {
+                const std::size_t comma = s.find(',', pos);
+                std::string item = s.substr(
+                    pos, comma == std::string::npos ? std::string::npos
+                                                    : comma - pos);
+                const std::size_t at = item.find('@');
+                if (at != std::string::npos) {
+                    const unsigned long long fr =
+                        std::strtoull(item.c_str() + at + 1, nullptr, 10);
+                    v.emplace_back(static_cast<uint64_t>(fr),
+                                   item.substr(0, at));
+                }
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
+            }
+            return v;
+        }();
+    // `MYVK_ANIM_P2_PARAM="WarpTarget=0,0,1;WarpDistance=0.4;IKWeight=1"`
+    // 给自动化一个不改资产就能驱动 vec3 / float 图参数的入口。
+    static const std::vector<std::pair<std::string, glm::vec3>> kP2Vec3 =
+        [] {
+            std::vector<std::pair<std::string, glm::vec3>> v;
+            const char* e = std::getenv("MYVK_ANIM_P2_PARAM");
+            if (!e || !e[0]) return v;
+            std::string s(e);
+            std::size_t pos = 0;
+            while (pos < s.size()) {
+                const std::size_t semi = s.find(';', pos);
+                const std::string item = s.substr(
+                    pos, semi == std::string::npos ? std::string::npos
+                                                   : semi - pos);
+                const std::size_t eq = item.find('=');
+                if (eq != std::string::npos) {
+                    float a = 0, b = 0, c = 0;
+                    const std::string val = item.substr(eq + 1);
+                    if (std::sscanf(val.c_str(), "%f,%f,%f", &a, &b, &c) == 3)
+                        v.emplace_back(item.substr(0, eq), glm::vec3(a, b, c));
+                }
+                if (semi == std::string::npos) break;
+                pos = semi + 1;
+            }
+            return v;
+        }();
+    static const std::vector<std::pair<std::string, float>> kP2Float =
+        [] {
+            std::vector<std::pair<std::string, float>> v;
+            const char* e = std::getenv("MYVK_ANIM_P2_PARAM");
+            if (!e || !e[0]) return v;
+            std::string s(e);
+            std::size_t pos = 0;
+            while (pos < s.size()) {
+                const std::size_t semi = s.find(';', pos);
+                const std::string item = s.substr(
+                    pos, semi == std::string::npos ? std::string::npos
+                                                   : semi - pos);
+                const std::size_t eq = item.find('=');
+                if (eq != std::string::npos) {
+                    const std::string val = item.substr(eq + 1);
+                    if (val.find(',') == std::string::npos)
+                        v.emplace_back(item.substr(0, eq),
+                                       static_cast<float>(std::atof(val.c_str())));
+                }
+                if (semi == std::string::npos) break;
+                pos = semi + 1;
+            }
+            return v;
+        }();
+    if (kP2EnvDebug && !m_debugCapture) setDebugCapture(true);
+    if (!m_scriptedTriggersLoaded) {
+        m_scriptedTriggers = kP2Triggers;
+        m_scriptedTriggersLoaded = true;
+    }
     // ⚠ 必须在这里（tick 开头）清，不能放在遍历之后的汇总区 —— 那个位置
     //   在 `applyRootMotion` **之后**，会把这一帧刚设上的 true 立刻抹掉，
     //   于是 BONE-MISS 永远不打（第一版就是这么写的，端到端 ② 直接红）。
@@ -1376,8 +1529,26 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                         inst.graphRevision = gf->revision;
                         gf->graph.fillDefaults(inst.params);
                     }
+                    // P2：先把上一帧节点写出的 `pending` 合并进参数
+                    // （Stride Warping 的播放速率 / Distance Matching 的
+                    // 播放头跨一帧生效），再灌本帧的静态值。
+                    consumePending(inst);
                     for (const auto& kv : an->graphParams)
                         inst.params.floats[kv.first] = kv.second;
+                    // 自动化注入的 vec3 / float 参数盖过场景静态值。
+                    for (const auto& kv : kP2Vec3)
+                        inst.params.vec3s[kv.first] = kv.second;
+                    for (const auto& kv : kP2Float)
+                        inst.params.floats[kv.first] = kv.second;
+
+                    // P2：一次性 trigger。组件里的是脚本 / 游戏逻辑 push
+                    // 进来的，消费后立刻清空；环境变量钩子给自动化用。
+                    for (const auto& t : an->graphTriggers)
+                        inst.params.triggers.insert(t);
+                    an->graphTriggers.clear();
+                    for (const auto& kv : m_scriptedTriggers)
+                        if (kv.first == m_frames)
+                            inst.params.triggers.insert(kv.second);
 
                     // P1：把本帧**真实**的移动输入灌进图 —— 这是
                     // `character_ingest.md` §6「8 向只接 _Fwd」闭环的最后一环。
@@ -1411,9 +1582,35 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                     //   两处都应用等于把约束做两遍。
 
                     AnimNodeResult gres;
+                    AnimGraphDebug dbg;
+                    AnimGraphDebug* dbgPtr = m_debugCapture ? &dbg : nullptr;
                     const bool ok = gf->graph.evaluate(
                         skel, inst.params, advance ? dt : 0.0f, time, playing,
-                        inst, gres, &deps, nullptr);
+                        inst, gres, &deps, dbgPtr);
+                    if (m_debugCapture) {
+                        m_lastDebug = std::move(dbg);
+                        m_lastP2Montages += m_lastDebug.montages;
+                        m_lastP2Warps += m_lastDebug.warps;
+                        m_lastP2IKs += m_lastDebug.iks;
+                        auto& rec = m_recorders[ent.id];
+                        if (!rec) {
+                            rec = std::make_shared<AnimGraphRecorder>();
+                            rec->configure(240);
+                        }
+                        rec->setEnabled(true);
+                        rec->record(m_frames, inst.params,
+                                    advance ? dt : 0.0f, time, playing,
+                                    m_lastDebug, captureNodeStates(inst),
+                                    gres.pose, !gf->graph.hasPoseState());
+                        GraphEntityRef ref;
+                        ref.skel = &skel;
+                        ref.graphPath = an->graphPath;
+                        ref.boneMapPath = an->boneMapPath;
+                        m_graphEntityRefs[ent.id] = std::move(ref);
+                    }
+                    // trigger 是一次性事件：不管图这一帧成没成功都要清，
+                    // 否则下一帧会再触发一次 Montage。
+                    inst.params.triggers.clear();
                     if (ok && gres.valid) {
                         m_pose = std::move(gres.pose);
                         base = &m_pose;
@@ -1748,6 +1945,22 @@ int AnimatorSystem::tick(scene::Scene& scene, float dt) {
                         m_lastGraphs, m_lastGraphsApplied, m_lastGraphNodes,
                         m_lastGraphProblem.empty()
                             ? "(none)" : m_lastGraphProblem.c_str());
+        }
+        // P2 锚点：只在显式打开调试采集 + 真的走了图路径时打。
+        // 老场景 / P1 场景不设这个开关 → 一行都不多。
+        if (m_debugCapture && m_lastGraphs > 0) {
+            VK_LOG_INFO("ANIM-P2 f=%llu graphs=%d montages=%d warps=%d "
+                        "iks=%d digest=%016llx joints=%d snapshot=%s "
+                        "traces=%s",
+                        static_cast<unsigned long long>(m_frames),
+                        m_lastGraphs, m_lastP2Montages, m_lastP2Warps,
+                        m_lastP2IKs,
+                        static_cast<unsigned long long>(
+                            m_lastDebug.poseDigest),
+                        m_lastDebug.poseJoints,
+                        m_lastDebug.snapshot.empty()
+                            ? "(none)" : m_lastDebug.snapshot.c_str(),
+                        debugTraceLine(m_lastDebug).c_str());
         }
         // 走 Animator 路径的那一份（time 每帧都在变，只按 60 帧的节奏报）。
         if (animators > 0) {

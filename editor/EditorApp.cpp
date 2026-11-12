@@ -63,6 +63,7 @@
 #include "ProjectSettingsPanel.h"
 #include "TablePanels.h"
 #include "AnimatorGraphPanel.h"
+#include "AnimGraphDebuggerPanel.h"   // P2：节点权重 / 快照 / Rewind
 #include "CharacterStudioPanel.h"
 #include "SaveSlotsPanel.h"
 #include "MaterialLibraryPanel.h"
@@ -585,6 +586,10 @@ std::vector<PanelDesc> EditorApp::buildPanelTable() {
         // 已有窗口 —— 每一步都指回原来那个。
         {"charstudio", "Character Studio", PanelGroup::Authoring, "", "user",
          false, true, kSlotNone, &EditorApp::panelDrawCharacterStudio},
+        // 2026-11-11（P2）：动画图调试器。归 Debug —— 它读的是这一帧
+        // 求值器真的输出的权重与姿势摘要，不是可编辑资产。
+        {"animdebugger", "Animation debugger", PanelGroup::Debug, "", "chart",
+         false, true, kSlotNone, &EditorApp::panelDrawAnimDebugger},
     };
 }
 
@@ -901,6 +906,19 @@ void EditorApp::panelDrawAnimGraph(EditorApp& a) {
         VK_LOG_INFO("PANEL animgraph open=1 path=%s", p.c_str());
     }
     a.m_animGraph->draw(*a.m_ctx);
+}
+
+// P2（2026-11-11）：动画图调试器。表项被勾开时同步窗口对象的 open；
+// 选中的实体 id 传进去，让 Rewind / IK 目标点作用在正确的那张图上。
+void EditorApp::panelDrawAnimDebugger(EditorApp& a) {
+    if (!a.m_animDebugger) return;
+    if (!a.m_animDebugger->isOpen()) {
+        a.m_animDebugger->setOpen(true);
+        VK_LOG_INFO("PANEL animdebugger menu=1");
+    }
+    const ecs::Entity sel = a.m_ctx->selection();
+    a.m_animDebugger->draw(a.m_animator,
+                           sel.valid() ? sel.id : 0u);
 }
 
 // 2026-11-01：角色流程壳。它每帧从场景现算每一步的状态，不缓存 ——
@@ -2173,6 +2191,8 @@ void EditorApp::onInit() {
     m_localizationPanel = std::make_unique<editor::LocalizationPanel>();
     // 2026-11-01：状态机图编辑器。构造零 IO —— 只有 `open()` 才读盘。
     m_animGraph = std::make_unique<editor::AnimatorGraphPanel>();
+    // P2 调试器构造零 IO、不读盘、不改 AnimatorSystem 的采集开关。
+    m_animDebugger = std::make_unique<editor::AnimGraphDebuggerPanel>();
     // 流程壳持有**同一个** `m_animGraph`，不是另一个实例：内嵌的状态机
     // 与独立打开的那张必须是同一份未保存改动，否则改一半去别处看是旧版本。
     m_charStudio =

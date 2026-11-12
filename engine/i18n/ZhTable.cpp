@@ -4280,6 +4280,30 @@ const Entry kZh[] = {
     // ⚠ 占位符顺序必须与英文一致（`%d` 在 `%.2fs` 之前）；末尾的 `s` 是
     //   单位缩写，按 `CharacterWindow` 的 `%.3fs` 惯例保留，不要翻成"秒"。
     {"Frame %d  %.2fs", "帧 %d  %.2fs"},
+
+    // ---- P2 动画图调试器（editor/AnimGraphDebuggerPanel，2026-11-11）----
+    // TRL 的 key 按第一个 ## 切开，这里只写前半截。
+    {"Animation graph debugger", "动画图调试器"},
+    {"Capture node weights", "采集节点权重"},
+    {"Pose digest", "姿势摘要"},
+    {"joints", "骨骼数"},
+    {"montage/warp/ik", "一次性/扭曲/IK"},
+    {"Snapshot", "姿势快照"},
+    {"Node weights (from evaluator)", "节点权重（来自求值器）"},
+    {"No graph active (enable capture first)", "没有活动的图（请先开启采集）"},
+    {"IK / warp target", "IK / 扭曲目标点"},
+    {"IK target", "IK 目标点"},
+    {"Rewind", "回放"},
+    {"No recorded frames (capture + graph path required)",
+     "没有录制帧（需要开启采集并指定图路径）"},
+    {"Rewind frame", "回放帧"},
+    {"frame", "帧"},
+    {"digest", "摘要"},
+    {"replay", "重放"},
+    {"nodes", "节点数"},
+    {"Replay frame", "重放这一帧"},
+    {"Replay digest", "重放摘要"},
+    {"match", "一致"},
 };
 
 // 跨 TU 拿不到 sizeof(kZh)（这里是不完整类型），所以长度单独导出。

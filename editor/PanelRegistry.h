@@ -96,7 +96,8 @@ struct PanelDesc {
 //   2 个面板的状态位丢进越界区，进程起来几帧后直接段错误。
 //   ⚠ 这就是"越界不是不显示，是会崩"的活样本 —— 只信"面板打不开"
 //     这个症状会查很久。一次抬够 8 格。
-constexpr int kMaxPanels = 48;
+// 2026-11-11：48 → 56（P2 动画图调试器是第 45 条，一次留够余量）。
+constexpr int kMaxPanels = 56;
 
 // 表本体定义在 EditorApp.cpp（draw 指针要访问 EditorApp 的私有成员，
 // 只能在那里定义）。这里只给只读访问。

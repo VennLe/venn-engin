@@ -1885,6 +1885,9 @@ json animatorToJson(const ecs::AnimatorComponent& an) {
     if (!an.graphPath.empty()) j["graphPath"] = an.graphPath;
     if (!an.boneMapPath.empty()) j["boneMapPath"] = an.boneMapPath;
     if (!an.graphParams.empty()) j["graphParams"] = an.graphParams;
+    // P2：trigger 是一次性事件，理论上不该被存盘；这里只在非空时写，
+    // 让「编辑器里手动触发一次」的调试场景可复现。老场景仍不新增键。
+    if (!an.graphTriggers.empty()) j["graphTriggers"] = an.graphTriggers;
     j["time"] = an.time;
     j["speed"] = an.speed;
     j["playing"] = an.playing;
@@ -2030,6 +2033,10 @@ bool animatorFromJson(assets::AssetManager& am, const json& j,
              it != j["graphParams"].end(); ++it)
             if (it.value().is_number())
                 out.graphParams[it.key()] = it.value().get<float>();
+    }
+    if (j.contains("graphTriggers") && j["graphTriggers"].is_array()) {
+        for (const auto& v : j["graphTriggers"])
+            if (v.is_string()) out.graphTriggers.push_back(v.get<std::string>());
     }
     out.time = j.value("time", 0.0f);
     out.speed = j.value("speed", 1.0f);

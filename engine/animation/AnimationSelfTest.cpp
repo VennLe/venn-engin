@@ -6,6 +6,8 @@
 #include "animation/BlendSpace2D.h"
 // P1（2026-11-10）：可组合求值图 / 骨架契约 / 运行时重定向
 #include "animation/AnimGraph.h"
+#include "animation/MotionWarp.h"
+#include "animation/FabrikIK.h"
 #include "animation/RetargetSource.h"
 #include "animation/SkeletonContract.h"
 #include "assetio/RetargetMath.h"
@@ -6878,6 +6880,556 @@ int runAnimationSelfTest() {
         }
 
         fs::remove_all(dir, ec);
+    }
+
+    // ================================================================
+    // P2（2026-11-11）：工业能力 + 调试
+    //
+    // 纪律与 P0 / P1 相同：
+    //   · 新能力全部 opt-in，权重 0 / 目标为零时**逐位透传**；
+    //   · 调试权重来自求值器输出，不另算一份；
+    //   · Rewind 是「拿录制参数重跑求值器」，不是面板画着好看。
+    // ================================================================
+    {
+        // ---- ① 纯数学层 ----
+        {
+            const StrideRate a = warpStrideRateFor(2.8f, 1.4f);
+            reportFlag("p2_stride_rate_exact",
+                       std::fabs(a.rate - 2.0f) < 1.0e-5f &&
+                           std::fabs(a.residual) < 1.0e-5f && !a.clamped,
+                       "rate=2,residual=0");
+            const StrideRate b = warpStrideRateFor(10.0f, 1.4f, 0.5f, 2.0f);
+            reportFlag("p2_stride_rate_clamped",
+                       b.clamped && std::fabs(b.rate - 2.0f) < 1.0e-5f &&
+                           b.residual > 0.0f,
+                       "clamped_residual_reported");
+            // 复用 StrideMatch 的既有语义：没移动 / 没量出自然步速都返回
+            // rate=1、residual=0，「一个字节都不改」。
+            const StrideRate z = warpStrideRateFor(0.0f, 1.4f);
+            reportFlag("p2_stride_zero_speed",
+                       z.rate == 1.0f && z.residual == 0.0f,
+                       "unchanged");
+            const StrideRate inv = warpStrideRateFor(1.0f, 0.0f);
+            reportFlag("p2_stride_invalid_nominal",
+                       inv.rate == 1.0f && inv.residual == 0.0f,
+                       "unchanged");
+            reportFlag("p2_inertial_decay_endpoints",
+                       inertialDecay(0.0f, 0.1f) == 1.0f &&
+                           inertialDecay(100.0f, 0.1f) < 1.0e-6f &&
+                           inertialDecay(0.5f, 0.0f) == 0.0f,
+                       "exact_endpoints");
+
+            const glm::vec3 orig(0.0f, 0.0f, 2.0f);
+            const RootWarpResult noop = warpRootTranslation(
+                orig, glm::vec3(0.0f), 0.0f);
+            reportFlag("p2_warp_root_noop_bitwise",
+                       !noop.applied &&
+                           std::memcmp(&noop.translation, &orig,
+                                       sizeof(glm::vec3)) == 0,
+                       "memcmp");
+            const RootWarpResult wr = warpRootTranslation(
+                orig, glm::vec3(0.0f, 0.0f, 1.0f), 1.0f);
+            reportFlag("p2_warp_root_scale",
+                       wr.applied && std::fabs(wr.scale - 0.5f) < 1.0e-5f &&
+                           std::fabs(wr.translation.z - 1.0f) < 1.0e-5f,
+                       "scale=0.5");
+
+            const std::vector<float> ts = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
+            const std::vector<float> ds = {1.0f, 0.75f, 0.5f, 0.25f, 0.0f};
+            const DistanceMatchResult dm = distanceMatchTime(ts, ds, 0.5f);
+            reportFlag("p2_distance_match_interpolated",
+                       dm.valid && std::fabs(dm.time - 0.5f) < 1.0e-4f &&
+                           dm.error < 1.0e-4f,
+                       "time=0.5");
+            reportFlag("p2_distance_match_empty_rejected",
+                       !distanceMatchTime({}, {}, 0.5f).valid, "rejected");
+
+            const std::vector<glm::vec3> chainPts = {
+                glm::vec3(0.0f), glm::vec3(0.5f, 0.0f, 0.0f),
+                glm::vec3(1.0f, 0.0f, 0.0f)};
+            const FabrikResult fr = solveFabrik(
+                chainPts, glm::vec3(0.0f, 0.9f, 0.0f), 8, 1.0e-4f);
+            reportFlag("p2_fabrik_reachable",
+                       fr.applied && fr.endError < 1.0e-3f &&
+                           glm::length(fr.positions[0] - chainPts[0]) <
+                               1.0e-6f,
+                       "end_reached,root_fixed");
+            const FabrikResult far = solveFabrik(
+                chainPts, glm::vec3(10.0f, 0.0f, 0.0f), 8, 1.0e-4f);
+            reportFlag("p2_fabrik_unreachable_straight",
+                       far.applied && far.iterations == 1 &&
+                           glm::length(far.positions[2] -
+                                       glm::vec3(1.0f, 0.0f, 0.0f)) <
+                               1.0e-4f,
+                       "single_pass");
+            const FabrikResult again = solveFabrik(
+                chainPts, glm::vec3(0.0f, 0.9f, 0.0f), 8, 1.0e-4f);
+            bool det = fr.positions.size() == again.positions.size();
+            for (std::size_t i = 0; det && i < fr.positions.size(); ++i)
+                det = std::memcmp(&fr.positions[i], &again.positions[i],
+                                  sizeof(glm::vec3)) == 0;
+            reportFlag("p2_fabrik_deterministic", det, "memcmp");
+
+            const assets::Skeleton sk = makeChainSkeleton();
+            Pose pose;
+            pose.setRest(sk);
+            const Pose restCopy = pose;
+            const FabrikPoseResult w0 = applyFabrikChain(
+                sk, pose, {0, 1, 2}, glm::vec3(0.0f, 0.9f, 0.0f), 0.0f);
+            const bool untouched =
+                std::memcmp(pose.rotation.data(), restCopy.rotation.data(),
+                            pose.rotation.size() * sizeof(glm::quat)) == 0;
+            reportFlag("p2_fabrik_weight0_bitwise",
+                       !w0.applied && untouched, "memcmp");
+        }
+
+        // ---- ② 节点求值 ----
+        {
+            assets::Skeleton skel = makeChainSkeleton();
+            const auto clipWith = [](const std::string& name, float dur,
+                                     float angleDeg) {
+                assets::AnimationClip c;
+                c.name = name;
+                c.duration = dur;
+                const glm::quat q1 = glm::angleAxis(
+                    glm::radians(angleDeg), glm::vec3(0.0f, 0.0f, 1.0f));
+                assets::AnimTrack rot;
+                rot.joint = 0;
+                rot.path = assets::AnimTrack::Rotation;
+                rot.times = {0.0f, dur};
+                rot.values = {glm::vec4(0.0f, 0.0f, 0.0f, 1.0f),
+                              glm::vec4(q1.x, q1.y, q1.z, q1.w)};
+                c.tracks.push_back(rot);
+                return c;
+            };
+            skel.clips.push_back(clipWith("Idle", 1.0f, 90.0f));
+            skel.clips.push_back(clipWith("Run", 1.0f, 30.0f));
+            skel.clips.push_back(clipWith("Walk", 1.0f, 150.0f));
+
+            const auto samePose = [](const Pose& a, const Pose& b) {
+                if (a.count() != b.count()) return false;
+                return std::memcmp(a.translation.data(), b.translation.data(),
+                                   a.translation.size() *
+                                       sizeof(glm::vec3)) == 0 &&
+                       std::memcmp(a.rotation.data(), b.rotation.data(),
+                                   a.rotation.size() * sizeof(glm::quat)) == 0 &&
+                       std::memcmp(a.scale.data(), b.scale.data(),
+                                   a.scale.size() * sizeof(glm::vec3)) == 0;
+            };
+            // 与运行时 `AnimatorSystem` 同一条纪律：先把资产里的
+            // `parameters[]` 默认值灌进黑板，再用测试显式给的值覆写。
+            // 少了这一步，weightParam 会拿到节点自己的默认 weight=1，
+            // 「全关」的图其实全开 —— 这类夹具偏差比功能 bug 更难查。
+            const auto evalGraph = [&](const std::string& text,
+                                       ParamBlock& params,
+                                       AnimGraphInstance& inst,
+                                       AnimNodeResult& out,
+                                       AnimGraphDebug* dbg,
+                                       float dt = 0.0f) {
+                AnimGraph g;
+                std::string err;
+                if (!parseAnimGraphJson(text, g, err)) return false;
+                ParamBlock merged;
+                g.fillDefaults(merged);
+                for (const auto& kv : params.floats)
+                    merged.floats[kv.first] = kv.second;
+                for (const auto& kv : params.ints)
+                    merged.ints[kv.first] = kv.second;
+                for (const auto& kv : params.bools)
+                    merged.bools[kv.first] = kv.second;
+                for (const auto& kv : params.vec2s)
+                    merged.vec2s[kv.first] = kv.second;
+                for (const auto& kv : params.vec3s)
+                    merged.vec3s[kv.first] = kv.second;
+                for (const auto& s : params.triggers)
+                    merged.triggers.insert(s);
+                return g.evaluate(skel, merged, dt,
+                                  merged.getFloat("Time", 0.0f), true,
+                                  inst, out, nullptr, dbg);
+            };
+
+            const std::string kBaseGraph = R"({
+              "version":1,"name":"p2_base",
+              "parameters":[{"name":"Time","type":"float","default":0.5}],
+              "nodes":[
+                {"name":"Base","type":"sequence","clip":"Idle",
+                 "timeParam":"Time"},
+                {"name":"Out","type":"output","inputs":[0]}
+              ],"output":"Out"})";
+            ParamBlock p0;
+            p0.floats["Time"] = 0.5f;
+            AnimGraphInstance baseInst;
+            AnimNodeResult baseOut;
+            const bool baseOk = evalGraph(kBaseGraph, p0, baseInst, baseOut,
+                                          nullptr);
+            reportFlag("p2_legacy_graph_baseline", baseOk && baseOut.valid,
+                       "sampled");
+
+            // Montage + Additive + Inertial + Warp + IK + Snapshot 全在图上，
+            // 但全部关权重 / 零目标 → 逐位等于纯 sequence 图。
+            const std::string kFullGraph = R"({
+              "version":1,"name":"p2_full",
+              "parameters":[
+                {"name":"Time","type":"float","default":0.5},
+                {"name":"AdditiveWeight","type":"float","default":0.0},
+                {"name":"IKWeight","type":"float","default":0.0},
+                {"name":"FootIKWeight","type":"float","default":0.0},
+                {"name":"WarpDistance","type":"float","default":0.0},
+                {"name":"Speed","type":"float","default":1.4},
+                {"name":"WarpTarget","type":"vec3","defaultVec3":[0,0,0]},
+                {"name":"IKTarget","type":"vec3","defaultVec3":[0,0,0]}
+              ],
+              "nodes":[
+                {"name":"Base","type":"sequence","clip":"Idle",
+                 "timeParam":"Time","rateParam":"StrideRate"},
+                {"name":"Slot","type":"montageSlot","clip":"Run",
+                 "trigger":"Attack","blendIn":0.1,"blendOut":0.2,
+                 "inputs":[0]},
+                {"name":"Add","type":"additive","clip":"Walk",
+                 "baseClip":"Idle","weightParam":"AdditiveWeight",
+                 "timeParam":"Time","inputs":[1]},
+                {"name":"Inertial","type":"inertialBlend",
+                 "switchParam":"StateId","inputs":[2]},
+                {"name":"Stride","type":"strideWarp","nominalSpeed":1.4,
+                 "speedParam":"Speed","inputs":[3]},
+                {"name":"Warp","type":"motionWarp",
+                 "targetParam":"WarpTarget","distanceParam":"WarpDistance",
+                 "inputs":[4]},
+                {"name":"Fabrik","type":"fabrikIk",
+                 "chain":["root","arm","hand"],"targetParam":"IKTarget",
+                 "weightParam":"IKWeight","inputs":[5]},
+                {"name":"Feet","type":"footIk","leftChain":["root","arm","hand"],
+                 "weightParam":"FootIKWeight","inputs":[6]},
+                {"name":"Snap","type":"poseSnapshot","trigger":"Snapshot",
+                 "inputs":[7]},
+                {"name":"Out","type":"output","inputs":[8]}
+              ],"output":"Out"})";
+            ParamBlock pf;
+            pf.floats["Time"] = 0.5f;
+            pf.floats["Speed"] = 1.4f;
+            AnimGraphInstance fullInst;
+            AnimNodeResult fullOut;
+            AnimGraphDebug dbg;
+            const bool fullOk = evalGraph(kFullGraph, pf, fullInst, fullOut,
+                                          &dbg);
+            {
+                const int dT = std::memcmp(
+                    fullOut.pose.translation.data(),
+                    baseOut.pose.translation.data(),
+                    fullOut.pose.translation.size() * sizeof(glm::vec3));
+                const int dR = std::memcmp(
+                    fullOut.pose.rotation.data(),
+                    baseOut.pose.rotation.data(),
+                    fullOut.pose.rotation.size() * sizeof(glm::quat));
+                const int dS = std::memcmp(
+                    fullOut.pose.scale.data(),
+                    baseOut.pose.scale.data(),
+                    fullOut.pose.scale.size() * sizeof(glm::vec3));
+                reportFlag("p2_all_nodes_disabled_bitwise",
+                           fullOk && samePose(fullOut.pose, baseOut.pose),
+                           "T=" + std::to_string(dT) + ",R=" +
+                           std::to_string(dR) + ",S=" +
+                           std::to_string(dS));
+            }
+            reportFlag("p2_debug_trace_count",
+                       dbg.nodes.size() == 10 &&
+                           dbg.poseDigest == poseDigestOf(fullOut.pose) &&
+                           dbg.poseJoints == fullOut.pose.count(),
+                       "traces=10");
+
+            // Montage：trigger → 淡入 → 放完逐位回到 base。
+            {
+                ParamBlock p = pf;
+                p.triggers.insert("Attack");
+                AnimGraphInstance inst;
+                AnimNodeResult a0, a1, aEnd;
+                AnimGraphDebug d1;
+                (void)evalGraph(kFullGraph, p, inst, a0, nullptr, 0.0f);
+                p.triggers.clear();
+                (void)evalGraph(kFullGraph, p, inst, a1, &d1, 0.02f);
+                (void)evalGraph(kFullGraph, p, inst, a1, &d1, 0.12f);
+                reportFlag("p2_montage_trigger_changes_pose",
+                           !samePose(a1.pose, baseOut.pose) &&
+                               d1.montages > 0,
+                           "montage_playing");
+                bool slotWeightFound = false;
+                for (const auto& t : d1.nodes)
+                    if (t.kind == "montageSlot" && t.weight > 0.0f &&
+                        t.note == "montage_playing")
+                        slotWeightFound = true;
+                reportFlag("p2_debug_weight_from_evaluator", slotWeightFound,
+                           "trace_matches_result");
+                for (int i = 0; i < 12; ++i)
+                    (void)evalGraph(kFullGraph, p, inst, aEnd, nullptr, 0.2f);
+                reportFlag("p2_montage_returns_to_base_bitwise",
+                           samePose(aEnd.pose, baseOut.pose), "memcmp");
+            }
+
+            // Additive：权重 0 逐位，权重 1 变姿势。
+            {
+                ParamBlock p = pf;
+                p.floats["AdditiveWeight"] = 1.0f;
+                AnimGraphInstance inst;
+                AnimNodeResult r;
+                (void)evalGraph(kFullGraph, p, inst, r, nullptr);
+                reportFlag("p2_additive_changes_pose",
+                           r.valid && !samePose(r.pose, baseOut.pose),
+                           "delta_applied");
+            }
+
+            // Inertialization：切换那一帧停在旧姿势，之后衰减到新姿势。
+            {
+                ParamBlock p = pf;
+                p.floats["StateId"] = 0.0f;
+                p.floats["Time"] = 0.2f;
+                AnimGraphInstance inst;
+                AnimNodeResult oldPose;
+                (void)evalGraph(kFullGraph, p, inst, oldPose, nullptr);
+                p.floats["StateId"] = 1.0f;
+                p.floats["Time"] = 0.9f;
+                AnimNodeResult switched;
+                (void)evalGraph(kFullGraph, p, inst, switched, nullptr, 0.0f);
+                reportFlag("p2_inertial_switch_holds_old_pose",
+                           samePose(switched.pose, oldPose.pose),
+                           "memcmp_on_switch");
+                AnimNodeResult decayed;
+                (void)evalGraph(kFullGraph, p, inst, decayed, nullptr, 1.0f);
+                reportFlag("p2_inertial_decays_to_new_pose",
+                           !samePose(decayed.pose, oldPose.pose),
+                           "converged");
+            }
+
+            // Warp / Stride：改根位移，并把播放速率 / 匹配时间写下一帧黑板。
+            {
+                ParamBlock p = pf;
+                p.vec3s["WarpTarget"] = glm::vec3(0.0f, 0.0f, 1.0f);
+                p.floats["WarpDistance"] = 0.4f;
+                p.floats["Speed"] = 2.8f;
+                AnimGraphInstance inst;
+                AnimNodeResult r;
+                AnimGraphDebug d;
+                (void)evalGraph(kFullGraph, p, inst, r, &d);
+                reportFlag("p2_stride_warp_writes_rate",
+                           std::fabs(inst.pending.floats["StrideRate"] -
+                                     2.0f) < 1.0e-4f,
+                           "rate=2");
+                reportFlag("p2_warp_node_reports_scale",
+                           r.valid && d.warps >= 2, "warp_count");
+                consumePending(inst);
+                reportFlag("p2_pending_consumed",
+                           std::fabs(inst.params.floats["StrideRate"] -
+                                     2.0f) < 1.0e-4f &&
+                               inst.pending.floats.empty(),
+                           "blackboard_drained");
+            }
+            // Distance Matching 表 → pending 的播放头。
+            {
+                const std::string kDm = R"({
+                  "version":1,"name":"p2_dm",
+                  "parameters":[{"name":"Time","type":"float","default":0.5},
+                                {"name":"WarpDistance","type":"float","default":0.5}],
+                  "nodes":[
+                    {"name":"Base","type":"sequence","clip":"Idle",
+                     "timeParam":"Time"},
+                    {"name":"Warp","type":"motionWarp",
+                     "distanceTimes":[0,0.25,0.5,0.75,1],
+                     "distanceValues":[1,0.75,0.5,0.25,0],
+                     "inputs":[0]},
+                    {"name":"Out","type":"output","inputs":[1]}
+                  ],"output":"Out"})";
+                ParamBlock p;
+                p.floats["WarpDistance"] = 0.5f;
+                AnimGraphInstance inst;
+                AnimNodeResult r;
+                (void)evalGraph(kDm, p, inst, r, nullptr);
+                reportFlag("p2_distance_match_writes_time",
+                           r.valid &&
+                               std::fabs(inst.pending.floats["MatchTime"] -
+                                         0.5f) < 1.0e-4f,
+                           "time=0.5");
+            }
+
+            // FABRIK / FootIK 节点：weight=1 时末端真的朝目标走。
+            {
+                const std::string kIk = R"({
+                  "version":1,"name":"p2_ik",
+                  "parameters":[{"name":"Time","type":"float","default":0.0},
+                                {"name":"IKTarget","type":"vec3",
+                                 "defaultVec3":[0,0.9,0]}],
+                  "nodes":[
+                    {"name":"Base","type":"sequence","clip":"Idle",
+                     "timeParam":"Time"},
+                    {"name":"IK","type":"fabrikIk",
+                     "chain":["root","arm","hand"],
+                     "targetParam":"IKTarget","weight":1.0,"inputs":[0]},
+                    {"name":"Out","type":"output","inputs":[1]}
+                  ],"output":"Out"})";
+                ParamBlock p;
+                p.floats["Time"] = 0.0f;
+                AnimGraphInstance inst;
+                AnimNodeResult r;
+                AnimGraphDebug d;
+                (void)evalGraph(kIk, p, inst, r, &d);
+                std::vector<glm::mat4> world;
+                poseToWorld(skel, r.pose, world);
+                const float err = glm::length(
+                    glm::vec3(world[2][3]) - glm::vec3(0.0f, 0.9f, 0.0f));
+                reportFlag("p2_fabrik_node_reaches_target",
+                           r.valid && d.iks == 1 && err < 0.02f,
+                           "err=" + std::to_string(err) + ",iks=" +
+                           std::to_string(d.iks) + ",valid=" +
+                           std::to_string(r.valid ? 1 : 0));
+            }
+            {
+                const std::string kFoot = R"({
+                  "version":1,"name":"p2_foot",
+                  "parameters":[{"name":"Time","type":"float","default":0.0},
+                                {"name":"GroundY","type":"float","default":0.3}],
+                  "nodes":[
+                    {"name":"Base","type":"sequence","clip":"Idle",
+                     "timeParam":"Time"},
+                    {"name":"Feet","type":"footIk",
+                     "leftChain":["root","arm","hand"],
+                     "groundParam":"GroundY","weight":1.0,"inputs":[0]},
+                    {"name":"Out","type":"output","inputs":[1]}
+                  ],"output":"Out"})";
+                const std::string kNoFoot = R"({
+                  "version":1,"name":"p2_nofoot",
+                  "parameters":[{"name":"Time","type":"float","default":0.0}],
+                  "nodes":[
+                    {"name":"Base","type":"sequence","clip":"Idle",
+                     "timeParam":"Time"},
+                    {"name":"Out","type":"output","inputs":[0]}
+                  ],"output":"Out"})";
+                ParamBlock p;
+                p.floats["Time"] = 0.0f;
+                AnimGraphInstance i1, i2;
+                AnimNodeResult with, without;
+                (void)evalGraph(kFoot, p, i1, with, nullptr);
+                (void)evalGraph(kNoFoot, p, i2, without, nullptr);
+                reportFlag("p2_footik_node_changes_pose",
+                           with.valid && !samePose(with.pose, without.pose),
+                           "valid=" + std::to_string(with.valid ? 1 : 0) +
+                           ",cnt=" + std::to_string(with.pose.count()));
+            }
+
+            // 快照：trigger 命中 → debug 里带名字 + 摘要非零。
+            {
+                ParamBlock p = pf;
+                p.triggers.insert("Snapshot");
+                AnimGraphInstance inst;
+                AnimNodeResult r;
+                AnimGraphDebug d;
+                (void)evalGraph(kFullGraph, p, inst, r, &d);
+                reportFlag("p2_snapshot_captured",
+                           !d.snapshot.empty() && d.poseDigest != 0 &&
+                               d.snapshot.find("pose@") == 0,
+                           "snap=" + (d.snapshot.empty()
+                                          ? std::string("empty")
+                                          : d.snapshot) +
+                           ",digest=" + std::to_string(d.poseDigest != 0));
+            }
+
+            // JSON 往返：八类节点全都能 round-trip；坏链在加载期被拒绝。
+            {
+                AnimGraph g;
+                std::string err;
+                const bool parsed = parseAnimGraphJson(kFullGraph, g, err);
+                const std::string text = animGraphToJson(g);
+                AnimGraph g2;
+                const bool parsed2 = parseAnimGraphJson(text, g2, err);
+                bool kindsEqual = parsed && parsed2 &&
+                                  g.nodeCount() == g2.nodeCount();
+                for (int i = 0; kindsEqual && i < g.nodeCount(); ++i)
+                    kindsEqual = g.nodes[static_cast<std::size_t>(i)]
+                                     .impl->kindName() ==
+                                 g2.nodes[static_cast<std::size_t>(i)]
+                                     .impl->kindName();
+                reportFlag("p2_json_roundtrip_all_nodes", kindsEqual,
+                           "types_preserved");
+                reportFlag("p2_pose_state_detected",
+                           parsed && g.hasPoseState(), "montage_present");
+                const std::string kBad = R"({
+                  "version":1,"name":"bad",
+                  "nodes":[{"name":"A","type":"fabrikIk","chain":["root"],
+                            "inputs":[]},{"name":"O","type":"output",
+                            "inputs":[0]}],"output":"O"})";
+                AnimGraph bg;
+                reportFlag("p2_short_chain_rejected",
+                           !parseAnimGraphJson(kBad, bg, err),
+                           "load_failed");
+            }
+
+            // Rewind：用录制的参数 + 播放头重跑求值器，摘要逐位一致。
+            {
+                AnimGraph g;
+                std::string err;
+                (void)parseAnimGraphJson(kBaseGraph, g, err);
+                ParamBlock p;
+                p.floats["Time"] = 0.37f;
+                AnimGraphInstance inst;
+                AnimNodeResult want;
+                AnimGraphDebug d;
+                (void)g.evaluate(skel, p, 0.0f, 0.37f, true, inst, want,
+                                 nullptr, &d);
+                RewindFrame f;
+                f.frame = 7;
+                f.hostTime = 0.37f;
+                f.playing = true;
+                f.floats.push_back({"Time", 0.37f});
+                f.nodes = captureNodeStates(inst);
+                f.poseDigest = d.poseDigest;
+                AnimGraphInstance replayInst = inst;
+                AnimNodeResult got;
+                const bool ok = g.replay(f, skel, replayInst, got);
+                reportFlag("p2_rewind_exact_digest",
+                           ok && poseDigestOf(got.pose) == f.poseDigest,
+                           "memcmp");
+                AnimGraphRecorder rec;
+                rec.configure(8);
+                rec.setEnabled(true);
+                rec.record(7, p, 0.0f, 0.37f, true, d,
+                           captureNodeStates(inst), want.pose, true);
+                reportFlag("p2_rewind_recorder_find",
+                           rec.size() == 1 && rec.find(7) != nullptr &&
+                               rec.find(8) == nullptr &&
+                               rec.latest()->poseDigest == d.poseDigest,
+                           "size=" + std::to_string(rec.size()) +
+                           ",d=" + std::to_string(d.poseDigest) +
+                           ",fd=" + std::to_string(
+                               rec.latest() ? rec.latest()->poseDigest : 0));
+            }
+        }
+
+        // ---- ③ 组件 / 序列化 / 系统接线 ----
+        // `makeBase` 是 P0/P1 块里的局部 lambda，这里自己搭一份等价夹具。
+        {
+            auto f = std::unique_ptr<Fixture>(new Fixture);
+            buildFixture(*f, makeClip(1.0f, "base"), true, true);
+            addAnimator(*f, 0.5f, 1.0f, true, true, "base");
+            anim(*f).graphTriggers.push_back("Attack");
+            std::string text;
+            const scene::SceneIoResult io = scene::sceneToJson(f->scene, text);
+            reportFlag("p2_scene_json_triggers",
+                       io.ok && text.find("graphTriggers") != std::string::npos,
+                       "written");
+            anim(*f).graphTriggers.clear();
+            std::string legacy;
+            const scene::SceneIoResult io2 = scene::sceneToJson(f->scene, legacy);
+            reportFlag("p2_scene_json_legacy_clean",
+                       io2.ok &&
+                           legacy.find("graphTriggers") == std::string::npos,
+                       "no_empty_key");
+            AnimatorSystem sys;
+            sys.tick(f->scene, 0.0f);
+            reportFlag("p2_debug_off_by_default",
+                       !sys.debugCapture() &&
+                           sys.lastMontageCount() == 0 &&
+                           sys.lastGraphDebug().nodes.empty(),
+                       "zero_overhead");
+            sys.setDebugCapture(true);
+            reportFlag("p2_debug_toggle", sys.debugCapture(), "enabled");
+        }
     }
 
     const int failures = g_fail;

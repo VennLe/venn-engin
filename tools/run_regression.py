@@ -1348,6 +1348,21 @@ DEFAULT = [
     #   D Inspector 两个新输入框 + 中文词条
     # ⚠ 按用户约定，本用例单跑即可，不代表授权启动全量回归。
     "verify_p1_animgraph",
+    # ---- 动画平台 P2（2026-11-12）：工业能力 + 调试 ----
+    # Montage/Slot、Additive、Inertialization、Motion Warping /
+    # Distance Matching / Stride Warping、FABRIK / Foot IK 八个节点，
+    # 外加 AnimGraph Debugger、姿势快照与 Rewind。判据分四块：
+    #   A 38 条 `p2_*` 数值自检 + `ANIM-TOTAL fail=0`，另含静态契约
+    #     （调试面板中文词条 / kMaxPanels / 出厂图十类节点 / CMake 拷贝）
+    #   B 真场景 7 程姿势摘要 —— 老场景零新增 / 图接管 / 采集开关逐位
+    #     不变 / 参数注入 / 图资产默认值 / 坏图回退，且日志里的节点权重
+    #     就是求值器写进 `AnimNodeResult.weight` 的那份
+    #   C 三程一次性 trigger —— 环境变量与组件两条消费路径、帧号精确、
+    #     淡入不跳变、动作结束逐位回到 locomotion 基线
+    #   D 调试面板五个矩形锚点 + Rewind 注入钩子与按钮共用
+    #     `replayRecordedFrame()`，重放摘要与录制帧逐位相等
+    # ⚠ 按用户约定，本用例单跑即可，不代表授权启动全量回归。
+    "verify_p2_animation",
 ]
 
 # 结果行：兼容几种写法。取**最后一条**，因为有的脚本会先打一堆中间断言。
@@ -3064,6 +3079,27 @@ TRIGGERS = {
                             "assetio/Ingest.cpp",
                             "engine/scene/SceneSerializer.cpp",
                             "editor/InspectorPanel.*",
+                            "engine/i18n/ZhTable.cpp",
+                            "assets/graphs/*"],
+    # ---- 动画平台 P2（2026-11-12）：工业能力 + 调试 ----
+    # 纯数学层（MotionWarp / FabrikIK）是零 Vulkan 依赖的无状态函数，
+    # 图节点实现在 AnimGraph.cpp，调试采集与 Rewind 在 AnimGraphDebug.*
+    # 与 AnimatorSystem.cpp，UI 在 AnimGraphDebuggerPanel.* / 面板表。
+    # ⚠ 刻意不登记 `engine/ecs/Components.h`（graphTriggers 字段）：
+    #   它在 GLOBAL_GLOBS 里，写了只会变成冗余横切 glob。
+    # ⚠ `assets/graphs/*` 已在 P1 那条里登记过，这里重复写是**有意的**：
+    #   出厂 P2 图 `P2_Industrial.animgraph.json` 改一个权重就等于改判据
+    #   基线，P1 / P2 两个用例都得重跑，不能只叫醒其中一个。
+    "verify_p2_animation": ["engine/animation/AnimGraph.*",
+                            "engine/animation/AnimGraphDebug.*",
+                            "engine/animation/MotionWarp.*",
+                            "engine/animation/FabrikIK.*",
+                            "engine/animation/AnimatorSystem.*",
+                            "engine/animation/AnimationSelfTest.cpp",
+                            "engine/scene/SceneSerializer.cpp",
+                            "editor/AnimGraphDebuggerPanel.*",
+                            "editor/EditorApp.cpp",
+                            "editor/PanelRegistry.h",
                             "engine/i18n/ZhTable.cpp",
                             "assets/graphs/*"],
     # ---- 普通选择的轮廓高光（2026-11-05）----

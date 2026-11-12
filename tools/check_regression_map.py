@@ -372,7 +372,11 @@ run("engine/animation/AnimatorSystem.cpp → 三层顺序", OLD,
           "verify_p0_authoring",
           # P1：`graphFor()` 的 mtime 热重载、5.0g 图求值分支、以及
           # `ANIM-P1` / `ANIM-P1-RELOAD` 锚点也都在这个文件里。
-          "verify_p1_animgraph"})
+          "verify_p1_animgraph",
+          # P2（2026-11-12）：调试采集开关、Rewind 录制 / 重放、一次性
+          # trigger 的消费与清空、P2 参数注入、以及 `ANIM-P2` 汇总锚点
+          # 全在 tick 的图分支里。改动这里 P2 用例必须一起被叫醒。
+          "verify_p2_animation"})
 run("assets/shaders/fg_taa.frag → taa", OLD,
     with_change("assets/shaders/fg_taa.frag"), want={"verify_taa"})
 # 2026-10-26（B1）：遮罩解算 + 分层混合的原语（`engine/animation/BoneMask.*`）。

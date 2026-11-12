@@ -549,6 +549,11 @@ struct AnimatorComponent {
     // `.animgraph.json` 的 `parameters` 定义，引擎不硬编码。
     // 空 = 全用资产默认值。存盘时只在非空时写（同 P0 纪律）。
     std::map<std::string, float> graphParams;
+    // P2：一次性 trigger（Montage / PoseSnapshot 的触发入口）。
+    // 与 `graphParams` 的区别是**消费后清空**：trigger 是事件不是状态，
+    // 留在组件里会让一次性动作每帧重播。脚本 / 游戏逻辑往这里 push，
+    // `AnimatorSystem::tick` 灌进图参数后立刻清掉。
+    std::vector<std::string> graphTriggers;
 
     // ---- 附加动画层（B1）----
     // 空 = 只有底座（**与加这个字段之前逐位相同**，老场景不会飘）。
