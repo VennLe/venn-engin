@@ -1,5 +1,6 @@
 #include "ContentBrowser.h"
 
+#include "EngineCommand.h"   // P0-7：导入 .fbx 走统一命令表的 asset.import
 #include "Localization.h"
 #include "DebugRects.h"
 #include "EditorDragDrop.h"
@@ -1391,11 +1392,55 @@ void ContentBrowser::openImportDialog() {
 
     const fs::path dir = fs::path(m_root) / m_rel;
     int done = 0;
+    int failed = 0;
     std::string last;
     for (const std::wstring& wp : picked) {
         const fs::path src(wp);
         std::error_code ec;
         if (!fs::is_regular_file(src, ec)) continue;
+
+        // ---------------------------------------------------------- P0-7
+        // `.fbx` 走 EngineCommandRegistry 的 `asset.import`：**和 --agent
+        // 会话完全同一条命令、同一套参数校验、同一个 AssetC 子进程、同一
+        // 份产物校验**。理由见审计报告「两套 FBX 管线行为不一致」——
+        // 编辑器里再写一份 import 逻辑，就是第三套。
+        //
+        // 其余格式（贴图 / 音频 / JSON / 已烤好的 .vmesh）不需要编译，
+        // 保持下面的 fs::copy_file 老路径，一个字都没动。
+        if (lowerExt(src.filename().string()) == ".fbx") {
+            Json req = Json::object();
+            req["id"] = "cb-import";
+            req["cmd"] = "asset.import";
+            Json params = Json::object();
+            params["path"] = src.string();
+            params["outputDir"] = dir.string();
+            req["params"] = std::move(params);
+            // 用户已经点了 Import 并选了文件 —— 这就是 Dangerous 命令
+            // 要求的显式确认，不需要再弹第二遍。
+            req["force"] = true;
+
+            CmdContext cx;
+            cx.ctx = &m_ctx;
+            cx.via = "ui";
+            const CmdResult r =
+                EngineCommandRegistry::get().execute(req, cx);
+            if (!r.ok) {
+                VK_LOG_WARN("CB-IMPORT-COMPILE ok=0 src=%s code=%s msg=%s",
+                            src.filename().string().c_str(),
+                            cmdErrorCodeName(r.code), r.message.c_str());
+                m_ctx.notify(std::string(TR("Import failed: ")) +
+                             cmdErrorCodeName(r.code) + " " + r.message);
+                ++failed;
+                continue;
+            }
+            VK_LOG_INFO("CB-IMPORT-COMPILE ok=1 src=%s out=%s",
+                        src.filename().string().c_str(),
+                        r.data.value("mesh", std::string()).c_str());
+            last = r.data.value("mesh", std::string());
+            ++done;
+            continue;
+        }
+
         // 同名冲突自动加编号，绝不覆盖用户已有的资产
         const std::string dst = uniqueChildPath(
             dir.string(), src.stem().string(), src.extension().string());
@@ -1412,7 +1457,9 @@ void ContentBrowser::openImportDialog() {
     VK_LOG_INFO("CB-IMPORT done n=%d dir=%s last=%s", done, m_rel.c_str(),
                 last.c_str());
     if (done == 0) {
-        m_ctx.notify(TR("Nothing imported"));
+        // failed>0 时上面已经逐条 notify 了具体错误码，这里不再用
+        // "Nothing imported" 把真因盖掉。
+        if (failed == 0) m_ctx.notify(TR("Nothing imported"));
         return;
     }
     m_dirty = true;

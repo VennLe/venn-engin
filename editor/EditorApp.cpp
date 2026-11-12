@@ -10,6 +10,11 @@
 #include "NlaPanel.h"
 #include "UiEditorWindow.h"
 #include "CommandRegistry.h"
+// ---- P0 能力契约层（默认关闭，只在 --agent / --batch 下启用）----
+#include "AgentChannel.h"
+#include "AgentCommands.h"
+#include "EditorArgs.h"
+#include "EngineCommand.h"
 #include "ContentBrowser.h"
 #include "DebugRects.h"
 #include "EditorContext.h"
@@ -2284,6 +2289,31 @@ void EditorApp::onInit() {
     // 与 Renderer 都就绪之后 —— 命令的 handler 会摸它们。
     registerEditorCommands();
 
+    // ---- P0 能力契约层（2026-11-12）----
+    // ⚠ 必须排在 registerEditorCommands() **之后**：syncFromUi 要把 E18
+    //   命令表整张收进同一份 EngineCommand 事实源，早一步只会同步到半张。
+    // ⚠ 默认零开销：只有下面四个开关之一打开时才构造 AgentChannel，
+    //   否则 m_agentChannel 一直是 nullptr，onUpdate 的 tick 判断都不成立。
+    registerBuiltinEngineCommands();
+    const int uiSynced = EngineCommandRegistry::get().syncFromUi(
+        CommandRegistry::get());
+    VK_LOG_INFO("AGENT-READY commands=%zu uiSynced=%d",
+                EngineCommandRegistry::get().size(), uiSynced);
+    const editor::EditorArgs& agentArgs = editor::EditorArgs::get();
+    if (agentArgs.agent || !agentArgs.batch.empty() ||
+        !agentArgs.cmd.empty()) {
+        m_agentChannel = std::make_unique<AgentChannel>();
+        if (agentArgs.agent) m_agentChannel->startStdio();
+        if (!agentArgs.batch.empty()) {
+            std::string batchErr;
+            if (!m_agentChannel->startBatch(agentArgs.batch, &batchErr)) {
+                VK_LOG_ERROR("AGENT-BATCH FAIL %s", batchErr.c_str());
+            }
+        } else if (!agentArgs.cmd.empty()) {
+            m_agentChannel->enqueueLine(agentArgs.cmd);
+        }
+    }
+
     // ---- E04 / E05：读回上次的布局、工作区、视口布局 ----
     // ⚠ 必须排在下面所有 MYVK_EDITOR_* 钩子**之前**：那些钩子是用户显式
     //   指定的，优先级高于存档（否则自动化会被上一次手动会话的布局干扰）。
@@ -2906,6 +2936,23 @@ bool skyEnvOverridePresent() {
 
 }  // namespace
 
+// ============================================================
+// P0 能力契约层：每帧在主线程 drain 一次 Agent 请求队列。
+//
+// 为什么放在 onUpdate 而不是读线程里直接执行：命令会动场景 / ImGui /
+// 撤销栈，这些全都没有跨线程保护。放进主循环帧边界，等于免费获得
+// 「与用户点菜单完全相同的执行时序」，一行并发代码都不用写。
+// ============================================================
+void EditorApp::tickAgentChannel() {
+    if (!m_agentChannel || !m_agentChannel->active()) return;
+    CmdContext cx;
+    cx.ctx = m_ctx.get();
+    cx.console = m_console.get();
+    cx.uiCommands = &CommandRegistry::get();
+    cx.app = this;
+    m_agentChannel->poll(cx);
+}
+
 void EditorApp::onUpdate(float dt) {    if (m_ctx->quitRequested()) {
         window().invalidate();
         return;
@@ -2915,6 +2962,9 @@ void EditorApp::onUpdate(float dt) {    if (m_ctx->quitRequested()) {
     // 放在 onUpdate 的最前面：切完当帧生效，剩下的帧都处于稳定状态 ——
     // 截图脚本不需要猜"等几帧才稳定"。
     ++m_editorFrames;
+
+    // ---- P0 在线会话：默认 nullptr，连函数调用都不发生 ----
+    tickAgentChannel();
 
     // ---- 天气：场景 → 渲染器（每帧）----
     // 真值是 `Scene::environment()`（随场景序列化，见 SceneSerializer 的

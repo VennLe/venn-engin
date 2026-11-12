@@ -103,6 +103,19 @@ size_t ConsolePanel::countByLevel(core::LogLevel lv) const {
     return n;
 }
 
+std::vector<ConsolePanel::Line> ConsolePanel::recentLines(
+    size_t maxOut, core::LogLevel minLevel) const {
+    std::vector<Line> out;
+    if (maxOut == 0) return out;
+    // 新→旧倒着走，凑够 maxOut 就停。m_lines 是 deque，rbegin 是 O(1)。
+    for (auto it = m_lines.rbegin(); it != m_lines.rend() &&
+                                     out.size() < maxOut; ++it) {
+        if (static_cast<int>(it->level) < static_cast<int>(minLevel)) continue;
+        out.push_back(*it);
+    }
+    return out;
+}
+
 void ConsolePanel::execute(const std::string& cmdline) {
     // 拆 token（空格 / tab）
     std::vector<std::string> args;

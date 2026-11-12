@@ -40,6 +40,8 @@ imgui.ini
 /config/render_prefs.json
 /config/editor_layout.json
 /config/editor_prefs.json
+# E21 通知历史：编辑器每次跑都会写，纯运行时状态，不该进版本控制。
+/config/editor_notifications.json
 
 # 截图工具（tools/capture_window.py）的默认输出落在仓库根目录。
 # 只忽略根目录的 png，assets/ 下的贴图不受影响。

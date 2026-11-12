@@ -4304,6 +4304,35 @@ const Entry kZh[] = {
     {"Replay frame", "重放这一帧"},
     {"Replay digest", "重放摘要"},
     {"match", "一致"},
+
+    // ============================================ P0-6 首启链路 / 入门向导
+    // 见 editor/Toolbar.cpp::drawWelcomeWindow()。默认不自动弹窗，
+    // Help ▸ Getting Started... 可点；MYVK_EDITOR_WELCOME=1 才首启自动显示。
+    {"Getting Started...", "入门向导..."},
+    {"Getting Started", "入门向导"},
+    {"Welcome to Venn", "欢迎使用 Venn"},
+    {"Pick a task to begin. Every button below performs a real action, not a text hint.",
+     "选一件事开始。下面每个按钮都会真的执行，不是说明文字。"},
+    {"For ordinary developers", "普通开发者"},
+    {"New scene", "新建场景"},
+    {"Full projects are created by Launcher.exe",
+     "完整工程由 Launcher.exe 创建"},
+    {"Import a model...", "导入模型..."},
+    {".fbx is compiled by AssetC and verified before it is reported as imported",
+     ".fbx 会由 AssetC 编译并校验产物，才会报告导入成功"},
+    {"For AI / automation", "AI / 自动化"},
+    {"Start Editor.exe with --agent and send one JSON request per line on stdin. Every response line is prefixed with VK-AGENT.",
+     "用 --agent 启动 Editor.exe，在 stdin 每行发一条 JSON 请求；每条响应行都带 VK-AGENT 前缀。"},
+    {"Command table: command.list  |  state: editor.state  |  errors: diagnose.lastErrors",
+     "命令表：command.list　状态：editor.state　错误：diagnose.lastErrors"},
+    {"Command palette", "命令面板"},
+    {"Open the 15-minute guide", "打开 15 分钟教程"},
+    {"Open command reference", "打开命令参考"},
+    {"Read README.md in the repository root for a one-screen overview.",
+     "仓库根目录的 README.md 是一屏速查版。"},
+
+    // ============================================ P0-7 导入向导
+    {"Import failed: ", "导入失败："},
 };
 
 // 跨 TU 拿不到 sizeof(kZh)（这里是不完整类型），所以长度单独导出。

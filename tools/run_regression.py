@@ -1372,6 +1372,16 @@ DEFAULT = [
     #   C 100 角色全并行命中 + UE 源包按量化位宽估算的包体/内存对比
     # ⚠ 按用户约定，本用例单跑即可，不代表授权启动全量回归。
     "verify_p3_scale",
+    # ---- 引擎成熟度审视 P0（2026-11-12）：能力契约层 / 在线会话 / 首启链路 ----
+    # 判据见 docs/engine_p0_delivery_2026-11-12.md：
+    #   A 纯 CPU 协议自检 CMD-TOTAL + argv 契约 + 静态契约（README / 入门
+    #     文档 / 欢迎向导 / 导入向导 / 脚本语言收敛 / 回归登记）
+    #   B 真进程 stdio 常驻会话 26 条请求（同 correlationId / digest 零改动 /
+    #     undo 逐位还原 / dry-run / script.info / capture.frame 显式不支持）
+    #   C 锚点兼容旁路（不启动 --all）  D 日志清洁
+    # ⚠ 本用例默认不跑任何其它回归；`--with-legacy-smoke` 才单跑一个旧用例。
+    # ⚠ 按用户约定，单跑本用例即可，不代表授权启动全量回归。
+    "verify_engine_p0",
 ]
 
 # 结果行：兼容几种写法。取**最后一条**，因为有的脚本会先打一堆中间断言。
@@ -1560,6 +1570,24 @@ RENDER_MODULES = [
 #     verify_textures     —— Texture/AssetManager 在 engine/assets/**
 #     verify_shader_variants —— 变体表由 ShaderKeywords/CMakeLists 生成
 TRIGGERS = {
+    # ---- 引擎成熟度审视 P0（2026-11-12）----
+    # 见 tools/verify_engine_p0.py 的四组判据。这里**刻意连共享文件一起登记**：
+    # P0 改了 EditorApp / ContentBrowser / Toolbar / SceneSerializer /
+    # ConsolePanel / main.cpp，只登记 P0 新文件会让这些改动逃过本用例。
+    # ⚠ `engine/ecs/**`（World.h）在 GLOBAL_GLOBS，按表格纪律不重复登记：
+    #   横切文件一律全量，登记进 TRIGGERS 反而在 --narrow 下会假跳过。
+    # ⚠ `docs/**` 在 IGNORE_GLOBS，文档改动不触发任何用例，所以这里不列。
+    "verify_engine_p0": [
+        "editor/EngineCommand.*", "editor/EngineCommandSelfTest.*",
+        "editor/AgentChannel.*", "editor/AgentCommands.*",
+        "editor/AgentImportCommands.*", "editor/EditorArgs.*",
+        "editor/EditorApp.*", "editor/EditorContext.*",
+        "editor/ContentBrowser.*", "editor/Toolbar.*",
+        "editor/ConsolePanel.*", "editor/main.cpp",
+        "engine/scene/SceneSerializer.*", "engine/i18n/ZhTable.cpp",
+        "tools/verify_engine_p0.py",
+        "README.md",
+    ],
     # ---- 剔除 / LOD / 批次 ----
     "verify_frustum_cull":   ["engine/render/Frustum.*", "engine/scene/Bvh.*"],
     "verify_bvh":            ["engine/scene/Bvh.*"],

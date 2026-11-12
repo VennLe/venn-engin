@@ -94,6 +94,7 @@ class ScriptEngine;
 namespace editor {
 
 class EditorContext;
+class AgentChannel;      // P0 契约层：常驻 stdio 会话（默认关闭）
 class Toolbar;
 class ViewportPanel;
 class SceneHierarchy;
@@ -167,6 +168,9 @@ public:
     void reloadAssets() override;
     const char* gpuName() override;
     const char* engineVersion() override;
+
+    // P0 契约层：capture.frame 的帧元数据来源。只读，不改主循环。
+    uint64_t editorFrameNumber() const { return m_editorFrames; }
 
     // ---- 顶栏播放条：前进一帧 ----
     // 语义是"进入暂停（有运行态）后推进一个固定步长"。真正的一帧要走
@@ -804,6 +808,12 @@ private:
     // 与地形/植被同一套管理：显隐跟 EditMode 走，视口输入按模式转发。
     std::unique_ptr<WaterEditor> m_water;
     std::unique_ptr<ConsolePanel> m_console;
+    // ---- P0 能力契约层：常驻在线会话（默认 nullptr / 关闭）----
+    // ⚠ 只在 --agent / --batch / --cmd / MYVK_EDITOR_AGENT 下构造。
+    //   不打开时 onUpdate 里连 tickAgentChannel 的判断都不成立，
+    //   既有 211 个 verify_*.py 的启动路径逐位不变。
+    std::unique_ptr<AgentChannel> m_agentChannel;
+    void tickAgentChannel();
     // E16：MYVK_EDITOR_CONSOLE_CMD 注入命令只执行一次的哨兵。
     // 控制台命令队列的游标（C8 起支持 `@帧号` 分批；见 .cpp 的注释）。
     // ⚠ 以前的 `m_consoleCmdDone`（一次性布尔）已经承载不了"加断点"与

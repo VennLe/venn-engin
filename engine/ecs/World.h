@@ -45,6 +45,24 @@ public:
 
     size_t entityCount() const { return m_aliveCount; }
 
+    // 2026-11-12 / P0 能力契约层：**只读**遍历所有存活实体。
+    //
+    // 为什么不能用 each<TransformComponent> 代替：`entity.list` 要回答的是
+    // "世界里到底有哪些实体"，而 each<T> 只会给出挂了 T 的那些 —— 没有
+    // Transform 的实体（纯逻辑、灯光标记、导入中间态）会静默消失，正好
+    // 犯审计报告 §2 断层 B 的"静默失败"。序列化只收有 Transform 的实体是
+    // 格式选择，查询不是。
+    //
+    // ⚠ 回调里**不许** create/destroy：m_records 可能被扩容 / 改写。
+    //    需要增删时先收集 Entity 到临时 vector，遍历结束后再处理。
+    template <typename Fn>
+    void forEachAlive(Fn&& fn) const {
+        for (size_t i = 0; i < m_records.size(); ++i) {
+            if (!m_records[i].alive) continue;
+            fn(Entity{static_cast<EntityId>(i), m_records[i].generation});
+        }
+    }
+
     // ---------------- 稳定身份（G16） ----------------
     // 与 EntityId 无关的持久身份。存档 / 跨文件引用一律用它，详见 Entity.h。
     // 不变量：同一时刻 `m_byGuid[guid(e)] == e.id`，且 `guid(e) == 0` 表示"无身份"。

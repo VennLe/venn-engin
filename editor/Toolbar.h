@@ -117,6 +117,10 @@ private:
     void drawBar();
     void drawAboutWindow();
     void drawShortcutReference();
+    // P0-6：首启链路。Help ▸ Getting Started... 打开的**可点**任务窗口。
+    // 审计证据：Help 菜单原先整屏都是 `MenuItem(..., false, false)` 的灰字，
+    // 新人看完仍不知道下一步点哪。这里把三条真实入口做成按钮。
+    void drawWelcomeWindow();
 
     // 菜单里的两个"由注册表生成"的子菜单
     void drawPanelMenu();
@@ -146,9 +150,10 @@ private:
 
     // 顶栏添加菜单的摆位计数（见 nextAddSpot）
 
-    // 两个帮助窗口
+    // 三个帮助窗口
     bool m_showAbout = false;
     bool m_showShortcuts = false;
+    bool m_showWelcome = false;
 };
 
 } // namespace editor

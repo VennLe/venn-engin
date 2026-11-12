@@ -306,7 +306,7 @@ void EditorContext::play() {
 
     // ---- Stopped → Playing：把编辑态整份复制成运行态 ----
     std::string snap;
-    const scene::SceneIoResult saved = scene::sceneToJson(m_editorScene, snap);
+    const scene::SceneIoResult saved = scene::sceneToJson(m_editorScene, snap, /*includeEmpty=*/true);
     if (!saved.ok) {
         VK_LOG_ERROR("Play failed: cannot snapshot scene: %s",
                      saved.error.c_str());
@@ -431,7 +431,7 @@ void EditorContext::animPlay() {
     }
 
     // Stopped → Playing：先拍快照（Stop 时恢复）
-    const scene::SceneIoResult saved = scene::sceneToJson(m_editorScene, m_animSnapshot);
+    const scene::SceneIoResult saved = scene::sceneToJson(m_editorScene, m_animSnapshot, /*includeEmpty=*/true);
     if (!saved.ok) {
         VK_LOG_ERROR("Anim play failed: cannot snapshot scene: %s",
                      saved.error.c_str());
@@ -1006,7 +1006,7 @@ void EditorContext::redo() {
 std::string EditorContext::snapshot() const {
     std::string out;
     // 结构编辑永远只发生在编辑态，快照也只抓编辑态
-    scene::sceneToJson(m_editorScene, out);
+    scene::sceneToJson(m_editorScene, out, /*includeEmpty=*/true);
     return out;
 }
 

@@ -74,6 +74,15 @@ public:
     size_t lineCount() const { return m_lines.size(); }
     size_t countByLevel(core::LogLevel lv) const;
 
+    // 2026-11-12 / P0 契约层：`diagnose.lastErrors` 的唯一数据源。
+    // 只读快照，返回最近 `maxOut` 条（新→旧），minLevel 之下不过滤掉：
+    // 例如传 Warn 就只回 WARN/ERROR。UI 的 draw() 不受影响 —— 这里不碰
+    // 滚动位置、不碰搜索框、不改缓冲。
+    // ⚠ 之前 AI / 开发者只能靠 stdout 正则找错误，而窗口进程根本没有
+    //   stdout；这条接口把「错误列表」变成可解析的结构化数据。
+    std::vector<Line> recentLines(size_t maxOut,
+                                  core::LogLevel minLevel) const;
+
     void draw(bool* open);
 
     static constexpr size_t kMaxLines = 2048;   // 环形缓冲上限

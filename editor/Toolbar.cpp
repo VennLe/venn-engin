@@ -33,6 +33,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>   // P0-6 欢迎窗口：ShellExecuteA 打开本地文档
 #endif
 
 namespace editor {
@@ -714,6 +715,9 @@ void Toolbar::drawMenuBar() {
     // Help
     // ================================================================
     if (ImGui::BeginMenu(TR("Help"))) {
+        // P0-6：任务式首启入口。下面那一长串 MenuItem(..., false, false)
+        // 是"只读说明"，新人看完仍不知道下一步点哪 —— 这一条是可点的。
+        if (ImGui::MenuItem(TR("Getting Started..."))) m_showWelcome = true;
         // E18：命令面板（可发现性的总入口）
         if (ImGui::MenuItem(TR("Command Palette..."), "Ctrl+Shift+P"))
             m_host.showCommandPalette();
@@ -1068,6 +1072,91 @@ void Toolbar::drawShortcutReference() {
     ImGui::End();
 }
 
+// ---------------------------------------------------------------- P0-6 首启链路
+//
+// 审计证据（`docs/engine_maturity_audit_2026-11-12.md` P0-6）：Help 菜单原先
+// 一整屏都是 `MenuItem(..., false, false)` 的灰字，新人读完仍不知道下一步点哪；
+// 48 张面板默认只开 3 张，也没有任何"任务式"分组。
+//
+// 这里做的是**可点、可判定、且零回归风险**的最小版本：
+//   · 三条真实动作（新建场景 / 导入模型 / 命令面板）+ 两份本地文档；
+//   · 默认不自动弹。211 个 GUI 验证脚本的截图基线依赖"启动即干净编辑器"，
+//     自动弹窗会把它们全打红；显式 `MYVK_EDITOR_WELCOME=1` 才首启自动显示，
+//     `Help ▸ Getting Started...` 则永远可点。
+//   · 全部文本走 TR()，词典在 engine/i18n/ZhTable.cpp（唯一权威）。
+void Toolbar::drawWelcomeWindow() {
+    static bool checkedEnv = false;
+    if (!checkedEnv) {
+        checkedEnv = true;
+        const char* v = std::getenv("MYVK_EDITOR_WELCOME");
+        if (v && v[0] && std::strcmp(v, "0") != 0) {
+            m_showWelcome = true;
+            VK_LOG_INFO("WELCOME open source=env");
+        }
+    }
+    if (!m_showWelcome) return;
+
+    ImGui::SetNextWindowSize(ImVec2(620.0f, 440.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(240.0f, 130.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin(trId("Getting Started", "welcome"), &m_showWelcome)) {
+        ImGui::End();
+        return;
+    }
+
+    ImGui::TextWrapped("%s", TR("Welcome to Venn"));
+    ImGui::TextWrapped("%s", TR(
+        "Pick a task to begin. Every button below performs a real action, not a text hint."));
+    ImGui::Separator();
+
+    ImGui::SeparatorText(TR("For ordinary developers"));
+    if (ImGui::Button(TR("New scene"), ImVec2(190.0f, 0.0f))) newScene();
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", TR(
+        "Full projects are created by Launcher.exe"));
+    if (ImGui::Button(TR("Import a model..."), ImVec2(190.0f, 0.0f)))
+        m_host.requestImportDialog();
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", TR(
+        ".fbx is compiled by AssetC and verified before it is reported as imported"));
+    ImGui::Spacing();
+
+    ImGui::SeparatorText(TR("For AI / automation"));
+    ImGui::TextWrapped("%s", TR(
+        "Start Editor.exe with --agent and send one JSON request per line on stdin. Every response line is prefixed with VK-AGENT."));
+    ImGui::TextWrapped("%s", TR(
+        "Command table: command.list  |  state: editor.state  |  errors: diagnose.lastErrors"));
+    ImGui::Spacing();
+
+    // 用系统默认程序打开仓库内的文档。CWD 可能是仓库根，也可能是
+    // build/bin（从 IDE 启动时），两种都试；找不到就静默不动，不弹错误框。
+    auto openDoc = [](const char* rel) {
+        std::filesystem::path p(rel);
+        std::error_code ec;
+        if (!std::filesystem::exists(p, ec))
+            p = std::filesystem::path("..") / ".." / rel;
+        if (!std::filesystem::exists(p, ec)) return;
+#ifdef _WIN32
+        ::ShellExecuteA(nullptr, "open", p.string().c_str(), nullptr, nullptr,
+                        SW_SHOWNORMAL);
+#else
+        (void)p;
+#endif
+    };
+
+    ImGui::Separator();
+    if (ImGui::Button(TR("Command palette"), ImVec2(170.0f, 0.0f)))
+        m_host.showCommandPalette();
+    ImGui::SameLine();
+    if (ImGui::Button(TR("Open the 15-minute guide"), ImVec2(190.0f, 0.0f)))
+        openDoc("docs/getting_started.md");
+    ImGui::SameLine();
+    if (ImGui::Button(TR("Open command reference"), ImVec2(190.0f, 0.0f)))
+        openDoc("docs/engine_p0_delivery_2026-11-12.md");
+    ImGui::TextDisabled("%s", TR(
+        "Read README.md in the repository root for a one-screen overview."));
+    ImGui::End();
+}
+
 // ---------------------------------------------------------------- 入口
 
 void Toolbar::draw() {
@@ -1075,6 +1164,7 @@ void Toolbar::draw() {
     drawBar();
     drawAboutWindow();
     drawShortcutReference();
+    drawWelcomeWindow();
 }
 
 } // namespace editor

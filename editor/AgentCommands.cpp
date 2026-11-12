@@ -1,0 +1,896 @@
+// ============================================================
+// editor/AgentCommands.cpp —— P0 第一批命令（核心：状态 / 实体 / 组件）
+//
+// 设计口径见 docs/engine_maturity_audit_2026-11-12.md §3：
+//   「状态查询优先于状态变更」—— 先把感知闭环做出来，写操作才谈得上
+//   「下指令 → 判成败 → 出错回滚」。
+//
+// ⚠ 所有写操作一律走 EditorContext::structuralEdit，因此自动获得
+//   SceneSnapshotCommand 撤销；没有一条命令绕过既有事务栈。
+// ⚠ 不支持的能力返回明确 NOT_SUPPORTED，绝不返回 ok=true 的假成功。
+// ============================================================
+
+#include "AgentCommands.h"
+#include "EngineCommand.h"
+
+#include "CommandRegistry.h"
+#include "ConsolePanel.h"
+#include "EditorContext.h"
+
+#include "core/Logger.h"
+#include "ecs/Components.h"
+#include "ecs/Entity.h"
+#include "ecs/World.h"
+#include "scene/Scene.h"
+#include "scene/SceneSerializer.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace editor {
+namespace {
+
+using Json = nlohmann::json;
+
+// ---------------------------------------------------------------- 组件表
+// 一次定义、三处派生（has / add / list），避免「能查不能加」这类漂移。
+// 第三列 = 是否允许通过 component.add 挂上去。只放开**纯数据**组件：
+// 需要运行时/GPU 初始化或外部资产引用的（粒子、地形、水、对话播放器、
+// 蒙皮网格…）必须从既有面板走，否则加了个空壳组件却不报错，正是审计
+// 报告 §2 断层 B 说的静默失败。
+#define VENN_COMPONENT_TABLE(X)                                              \
+    X("name",                 ecs::NameComponent,                  true)   \
+    X("transform",            ecs::TransformComponent,             true)   \
+    X("hierarchy",            ecs::HierarchyComponent,             true)   \
+    X("visibility",           ecs::VisibilityComponent,            true)   \
+    X("locked",               ecs::LockedComponent,                true)   \
+    X("collision",            ecs::CollisionComponent,             true)   \
+    X("rigidBody",            ecs::RigidBodyComponent,             true)   \
+    X("trigger",              ecs::TriggerComponent,               true)   \
+    X("physicsMaterial",      ecs::PhysicsMaterialComponent,       true)   \
+    X("navAgent",             ecs::NavAgentComponent,              true)   \
+    X("characterController",  ecs::CharacterControllerComponent,  true)   \
+    X("camera",               ecs::CameraComponent,                true)   \
+    X("directionalLight",     ecs::DirectionalLightComponent,      true)   \
+    X("pointLight",           ecs::PointLightComponent,            true)   \
+    X("spotLight",            ecs::SpotLightComponent,             true)   \
+    X("animator",             ecs::AnimatorComponent,              true)   \
+    X("gameStart",            ecs::GameStartComponent,             true)   \
+    X("script",               ecs::ScriptComponent,                true)   \
+    X("scriptVars",           ecs::ScriptVarsComponent,            true)   \
+    X("gameplay",             ecs::GameplayComponent,              true)   \
+    X("springBone",           ecs::SpringBoneComponent,            true)   \
+    X("lookAt",               ecs::LookAtComponent,                true)   \
+    X("twoBoneIK",            ecs::TwoBoneIKComponent,             true)   \
+    X("mesh",                 ecs::MeshComponent,                  false)  \
+    X("material",             ecs::MaterialComponent,              false)  \
+    X("skinnedMesh",          ecs::SkinnedMeshComponent,           false)  \
+    X("morph",                ecs::MorphComponent,                 false)  \
+    X("expression",           ecs::ExpressionComponent,            false)  \
+    X("sequencer",            ecs::SequencerComponent,             false)  \
+    X("dialogue",             ecs::DialogueComponent,              false)  \
+    X("animKeyMap",           ecs::AnimKeyMapComponent,            false)  \
+    X("animationClip",        ecs::AnimationClipComponent,         false)  \
+    X("joint",                ecs::JointComponent,                 false)  \
+    X("cameraPath",           ecs::CameraPathComponent,            false)  \
+    X("decal",                ecs::DecalComponent,                 false)  \
+    X("player",               ecs::PlayerComponent,                false)  \
+    X("playerLimb",           ecs::PlayerLimbComponent,            false)  \
+    X("fxHost",               ecs::FxHostComponent,                false)  \
+    X("audioSource",          ecs::AudioSourceComponent,           false)  \
+    X("audioListener",        ecs::AudioListenerComponent,         false)  \
+    X("reflectionProbe",      ecs::ReflectionProbeComponent,       false)  \
+    X("particleEmitter",      ecs::ParticleEmitterComponent,       false)  \
+    X("terrain",              ecs::TerrainComponent,               false)  \
+    X("water",                ecs::WaterComponent,                 false)  \
+    X("boneAttachment",       ecs::BoneAttachmentComponent,        false)  \
+    X("prefabLink",           ecs::PrefabLinkComponent,            false)  \
+    X("cardDeck",             ecs::CardDeckComponent,              false)
+
+struct ComponentKind { const char* name; bool addable; };
+
+const std::vector<ComponentKind>& componentKinds() {
+    static const std::vector<ComponentKind> k = [] {
+        std::vector<ComponentKind> out;
+#define X(NAME, TYPE, ADD) out.push_back({NAME, ADD});
+        VENN_COMPONENT_TABLE(X)
+#undef X
+        return out;
+    }();
+    return k;
+}
+
+bool hasComponent(const ecs::World& w, ecs::Entity e,
+                  const std::string& n) {
+#define X(NAME, TYPE, ADD) if (n == NAME) return w.has<TYPE>(e);
+    VENN_COMPONENT_TABLE(X)
+#undef X
+    return false;
+}
+
+bool addComponent(ecs::World& w, ecs::Entity e, const std::string& n) {
+#define X(NAME, TYPE, ADD)                                                  \
+    if (n == NAME) {                                                        \
+        if (!ADD) return false;                                             \
+        if (w.has<TYPE>(e)) return true;   /* 幂等：已有就不重复写 */       \
+        w.add<TYPE>(e);                                                     \
+        return true;                                                        \
+    }
+    VENN_COMPONENT_TABLE(X)
+#undef X
+    return false;
+}
+
+Json componentNamesOf(const ecs::World& w, ecs::Entity e) {
+    Json arr = Json::array();
+    for (const ComponentKind& k : componentKinds())
+        if (hasComponent(w, e, k.name)) arr.push_back(k.name);
+    return arr;
+}
+
+// ---------------------------------------------------------------- 参数helper
+
+bool vec3FromJson(const Json& v, float out[3], std::string* err) {
+    if (!v.is_array() || v.size() != 3) {
+        *err = "expected [x, y, z] array of 3 numbers";
+        return false;
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        if (!v[i].is_number()) {
+            *err = "expected [x, y, z] array of 3 numbers";
+            return false;
+        }
+        out[i] = v[i].get<float>();
+    }
+    return true;
+}
+
+Json vec3ToJson(const float v[3]) {
+    return Json::array({v[0], v[1], v[2]});
+}
+
+// 实体解析：只认显式 entity(id) / guid(hex)。不做「没给就用选中项」的
+// 隐式回退 —— 隐式回退会让 AI 以为自己改了 A 其实改了 B。
+CmdErrorCode resolveEntity(const CmdContext& cx, const Json& p,
+                           ecs::Entity* out, std::string* err) {
+    if (!cx.ctx) {
+        *err = "editor context unavailable";
+        return CmdErrorCode::Unavailable;
+    }
+    const ecs::World& w = cx.ctx->editorScene().world();
+    if (p.contains("entity") && p["entity"].is_number_integer()) {
+        const auto id = static_cast<ecs::EntityId>(
+            p["entity"].get<uint32_t>());
+        ecs::Entity e = w.handle(id);
+        if (!w.alive(e)) {
+            *err = "no alive entity with id " + std::to_string(id);
+            return CmdErrorCode::Unavailable;
+        }
+        *out = e;
+        return CmdErrorCode::Ok;
+    }
+    if (p.contains("guid") && p["guid"].is_string()) {
+        const std::string g = p["guid"].get<std::string>();
+        ecs::Entity e = w.find(ecs::parseGuidHex(g));
+        if (!w.alive(e)) {
+            *err = "no alive entity with guid " + g;
+            return CmdErrorCode::Unavailable;
+        }
+        *out = e;
+        return CmdErrorCode::Ok;
+    }
+    *err = "provide either entity (integer id) or guid (16-char hex)";
+    return CmdErrorCode::InvalidParams;
+}
+
+Json entityBrief(const ecs::World& w, ecs::Entity e) {
+    Json j = Json::object();
+    j["id"] = e.id;
+    j["guid"] = w.guid(e) == ecs::kInvalidGuid
+                    ? std::string() : ecs::guidToHex(w.guid(e));
+    const std::string* n = w.name(e);
+    j["name"] = n ? *n : std::string();
+    j["components"] = componentNamesOf(w, e);
+    return j;
+}
+
+Json entityDetail(const ecs::World& w, ecs::Entity e) {
+    Json j = entityBrief(w, e);
+    if (const auto* t = w.get<ecs::TransformComponent>(e)) {
+        const float p[3] = {t->position.x, t->position.y, t->position.z};
+        const float r[3] = {t->rotation.x, t->rotation.y, t->rotation.z};
+        const float s[3] = {t->scale.x, t->scale.y, t->scale.z};
+        j["transform"] = Json{{"position", vec3ToJson(p)},
+                              {"rotation", vec3ToJson(r)},
+                              {"scale", vec3ToJson(s)}};
+    }
+    if (const auto* v = w.get<ecs::VisibilityComponent>(e)) {
+        j["visibility"] = Json{{"visible", v->visible},
+                               {"castShadow", v->castShadow}};
+    }
+    return j;
+}
+
+// ---------------------------------------------------------------- 注册helper
+
+void addCmd(EngineCommandRegistry& reg, EngineCommand c) {
+    reg.add(std::move(c));
+}
+
+EngineCommand base(const std::string& id, const std::string& cat,
+                   const std::string& doc) {
+    EngineCommand c;
+    c.id = id;
+    c.label = id;
+    c.category = cat;
+    c.doc = doc;
+    return c;
+}
+
+CmdParam param(const std::string& name, const std::string& type,
+               bool required, const std::string& doc) {
+    CmdParam p;
+    p.name = name;
+    p.type = type;
+    p.required = required;
+    p.doc = doc;
+    return p;
+}
+
+}  // namespace
+
+// ============================================================
+// 注册
+// ============================================================
+
+void registerAgentCoreCommands() {
+    auto& reg = EngineCommandRegistry::get();
+
+    // ------------------------------------------------ agent.ping
+    {
+        auto c = base("agent.ping", "Agent",
+                      "Liveness + protocol version. Always read-only.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            CmdResult r = CmdResult::success("pong");
+            r.data["protocol"] = "venn-agent/1";
+            r.data["session"] = "persistent";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ command.list
+    {
+        auto c = base("command.list", "Agent",
+                      "Enumerate the single source of truth command table "
+                      "(id / params / permission / undo).");
+        c.params.push_back(param("category", "string", false,
+                                 "only return commands in this category"));
+        c.run = [](const Json& p, CmdContext&) -> CmdResult {
+            Json all = EngineCommandRegistry::get().describeAll();
+            if (p.contains("category")) {
+                Json filtered = Json::array();
+                for (const auto& d : all["commands"])
+                    if (d.value("category", "") ==
+                        p["category"].get<std::string>())
+                        filtered.push_back(d);
+                all["commands"] = filtered;
+                all["count"] = filtered.size();
+            }
+            CmdResult r = CmdResult::success("command table");
+            r.data = all;
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ command.describe
+    {
+        auto c = base("command.describe", "Agent",
+                      "Full schema + undo/permission declaration for one command.");
+        c.params.push_back(param("id", "string", true, "command id"));
+        c.run = [](const Json& p, CmdContext&) -> CmdResult {
+            const EngineCommand* d = EngineCommandRegistry::get().find(
+                p["id"].get<std::string>());
+            if (!d) return CmdResult::fail(CmdErrorCode::UnknownCommand,
+                                           "no such command");
+            CmdResult r = CmdResult::success("command schema");
+            r.data = d->describe();
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ command.undoCoverage
+    {
+        auto c = base("command.undoCoverage", "Agent",
+                      "P0 acceptance: every command declares undo or is "
+                      "explicitly marked not undoable.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            CmdResult r = CmdResult::success("undo coverage");
+            r.data = EngineCommandRegistry::get().undoCoverage();
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ scene.dump
+    {
+        auto c = base("scene.dump", "Scene",
+                      "Full editor-scene JSON (same serializer as Save/Undo).");
+        c.params.push_back(param("includeJson", "bool", false,
+                                 "embed the whole JSON text (default false)"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            if (!cx.ctx) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor context");
+            std::string text;
+            const scene::SceneIoResult io =
+                scene::sceneToJson(cx.ctx->editorScene(), text, true);
+            if (!io.ok) return CmdResult::fail(CmdErrorCode::Failed, io.error);
+            CmdResult r = CmdResult::success("scene dumped");
+            r.data["format"] = "venn-scene/1";
+            r.data["entities"] = io.entities;
+            r.data["skipped"] = io.skipped;
+            r.data["bytes"] = text.size();
+            r.data["digest"] = sceneStateDigest(cx);
+            if (p.contains("includeJson") &&
+                p["includeJson"].get<bool>()) r.data["json"] = text;
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ scene.digest
+    {
+        auto c = base("scene.digest", "Scene",
+                      "FNV-1a digest of the scene JSON. Use it to prove "
+                      "'no change' and 'undo restored byte-for-byte'.");
+        c.run = [](const Json&, CmdContext& cx) -> CmdResult {
+            CmdResult r = CmdResult::success("scene digest");
+            r.data["digest"] = sceneStateDigest(cx);
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ entity.list
+    {
+        auto c = base("entity.list", "Entity",
+                      "List ALL alive entities (not just those with a Transform).");
+        c.params.push_back(param("limit", "integer", false,
+                                 "max rows; 0 or absent = unlimited"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            if (!cx.ctx) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor context");
+            const size_t limit = p.contains("limit")
+                ? static_cast<size_t>(std::max<int64_t>(
+                      0, p["limit"].get<int64_t>())) : 0;
+            Json arr = Json::array();
+            size_t total = 0;
+            cx.ctx->editorScene().world().forEachAlive(
+                [&](ecs::Entity e) {
+                    ++total;
+                    if (limit == 0 || arr.size() < limit)
+                        arr.push_back(entityBrief(
+                            cx.ctx->editorScene().world(), e));
+                });
+            CmdResult r = CmdResult::success("entity list");
+            r.data["total"] = total;
+            r.data["returned"] = arr.size();
+            r.data["entities"] = std::move(arr);
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ entity.get
+    {
+        auto c = base("entity.get", "Entity",
+                      "Read one entity: name / guid / transform / component set.");
+        c.params.push_back(param("entity", "integer", false, "entity id"));
+        c.params.push_back(param("guid", "string", false, "16-char hex guid"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            ecs::Entity e;
+            std::string err;
+            const CmdErrorCode ec = resolveEntity(cx, p, &e, &err);
+            if (ec != CmdErrorCode::Ok)
+                return CmdResult::fail(ec, err);
+            CmdResult r = CmdResult::success("entity");
+            r.data["entity"] = entityDetail(cx.ctx->editorScene().world(), e);
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ entity.create
+    {
+        auto c = base("entity.create", "Entity",
+                      "Create an object (Name/Transform/Visibility) via "
+                      "structuralEdit -> undoable.");
+        c.permission = CmdPermission::Write;
+        c.undo = CmdUndo::Snapshot;
+        c.supportsDryRun = true;
+        c.params.push_back(param("name", "string", false, "object name"));
+        c.params.push_back(param("position", "array", false, "[x,y,z]"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            if (!cx.ctx) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor context");
+            if (cx.dryRun) return CmdResult::fail(CmdErrorCode::Internal,
+                                                  "dry-run should be short-circuited");
+            float pos[3] = {0.f, 0.f, 0.f};
+            if (p.contains("position")) {
+                std::string err;
+                if (!vec3FromJson(p["position"], pos, &err))
+                    return CmdResult::fail(CmdErrorCode::InvalidParams, err);
+            }
+            const std::string name = p.contains("name")
+                ? p["name"].get<std::string>() : std::string("GameObject");
+            ecs::Entity created;
+            cx.ctx->structuralEdit("Agent: create " + name, [&]() {
+                created = cx.ctx->editorScene().createObject(name);
+                if (auto* t = cx.ctx->editorScene().world()
+                                  .get<ecs::TransformComponent>(created)) {
+                    t->position = {pos[0], pos[1], pos[2]};
+                }
+            });
+            if (!cx.ctx->editorScene().world().alive(created))
+                return CmdResult::fail(CmdErrorCode::Failed,
+                                       "scene refused to create the entity");
+            CmdResult r = CmdResult::success("entity created");
+            r.data["entity"] = entityBrief(cx.ctx->editorScene().world(),
+                                           created);
+            const auto g = cx.ctx->editorScene().world().guid(created);
+            r.affected.push_back(g == ecs::kInvalidGuid
+                                     ? std::to_string(created.id)
+                                     : ecs::guidToHex(g));
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ entity.delete
+    {
+        auto c = base("entity.delete", "Entity",
+                      "Destroy an entity via structuralEdit -> undoable.");
+        c.permission = CmdPermission::Write;
+        c.undo = CmdUndo::Snapshot;
+        c.supportsDryRun = true;
+        c.params.push_back(param("entity", "integer", false, "entity id"));
+        c.params.push_back(param("guid", "string", false, "16-char hex guid"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            ecs::Entity e;
+            std::string err;
+            const CmdErrorCode ec = resolveEntity(cx, p, &e, &err);
+            if (ec != CmdErrorCode::Ok) return CmdResult::fail(ec, err);
+            const Json before = entityBrief(cx.ctx->editorScene().world(), e);
+            cx.ctx->structuralEdit("Agent: delete", [&]() {
+                cx.ctx->editorScene().world().destroy(e);
+            });
+            if (cx.ctx->editorScene().world().alive(e))
+                return CmdResult::fail(CmdErrorCode::Failed,
+                                       "scene refused to destroy the entity");
+            CmdResult r = CmdResult::success("entity deleted");
+            r.data["deleted"] = before;
+            r.affected.push_back(before.value("guid", ""));
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ component.list
+    {
+        auto c = base("component.list", "Component",
+                      "Enumerate known component kinds; queryable=all, "
+                      "addable=safe pure-data subset.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            Json all = Json::array(), addable = Json::array();
+            for (const ComponentKind& k : componentKinds()) {
+                all.push_back(k.name);
+                if (k.addable) addable.push_back(k.name);
+            }
+            CmdResult r = CmdResult::success("component kinds");
+            r.data["total"] = all.size();
+            r.data["queryable"] = all;
+            r.data["addable"] = addable;
+            r.data["note"] =
+                "component.set covers transform/name/visibility fields; "
+                "other kinds answer NOT_SUPPORTED instead of failing silently.";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ component.add
+    {
+        auto c = base("component.add", "Component",
+                      "Attach a pure-data component. Unsupported kinds fail "
+                      "with NOT_SUPPORTED.");
+        c.permission = CmdPermission::Write;
+        c.undo = CmdUndo::Snapshot;
+        c.supportsDryRun = true;
+        c.params.push_back(param("entity", "integer", false, "entity id"));
+        c.params.push_back(param("guid", "string", false, "16-char hex guid"));
+        c.params.push_back(param("type", "string", true,
+                                 "component kind from component.list"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            ecs::Entity e;
+            std::string err;
+            const CmdErrorCode ec = resolveEntity(cx, p, &e, &err);
+            if (ec != CmdErrorCode::Ok) return CmdResult::fail(ec, err);
+            const std::string type = p["type"].get<std::string>();
+            bool known = false, allowed = false;
+            for (const ComponentKind& k : componentKinds()) {
+                if (type == k.name) { known = true; allowed = k.addable; break; }
+            }
+            if (!known) return CmdResult::fail(CmdErrorCode::InvalidParams,
+                                               "unknown component '" + type + "'");
+            if (!allowed)
+                return CmdResult::fail(CmdErrorCode::NotSupported,
+                    "component '" + type + "' needs runtime/asset setup; "
+                    "use the editor panel instead (no silent no-op)");
+            bool done = false;
+            cx.ctx->structuralEdit("Agent: add " + type, [&]() {
+                done = addComponent(cx.ctx->editorScene().world(), e, type);
+            });
+            if (!done) return CmdResult::fail(CmdErrorCode::Failed,
+                                              "component add did not apply");
+            CmdResult r = CmdResult::success("component added");
+            r.data["entity"] = entityBrief(cx.ctx->editorScene().world(), e);
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ component.set
+    {
+        auto c = base("component.set", "Component",
+                      "Set a supported field. Whitelist: transform.position/"
+                      "rotation/scale, name.name, visibility.visible/castShadow.");
+        c.permission = CmdPermission::Write;
+        c.undo = CmdUndo::Snapshot;
+        c.supportsDryRun = true;
+        c.params.push_back(param("entity", "integer", false, "entity id"));
+        c.params.push_back(param("guid", "string", false, "16-char hex guid"));
+        c.params.push_back(param("component", "string", true,
+                                 "transform | name | visibility"));
+        c.params.push_back(param("field", "string", true, "field name"));
+        c.params.push_back(param("value", "any", true, "new value"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            ecs::Entity e;
+            std::string err;
+            const CmdErrorCode ec = resolveEntity(cx, p, &e, &err);
+            if (ec != CmdErrorCode::Ok) return CmdResult::fail(ec, err);
+            const std::string comp = p["component"].get<std::string>();
+            const std::string field = p["field"].get<std::string>();
+            const Json& v = p["value"];
+            auto& w = cx.ctx->editorScene().world();
+            // 先在快照之外做完整校验，避免「改了一半才报错」。
+            if (comp == "transform") {
+                if (field != "position" && field != "rotation" &&
+                    field != "scale")
+                    return CmdResult::fail(CmdErrorCode::NotSupported,
+                                           "transform." + field);
+                float f[3];
+                if (!vec3FromJson(v, f, &err))
+                    return CmdResult::fail(CmdErrorCode::InvalidParams, err);
+                (void)f;
+            } else if (comp == "name") {
+                if (field != "name" || !v.is_string())
+                    return CmdResult::fail(CmdErrorCode::InvalidParams,
+                                           "name.name expects a string");
+            } else if (comp == "visibility") {
+                if ((field != "visible" && field != "castShadow") ||
+                    !v.is_boolean())
+                    return CmdResult::fail(CmdErrorCode::InvalidParams,
+                                           "visibility expects a bool");
+            } else {
+                return CmdResult::fail(CmdErrorCode::NotSupported,
+                    "component.set does not support '" + comp +
+                    "'; no change was applied");
+            }
+            if (!w.has<ecs::TransformComponent>(e) && comp == "transform")
+                return CmdResult::fail(CmdErrorCode::Unavailable,
+                                       "entity has no TransformComponent");
+            cx.ctx->structuralEdit("Agent: set " + comp + "." + field, [&]() {
+                if (comp == "transform") {
+                    float f[3];
+                    vec3FromJson(v, f, &err);
+                    auto* t = w.get<ecs::TransformComponent>(e);
+                    if (!t) return;
+                    if (field == "position") t->position = {f[0],f[1],f[2]};
+                    if (field == "rotation") t->rotation = {f[0],f[1],f[2]};
+                    if (field == "scale")    t->scale    = {f[0],f[1],f[2]};
+                } else if (comp == "name") {
+                    w.setName(e, v.get<std::string>());
+                } else if (comp == "visibility") {
+                    if (!w.has<ecs::VisibilityComponent>(e))
+                        w.add<ecs::VisibilityComponent>(e);
+                    auto* vis = w.get<ecs::VisibilityComponent>(e);
+                    if (field == "visible") vis->visible = v.get<bool>();
+                    else vis->castShadow = v.get<bool>();
+                }
+            });
+            CmdResult r = CmdResult::success("field set");
+            r.data["entity"] = entityDetail(w, e);
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ transform.set
+    {
+        auto c = base("transform.set", "Entity",
+                      "Set position / rotation / scale in one undoable edit.");
+        c.permission = CmdPermission::Write;
+        c.undo = CmdUndo::Snapshot;
+        c.supportsDryRun = true;
+        c.params.push_back(param("entity", "integer", false, "entity id"));
+        c.params.push_back(param("guid", "string", false, "16-char hex guid"));
+        c.params.push_back(param("position", "array", false, "[x,y,z]"));
+        c.params.push_back(param("rotation", "array", false,
+                                 "[x,y,z] radians"));
+        c.params.push_back(param("scale", "array", false, "[x,y,z]"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            ecs::Entity e;
+            std::string err;
+            const CmdErrorCode ec = resolveEntity(cx, p, &e, &err);
+            if (ec != CmdErrorCode::Ok) return CmdResult::fail(ec, err);
+            auto& w = cx.ctx->editorScene().world();
+            if (!w.has<ecs::TransformComponent>(e))
+                return CmdResult::fail(CmdErrorCode::Unavailable,
+                                       "entity has no TransformComponent");
+            float v[3][3] = {};
+            const char* keys[3] = {"position", "rotation", "scale"};
+            for (int i = 0; i < 3; ++i) {
+                if (!p.contains(keys[i])) continue;
+                if (!vec3FromJson(p[keys[i]], v[i], &err))
+                    return CmdResult::fail(CmdErrorCode::InvalidParams,
+                                           std::string(keys[i]) + ": " + err);
+            }
+            cx.ctx->structuralEdit("Agent: transform", [&]() {
+                auto* t = w.get<ecs::TransformComponent>(e);
+                if (!t) return;
+                if (p.contains("position")) t->position = {v[0][0],v[0][1],v[0][2]};
+                if (p.contains("rotation")) t->rotation = {v[1][0],v[1][1],v[1][2]};
+                if (p.contains("scale"))    t->scale    = {v[2][0],v[2][1],v[2][2]};
+            });
+            CmdResult r = CmdResult::success("transform set");
+            r.data["entity"] = entityDetail(w, e);
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ editor.state
+    {
+        auto c = base("editor.state", "Editor",
+                      "Structured editor state: play/selection/undo/snap/"
+                      "entity count. Replaces the old 4-field EDITOR-STATE log.");
+        c.run = [](const Json&, CmdContext& cx) -> CmdResult {
+            if (!cx.ctx) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor context");
+            const auto& stack = cx.ctx->commands();
+            CmdResult r = CmdResult::success("editor state");
+            r.data["protocol"] = "venn-agent/1";
+            r.data["playState"] = static_cast<int>(cx.ctx->playState());
+            r.data["playing"] = cx.ctx->isPlaying();
+            r.data["paused"] = cx.ctx->isPaused();
+            r.data["editing"] = cx.ctx->isEditing();
+            r.data["entityCount"] = cx.ctx->editorScene().world().entityCount();
+            r.data["selectionId"] = cx.ctx->selection().valid()
+                ? static_cast<int>(cx.ctx->selection().id) : -1;
+            r.data["undo"] = Json{{"cursor", stack.cursor()},
+                                  {"depth", stack.depth()},
+                                  {"canUndo", stack.canUndo()},
+                                  {"canRedo", stack.canRedo()}};
+            r.data["snap"] = Json{{"move", cx.ctx->snapMove()},
+                                  {"moveStep", cx.ctx->snapMoveStep()},
+                                  {"rotate", cx.ctx->snapRotate()},
+                                  {"rotateStep", cx.ctx->snapRotateStep()},
+                                  {"scale", cx.ctx->snapScale()},
+                                  {"scaleStep", cx.ctx->snapScaleStep()}};
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ editor.undo / redo
+    for (bool isUndo : {true, false}) {
+        auto c = base(isUndo ? "editor.undo" : "editor.redo", "Editor",
+                      isUndo ? "Undo the last command (same stack as Ctrl+Z)."
+                             : "Redo the last undone command (same stack as Ctrl+Y).");
+        c.permission = CmdPermission::Write;
+        c.undo = CmdUndo::Stack;
+        c.run = [isUndo](const Json&, CmdContext& cx) -> CmdResult {
+            if (!cx.ctx) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor context");
+            auto& stack = cx.ctx->commands();
+            const bool can = isUndo ? stack.canUndo() : stack.canRedo();
+            if (!can) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                             isUndo ? "nothing to undo"
+                                                    : "nothing to redo");
+            const size_t before = stack.cursor();
+            if (isUndo) cx.ctx->undo(); else cx.ctx->redo();
+            CmdResult r = CmdResult::success(isUndo ? "undone" : "redone");
+            r.data["cursorBefore"] = before;
+            r.data["cursorAfter"] = stack.cursor();
+            r.data["applied"] = before != stack.cursor();
+            if (before == stack.cursor())
+                return CmdResult::fail(CmdErrorCode::Failed,
+                                       "command stack did not move");
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ editor.play / stop
+    for (bool start : {true, false}) {
+        auto c = base(start ? "editor.play" : "editor.stop", "Editor",
+                      start ? "Enter Play (copies runtime scene). Not undoable; "
+                              "requires force=true."
+                            : "Leave Play and discard runtime scene. Requires force=true.");
+        c.permission = CmdPermission::Write;
+        c.undo = CmdUndo::NotUndoable;   // 显式声明不可撤销
+        c.run = [start](const Json&, CmdContext& cx) -> CmdResult {
+            if (!cx.ctx) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor context");
+            if (start && !cx.ctx->isEditing())
+                return CmdResult::fail(CmdErrorCode::Unavailable,
+                                       "already in Play/Paused; stop first");
+            if (!start && cx.ctx->isEditing())
+                return CmdResult::fail(CmdErrorCode::Unavailable,
+                                       "already editing");
+            if (start) cx.ctx->play(); else cx.ctx->stop();
+            CmdResult r = CmdResult::success(start ? "playing" : "stopped");
+            r.data["playState"] = static_cast<int>(cx.ctx->playState());
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ diagnose.lastErrors
+    {
+        auto c = base("diagnose.lastErrors", "Diagnose",
+                      "Structured recent WARN/ERROR lines from the in-editor "
+                      "log buffer (no stdout scraping).");
+        c.params.push_back(param("limit", "integer", false, "max lines (default 20)"));
+        c.params.push_back(param("minLevel", "string", false,
+                                 "debug|info|warn|error (default warn)"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            if (!cx.console) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                    "console panel unavailable");
+            const size_t limit = p.contains("limit")
+                ? static_cast<size_t>(std::max<int64_t>(
+                      1, std::min<int64_t>(200, p["limit"].get<int64_t>())))
+                : 20;
+            const std::string lvl = p.contains("minLevel")
+                ? p["minLevel"].get<std::string>() : std::string("warn");
+            core::LogLevel min = core::LogLevel::Warn;
+            if (lvl == "debug") min = core::LogLevel::Debug;
+            else if (lvl == "info") min = core::LogLevel::Info;
+            else if (lvl == "warn") min = core::LogLevel::Warn;
+            else if (lvl == "error") min = core::LogLevel::Error;
+            else return CmdResult::fail(CmdErrorCode::InvalidParams,
+                                        "minLevel must be debug|info|warn|error");
+            const auto lines = cx.console->recentLines(limit, min);
+            Json arr = Json::array();
+            for (const auto& l : lines) {
+                arr.push_back(Json{{"level", core::logLevelTag(l.level)},
+                                   {"text", l.text}});
+            }
+            CmdResult r = CmdResult::success("recent log lines");
+            r.data["count"] = arr.size();
+            r.data["bufferLines"] = cx.console->lineCount();
+            r.data["lines"] = std::move(arr);
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ console.execute
+    {
+        auto c = base("console.execute", "Console",
+                      "Bridge to the existing 137 string console commands "
+                      "(one fact source; legacy path kept intact).");
+        c.permission = CmdPermission::Write;
+        c.undo = CmdUndo::NotUndoable;
+        c.params.push_back(param("line", "string", true, "console command line"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            if (!cx.console) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                    "console panel unavailable");
+            const std::string line = p["line"].get<std::string>();
+            const size_t before = cx.console->lineCount();
+            cx.console->execute(line);
+            CmdResult r = CmdResult::success("console line executed");
+            r.data["line"] = line;
+            r.data["logLinesAdded"] = cx.console->lineCount() > before
+                ? cx.console->lineCount() - before : 0;
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ script.info
+    // P0-8：把「.vks 还是 Lua」做成**可查询**的事实，而不是让人去读三份
+    // 互相矛盾的文档。证据见 docs/script_language_contract.md：
+    //   · 运行时持有 vks::ScriptRuntime（树遍历 VM），只认 .vks
+    //   · engine/project/AssetScan.cpp::isScript() 也只认 .vks
+    //   · LuaBackend 实现了 IScriptBackend，但只在 LuaSelfTest.cpp 实例化，
+    //     全仓没有一处把它接进 ScriptRuntime；assets/ 下一个 .lua 都没有
+    //   · docs/script_api.md 却从第一页就教 .lua + 106 个 Lua API
+    // 所以这条命令返回的是**当前二进制的事实**，顺带把场景里所有
+    // 挂了脚本的实体路径列出来，任何 .lua 路径都会进 nonVksPaths 报警。
+    {
+        auto c = base("script.info", "Diagnose",
+                      "Which script language is actually wired into the running "
+                      "engine, plus every script path used by this scene. "
+                      "Resolves the .vks-vs-Lua ambiguity without reading docs.");
+        c.run = [](const Json&, CmdContext& cx) -> CmdResult {
+            if (!cx.ctx) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor context");
+            const auto& w = cx.ctx->editorScene().world();
+            Json paths = Json::array();
+            Json mismatched = Json::array();
+            w.forEachAlive([&](ecs::Entity e) {
+                const auto* s = w.get<ecs::ScriptComponent>(e);
+                if (!s || s->path.empty()) return;
+                paths.push_back(s->path);
+                const std::string& p = s->path;
+                std::string tail = p.size() >= 4 ? p.substr(p.size() - 4)
+                                                 : p;
+                std::transform(tail.begin(), tail.end(), tail.begin(),
+                               [](unsigned char ch) {
+                                   return static_cast<char>(
+                                       std::tolower(ch));
+                               });
+                if (tail != ".vks") mismatched.push_back(p);
+            });
+            CmdResult r = CmdResult::success("script language contract");
+            r.data["activeBackend"] = "vks";
+            r.data["activeExtension"] = ".vks";
+            r.data["luaBackend"] = "IMPLEMENTED_NOT_WIRED";
+            r.data["luaBackendWired"] = false;
+            r.data["authoritativeDoc"] =
+                "docs/script_language_contract.md";
+            r.data["targetApiDoc"] = "docs/script_api.md";
+            r.data["targetApiDocStatus"] =
+                "describes the Lua 5.4 target shape (106 API entries); "
+                "not loadable by the running engine";
+            r.data["scriptEntities"] = paths.size();
+            r.data["scriptPaths"] = std::move(paths);
+            r.data["nonVksPaths"] = std::move(mismatched);
+            r.data["note"] =
+                "ScriptComponent paths ending in .lua are NOT executed: "
+                "LuaBackend is only instantiated in LuaSelfTest.cpp. "
+                "See docs/script_language_contract.md for the migration plan.";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ agent.quit
+    {
+        auto c = base("agent.quit", "Agent",
+                      "Ask the editor to close after this result. Requires force=true.");
+        c.permission = CmdPermission::Dangerous;
+        c.undo = CmdUndo::NotUndoable;
+        c.run = [](const Json&, CmdContext& cx) -> CmdResult {
+            if (!cx.ctx) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor context");
+            cx.ctx->quitRequested() = true;
+            return CmdResult::success("quit requested");
+        };
+        addCmd(reg, std::move(c));
+    }
+}
+
+void registerBuiltinEngineCommands() {
+    registerAgentCoreCommands();
+    registerAgentImportCommands();
+}
+
+}  // namespace editor

@@ -1,4 +1,26 @@
-# 游戏逻辑 API · 开发者指南
+# 游戏逻辑 API · 开发者指南（**Lua 目标态**）
+
+> ## ⚠ 先读这一段：本文现在**不能直接照着写**
+>
+> 本文及 `docs/script_api_reference.md` 描述的是 **Lua 5.4 目标形态**。
+> **当前运行时唯一接线的是 `.vks` 自研 VM**（`vks::ScriptRuntime`），
+> `LuaBackend` 虽已实现并有自检，但尚未接进 `ScriptRuntime`；
+> 仓库里一个 `.lua` 资产都没有，`AssetScan::isScript()` 也只认 `.vks`。
+>
+> 照本文写出的 `.lua` 文件**不会被加载**，而且不会得到「语言不支持」的报错，
+> 症状只是「脚本没反应」。
+>
+> | 你现在要做什么 | 去哪 |
+> | --- | --- |
+> | 确认当前该用哪种语言 | **`docs/script_language_contract.md`**（唯一权威） |
+> | 不读文档、直接查二进制事实 | `--agent` 会话里发 `script.info`（返回 `activeExtension` / `luaBackendWired` / `nonVksPaths`） |
+> | 写 `.vks` 玩法脚本 | `docs/script_framework.md` + `assets/scripts/*.vks` 示例 + `ScriptEngine.cpp` 的 `kBuiltins[]` |
+>
+> 本文件保留完整内容，是为了 Lua 接线完成（阶段 D）后不必重写；
+> 在那之前请把它当**设计文档**，不是 API 手册。
+> 收敛记录见 `docs/engine_maturity_audit_2026-11-12.md` P0-8。
+
+---
 
 > 目标读者：**写玩法的人**（不是改引擎的人）。
 > 这份文件讲**怎么用、为什么这么设计、哪里会咬人**；

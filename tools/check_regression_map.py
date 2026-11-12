@@ -322,7 +322,12 @@ run("editor/EditorContext.cpp → 选择集（多选）", OLD,
           # 也在 EditorContext 里 —— setSelectionMode 打的那行 `SELMODE <id>`
           # 就是那条用例的判据。它改的是"左键在视口里画什么"，
           # 与选择集共用 `selectMany`，两边必须一起验。
-          "verify_selection_modes"})
+          "verify_selection_modes",
+          # 2026-11-12（成熟度审视 P0）：`snapshot()` 改成内存态场景
+          # 包含空实体（`sceneToJson(..., true)`），是 `entity.create →
+          # editor.undo` 能把 stateDigest 逐位还原的前提。这条用例的
+          # B 组直接断言该行为，所以改 EditorContext 必须一起重跑。
+          "verify_engine_p0"})
 # 2026-10-27（#316）：批量数学（`editor/MultiEditMath.h`）—— 一个**纯函数**头，
 # 只被 GizmoController 与 InspectorPanel 两处共用，所以 owner 应该**只有**
 # verify_multiselect（外加扫字面量的 i18n 覆盖面）。

@@ -26,10 +26,13 @@
 
 #include "EditorApp.h"
 
+#include "EditorArgs.h"              // P0-9：argv 契约（原来 argc/argv 被丢弃）
+#include "EngineCommandSelfTest.h"   // P0：纯 CPU 协议自检
 #include "LayoutSelfTest.h"
 #include "MultiSelectSelfTest.h"
 
 #include "core/Logger.h"
+#include "core/Version.h"
 #include "animation/AnimationSelfTest.h"
 #include "character/MannequinSkeleton.h"
 #include "character/MannequinSelfTest.h"
@@ -59,11 +62,28 @@ uint64_t envFrames(const char* name) {
 } // namespace
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
+    // ---- P0-9：argv 契约 ----
+    // 以前这里是 `(void)argc; (void)argv;`：传 `--frames 20` 会照常渲染
+    // 到超时且零提示。现在未知参数明确报错 + 列 --help（退出码 2）。
+    // env 全部保留，argv 只是显式覆盖，既有 211 个 verify_*.py 不改一行。
+    const editor::EditorArgs args =
+        editor::parseEditorArgs(argc, argv, envFrames("MYVK_FRAMES"));
+    if (args.help) {
+        editor::printEditorHelp();
+        return 0;
+    }
+    if (args.version) {
+        std::printf("Venn Engine Editor %s\n", core::kVennVersion);
+        return 0;
+    }
+    if (!args.ok) {
+        std::fprintf(stderr, "Editor: %s\n\n", args.error.c_str());
+        editor::printEditorHelp();
+        return 2;
+    }
 
     try {
-        const uint64_t maxFrames = envFrames("MYVK_FRAMES");
+        const uint64_t maxFrames = args.frames;
         VK_LOG_INFO("=== Venn Engine - Editor ===");
 
         // 物理自检：**在 Vulkan / 窗口之前**返回。物理模块不依赖渲染，
@@ -167,11 +187,18 @@ int main(int argc, char** argv) {
         // E29-1 分栏槽位映射（`--selftest` 的等价物，走 env）：老位置 / 搬家 /
         // 交换 / 矩形跟随。⚠ 走 env 而不是 argv —— 本文件头 P1：`Editor.exe`
         // 丢弃命令行，`--frames` 会照常渲染到超时且零提示。
-        if (std::getenv("MYVK_LAYOUT_TEST") != nullptr) {
-            const int failures = editor::runLayoutSelfTest();
-            return failures == 0 ? 0 : 1;
-        }
-        editor::EditorApp app;
+    if (std::getenv("MYVK_LAYOUT_TEST") != nullptr) {
+        const int failures = editor::runLayoutSelfTest();
+        return failures == 0 ? 0 : 1;
+    }
+
+    // P0 能力契约层自检：命令表 / schema / 错误码 / correlationId /
+    // dry-run / 权限 / UI 同步。纯 CPU，同样在 Vulkan 之前返回。
+    if (std::getenv("MYVK_ENGINE_CMD_TEST") != nullptr) {
+        const int failures = editor::runEngineCommandSelfTest();
+        return failures == 0 ? 0 : 1;
+    }
+    editor::EditorApp app;
         return app.run(maxFrames);    } catch (const std::exception& e) {
         VK_LOG_ERROR("Fatal: %s", e.what());
         return 1;

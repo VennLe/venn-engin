@@ -82,7 +82,18 @@ SceneIoResult loadSceneAdditive(Scene& scene, assets::AssetManager& assets,
 // ============================================================
 
 // 把场景序列化成 JSON 文本
-SceneIoResult sceneToJson(const Scene& scene, std::string& outJson);
+//
+// `includeEmpty`：**只给内存态快照 / 状态查询用**。
+//   文件存盘（默认 false）刻意跳过没有 mesh 也没有其它内容的空物体 ——
+//   这是场景文件既有格式，改了会让 211 个 verify 的格式基线全变。
+//   但撤销快照与 `scene.dump` 必须看到它们：2026-11-12 P0 端到端冒烟
+//   发现 `entity.create` 造出的空物体在 `structuralEdit` 的 before/after
+//   快照里都不可见，于是「什么都没变，不进历史」直接把这条操作从撤销栈
+//   里丢掉了（Agent 拿到 ok=true 却撤不掉）。
+//   ⚠ 默认 false = 存盘与其它全部既有调用逐位不变；只有明确传 true 的
+//     三处（EditorContext::snapshot / scene.dump / sceneStateDigest）会变。
+SceneIoResult sceneToJson(const Scene& scene, std::string& outJson,
+                          bool includeEmpty = false);
 
 // 从 JSON 文本恢复场景（同样会先清空当前世界）
 SceneIoResult sceneFromJson(Scene& scene, assets::AssetManager& assets,

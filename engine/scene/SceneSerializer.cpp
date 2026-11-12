@@ -4343,7 +4343,7 @@ bool entityFromJsonImpl(Scene& scene, assets::AssetManager& assets,
     return entityApplyComponents(scene, assets, je, e);
 }
 
-json buildSceneJson(const Scene& scene, SceneIoResult& r) {
+json buildSceneJson(const Scene& scene, SceneIoResult& r, bool includeEmpty) {
     const ecs::World& w = scene.world();
 
     // ---- 第一遍：收集所有"带变换"的实体，并建立 id → 下标 映射 ----
@@ -4456,7 +4456,7 @@ json buildSceneJson(const Scene& scene, SceneIoResult& r) {
     root["entities"] = json::array();
     for (const Item& it : items) {
         json jent;
-        if (entityToJsonImpl(w, it.entity, *it.transform, indexOf, jent, /*includeEmpty=*/false))
+        if (entityToJsonImpl(w, it.entity, *it.transform, indexOf, jent, includeEmpty))
             root["entities"].push_back(std::move(jent));
         else
             ++r.skipped;
@@ -4834,7 +4834,7 @@ assets::Material* loadMaterialAsset(assets::AssetManager& am,
 
 SceneIoResult saveScene(const Scene& scene, const std::string& path) {
     SceneIoResult r;
-    const json root = buildSceneJson(scene, r);
+    const json root = buildSceneJson(scene, r, /*includeEmpty=*/false);
 
     std::ofstream out(path, std::ios::binary);
     if (!out) {
@@ -4919,9 +4919,10 @@ SceneIoResult loadSceneAdditive(Scene& scene, assets::AssetManager& assets,
 // 公开接口：内存版（编辑器）
 // ============================================================
 
-SceneIoResult sceneToJson(const Scene& scene, std::string& outJson) {
+SceneIoResult sceneToJson(const Scene& scene, std::string& outJson,
+                          bool includeEmpty) {
     SceneIoResult r;
-    const json root = buildSceneJson(scene, r);
+    const json root = buildSceneJson(scene, r, includeEmpty);
     try {
         outJson = root.dump(2);
     } catch (const std::exception& ex) {
