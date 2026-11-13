@@ -48,6 +48,16 @@ GUI 测试要独占窗口，只能串行。而且**必须以退出码为准** �
     python tools/run_regression.py bvh player add_menu  # 只跑指定的几个（总是跑）
     python tools/run_regression.py --tail 60 bvh        # 只看尾部行数
     python tools/run_regression.py --no-cache           # 不读也不写缓存
+    python tools/run_regression.py --all --timeout 900 --heartbeat 20
+                                                       # 单例上限 900s，20s 一次心跳
+    python tools/run_regression.py --all --timeout-for water=1800
+                                                       # 按例放宽上限
+    python tools/run_regression.py --all --batch 1/4     # 分 4 片，只跑第 1 片
+    python tools/run_regression.py --all --resume-from water
+                                                       # 从 water 续跑，合并之前结论
+    python tools/run_regression.py --all --resume-from water --skip-timeout
+                                                       # 续跑并跳过上轮超时的用例
+    python tools/run_regression.py --self-test           # 只自检 runner，不跑 GUI 用例
 """
 
 import argparse
@@ -57,6 +67,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -64,6 +75,9 @@ PY = sys.executable
 # 单测完整日志的落盘目录（和截图产物放一起）
 LOG_DIR = os.path.join(os.path.dirname(ROOT), "_venn_verify", "_regression")
 CACHE_PATH = os.path.join(LOG_DIR, "_cache.json")
+# P-13：断点续跑的进度文件。只由「完整 DEFAULT 轮」写，显式点名 / 分片轮不写，
+# 免得把一轮的完整进度覆盖成一小片。
+PROGRESS_PATH = os.path.join(LOG_DIR, "_progress.json")
 # 产物目录：exe + 被拷过去的 shader/材质/模型/场景
 BIN_DIR = os.path.join(ROOT, "build", "bin")
 TOOLS_DIR = os.path.join(ROOT, "tools")
@@ -3910,6 +3924,413 @@ def save_cache(src_snap, passed, tests):
     os.replace(tmp, CACHE_PATH)
 
 
+# ============================================================
+# P-13 · 单例超时 / 运行中心跳 / 断点续跑
+#
+# 2026-11-13 全量回归在第 10 例 verify_water 上挂了近 1h57m：runner 用
+# subprocess.run 且没有 timeout，stdout 全被管道缓冲，外部一点进度都看不到；
+# 用户只能手工取消，取消后又没有断点，前面几小时全部作废。这一节把
+# 「单例上限 / 心跳 / 可续跑」变成 runner 自己的契约，而不是靠人盯。
+#
+# 纪律：
+#   * 超时是**独立的一档**（TIMEOUT），既不算 PASS 也不混进断言 FAIL 列表；
+#     但它会让整轮返回非 0 —— "没测出结论"绝不能被当成通过。
+#   * 正常用例的输出捕获、判定正则、落盘、--tail 行为**一字不改**。
+#   * 规划函数全是纯函数，可在 --self-test 里秒级验证，不需要跑 GUI。
+# ============================================================
+
+DEFAULT_TIMEOUT = 600.0        # 单用例上限（秒）；--timeout 0 = 不限
+DEFAULT_HEARTBEAT = 30.0       # 运行中每隔多久打一次心跳（秒）
+TIMEOUT_RC = 124               # 沿用 GNU timeout 的语义，不是子进程真实退出码
+# 已知长耗时用例可在这里单独放宽；也可用 --timeout-for NAME=SECONDS 临时覆盖。
+# 故意不预置猜测出来的名单：阈值一旦写死就会悄悄养大，失去"卡住"的报警能力。
+TIMEOUT_OVERRIDES = {}
+
+
+def case_timeout(name, default=DEFAULT_TIMEOUT, overrides=None):
+    """单用例上限。overrides 的键允许省略 `verify_` 前缀。"""
+    ov = TIMEOUT_OVERRIDES if overrides is None else overrides
+    short = name[len("verify_"):] if name.startswith("verify_") else name
+    return float(ov.get(name, ov.get(short, default)))
+
+
+def plan_batch(names, batch):
+    """`--batch k/N` → 取模分片（1-based k）。
+
+    取模而不是连续切片：耗时在 DEFAULT 里成簇分布（一段 GUI 密集、一段纯
+    文本），连续切片会让某一片特别慢。取模把慢例摊开，每片量级接近，且
+    所有分片合起来不重不漏。纯函数。
+    """
+    if not batch:
+        return list(names)
+    m = re.fullmatch(r"(\d+)\s*/\s*(\d+)", str(batch).strip())
+    if not m:
+        raise ValueError("--batch 需要 k/N，例如 1/4")
+    k, n = int(m.group(1)), int(m.group(2))
+    if n < 1 or not (1 <= k <= n):
+        raise ValueError("--batch 需要 1 <= k <= N，收到 %s" % batch)
+    return [name for i, name in enumerate(names) if i % n == k - 1]
+
+
+def progress_digest(src_snap):
+    """源码快照指纹：续跑时判断「还是不是同一轮」，变了就不合并旧结论。"""
+    blob = json.dumps(src_snap or {}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def load_progress():
+    try:
+        with open(PROGRESS_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and "results" in data else None
+
+
+def save_progress(prog):
+    """原子写：每例结束就落一次，进程被杀也不丢已完成部分。"""
+    os.makedirs(LOG_DIR, exist_ok=True)
+    tmp = PROGRESS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(prog, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    os.replace(tmp, PROGRESS_PATH)
+
+
+def plan_resume(names, resume_from, progress, skip_timeout=False,
+                digest_now=None):
+    """断点续跑规划（纯函数）。
+
+    → (active, carried_rows, skipped_timeout, warnings)
+      active          : 本轮真正要跑的用例名（保持 DEFAULT 顺序）
+      carried_rows    : 从上一轮 progress 合并进来的结果行
+      skipped_timeout : --skip-timeout 下转成 SKIP 档的用例名
+    规则：
+      * 断点名不在本轮清单 → 直接报错（宁可停，也别悄悄跑错一轮）
+      * progress 清单 / 源码指纹对不上 → 只警告，不合并，整轮重跑
+      * 断点前缺结果的用例 → 本轮补跑，绝不伪造 PASS
+    """
+    warnings = []
+    if not resume_from:
+        return list(names), [], [], warnings
+    rf = (resume_from if resume_from.startswith("verify_")
+          else "verify_" + resume_from)
+    if rf not in names:
+        raise ValueError("--resume-from %s 不在本轮清单里" % resume_from)
+    if not progress:
+        warnings.append("没有可用 progress（%s），--resume-from 退化为从该例开始跑"
+                        % PROGRESS_PATH)
+        return names[names.index(rf):], [], [], warnings
+    prev = progress.get("names") or []
+    if list(prev) != list(names):
+        warnings.append("progress 的清单与本轮不一致（上轮 %d 例 / 本轮 %d 例），"
+                        "断点前的结果不合并，整轮重跑" % (len(prev), len(names)))
+        return list(names), [], [], warnings
+    if (progress.get("src_digest") and digest_now and
+            progress["src_digest"] != digest_now):
+        warnings.append("源码快照已变（%s → %s），断点前结果基于不同源码，整轮重跑"
+                        % (progress["src_digest"], digest_now))
+        return list(names), [], [], warnings
+
+    i = names.index(rf)
+    results = progress.get("results") or {}
+    carried, missing = [], []
+    for n in names[:i]:
+        r = results.get(n)
+        if not isinstance(r, dict) or "mark" not in r:
+            missing.append(n)
+            continue
+        carried.append((n, r.get("rc"), r.get("mark"), ""))
+    if missing:
+        warnings.append("断点前有 %d 例没有 progress 记录，本轮补跑：%s"
+                        % (len(missing), ", ".join(missing)))
+    active = missing + names[i:]
+    order = {n: j for j, n in enumerate(names)}
+    active.sort(key=lambda n: order[n])
+
+    skipped_timeout = []
+    if skip_timeout:
+        def was_timeout(mark):
+            return mark == "TIMEOUT"
+        skipped_timeout = [n for n, _rc, mk, _o in carried
+                           if was_timeout(mk)]
+        carried = [(n, rc, "SKIP" if mk == "TIMEOUT" else mk, o)
+                   for n, rc, mk, o in carried]
+        timed = {n for n, r in results.items()
+                 if isinstance(r, dict) and r.get("mark") == "TIMEOUT"}
+        skipped_timeout += [n for n in active if n in timed]
+        active = [n for n in active if n not in timed]
+    return active, carried, skipped_timeout, warnings
+
+
+def classify_output(rc, out, timed_out=False):
+    """→ (mark, ok, was_skip, no_verdict)。
+
+    原判定语义一字未改，只多一档 TIMEOUT；抽成纯函数是为了让 --self-test
+    能守住「正常用例逐位兼容」这条底线。
+    """
+    if timed_out:
+        return "TIMEOUT", False, False, False
+    ok, was_skip = False, False
+    for line in out.splitlines():
+        if SKIP_RE.search(line):
+            was_skip = True
+        elif BAD_RE.search(line):
+            ok = False
+        elif OK_RE.search(line):
+            ok = True
+    no_verdict = (rc == 0 and not ok and not was_skip and
+                  not any(BAD_RE.search(line) for line in out.splitlines()))
+    mark = "SKIP" if was_skip else ("PASS" if (rc == 0 and ok) else "FAIL")
+    return mark, ok, was_skip, no_verdict
+
+
+def kill_process_tree(p):
+    """超时后杀整棵进程树。用例常拉起 GUI exe，只杀父进程会留孤儿。"""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)],
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=15)
+        except Exception:
+            pass
+    else:
+        try:
+            import signal
+            os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+        except Exception:
+            pass
+    try:
+        p.kill()
+    except Exception:
+        pass
+
+
+def run_case(cmd, *, timeout_s, heartbeat_s, name, idx, total, live=False,
+             cwd=None):
+    """跑一个用例 → (rc, out, timed_out, seconds, beats)。
+
+    与旧 `subprocess.run` 的差别：
+      * 单例有上限，超时杀进程树；
+      * stdout 由后台线程逐行收，主线程按 heartbeat_s 打进度（都 flush）；
+      * 输出仍完整返回，落盘 / 判定 / --tail 的行为不变。
+    """
+    t0 = time.time()
+    p = subprocess.Popen(cmd, cwd=cwd or ROOT, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True,
+                         encoding="utf-8", errors="replace", bufsize=1)
+    lines = []
+
+    def reader():
+        try:
+            for line in p.stdout:
+                lines.append(line)
+                if live:
+                    print("      | " + line.rstrip("\r\n"), flush=True)
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                p.stdout.close()
+            except Exception:
+                pass
+
+    th = threading.Thread(target=reader, daemon=True)
+    th.start()
+    beats = 0
+    next_beat = heartbeat_s
+    timed_out = False
+    while True:
+        rc = p.poll()
+        if rc is not None:
+            break
+        elapsed = time.time() - t0
+        if timeout_s > 0 and elapsed >= timeout_s:
+            timed_out = True
+            kill_process_tree(p)
+            break
+        if heartbeat_s > 0 and elapsed >= next_beat:
+            beats += 1
+            print("      ... [%d/%d] %s 已运行 %.0fs / 上限 %.0fs"
+                  % (idx, total, name, elapsed, timeout_s), flush=True)
+            next_beat += heartbeat_s
+        time.sleep(0.25)
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        kill_process_tree(p)
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    th.join(timeout=5.0)
+    out = "".join(lines)
+    secs = time.time() - t0
+    if timed_out:
+        out += ("\n[runner] TIMEOUT after %.1fs (limit %.1fs), process tree killed\n"
+                % (secs, timeout_s))
+        rc = TIMEOUT_RC
+    elif p.returncode is not None:
+        rc = p.returncode
+    return (rc if rc is not None else -1, out, timed_out, secs, beats)
+
+
+def summarize(rows, skipped):
+    """汇总分档（纯函数）→ (skips, timeouts, bad, total, done)。
+
+    `TIMEOUT` 独立：不进 PASS 数、不进 FAIL 列表；调用方仍需因 timeouts
+    返回非 0。抽出来是为了让 --self-test 守得住这条分档语义。
+    """
+    skips = [r for r in rows if r[2] == "SKIP"]
+    timeouts = [r for r in rows if r[2] == "TIMEOUT"]
+    bad = [r for r in rows if r[2] not in ("PASS", "SKIP", "TIMEOUT")]
+    total = len(rows) + len(skipped)
+    done = total - len(bad) - len(skips) - len(timeouts)
+    return skips, timeouts, bad, total, done
+
+
+def run_runner_self_test():
+    """P-13 runner 自检：纯 CPU / 秒级 / 不碰任何 GUI 用例。"""
+    global PROGRESS_PATH      # 进度文件往返测试会临时改到 tempdir
+    fails, checks = 0, 0
+
+    def ck(ok, label):
+        nonlocal fails, checks
+        checks += 1
+        if ok:
+            print("  [PASS] " + label)
+        else:
+            fails += 1
+            print("  [FAIL] " + label)
+
+    print("== run_regression runner 自检（P-13） ==")
+    ns = ["verify_a", "verify_b", "verify_c", "verify_d", "verify_e"]
+
+    print("-- 分片 --")
+    ck(plan_batch(ns, None) == ns, "无 --batch 时清单不变")
+    ck(plan_batch(ns, "2/3") == ["verify_b", "verify_e"], "取模分片 2/3")
+    parts = [plan_batch(ns, "%d/3" % k) for k in (1, 2, 3)]
+    ck(sorted(sum(parts, [])) == sorted(ns), "分片合起来不重不漏")
+    try:
+        plan_batch(ns, "0/3")
+        ck(False, "非法分片被拒")
+    except ValueError:
+        ck(True, "非法分片被拒")
+
+    print("-- 超时配置 --")
+    ck(case_timeout("verify_water", 600, {"water": 1800}) == 1800.0,
+       "--timeout-for 允许省略 verify_ 前缀")
+    ck(case_timeout("verify_ibl", 600, {"water": 1800}) == 600.0,
+       "未覆盖用例走默认上限")
+
+    print("-- 结果分类（既有语义逐位兼容） --")
+    ck(classify_output(0, "结果: PASS\n")[0] == "PASS", "PASS 判定不变")
+    ck(classify_output(1, "结果: FAIL\n")[0] == "FAIL", "FAIL 判定不变")
+    ck(classify_output(0, "结果: SKIP: 缺贴图\n")[0] == "SKIP", "SKIP 判定不变")
+    ck(classify_output(0, "结果: 3 通过 / 0 失败\n")[0] == "PASS",
+       "计数式 OK 判定不变")
+    ck(classify_output(0, "hello\n")[3] is True, "rc=0 无判定行仍被点名")
+    ck(classify_output(TIMEOUT_RC, "", True)[0] == "TIMEOUT",
+       "超时记为独立 TIMEOUT 档")
+
+    print("-- 断点续跑规划 --")
+    prog = {
+        "names": ns,
+        "src_digest": "abc",
+        "results": {
+            "verify_a": {"mark": "PASS", "rc": 0},
+            "verify_b": {"mark": "TIMEOUT", "rc": TIMEOUT_RC},
+        },
+    }
+    active, carried, tskip, warns = plan_resume(
+        ns, "c", prog, skip_timeout=True, digest_now="abc")
+    ck(not warns, "同指纹续跑无告警")
+    ck(active == ["verify_c", "verify_d", "verify_e"], "断点后顺序不变")
+    ck(len(carried) == 2, "断点前两例结论被合并")
+    ck(carried[1][2] == "SKIP" and "verify_b" in tskip,
+       "--skip-timeout 把上轮 TIMEOUT 转成 SKIP 档")
+    active2, carried2, _, warns2 = plan_resume(ns, "c", prog,
+                                               digest_now="changed")
+    ck(not carried2 and active2 == ns and
+       any("源码快照" in w for w in warns2),
+       "源码变了则不合并旧结论，整轮重跑")
+    prog_missing = dict(prog, results={"verify_a": {"mark": "PASS", "rc": 0}})
+    active3, carried3, _, warns3 = plan_resume(ns, "c", prog_missing,
+                                               digest_now="abc")
+    ck("verify_b" in active3 and len(carried3) == 1 and
+       any("补跑" in w for w in warns3), "缺记录的断点前用例被补跑，不伪造 PASS")
+    try:
+        plan_resume(ns, "zzz", prog, digest_now="abc")
+        ck(False, "断点名不在清单里被拒")
+    except ValueError:
+        ck(True, "断点名不在清单里被拒")
+
+    print("-- 心跳（2.4s 子进程 / 1s 一次） --")
+    cmd_hb = [sys.executable, "-c",
+              "import time; print('hb start', flush=True); time.sleep(2.4); "
+              "print('结果: PASS')"]
+    rc3, out3, timed3, _s3, beats3 = run_case(
+        cmd_hb, timeout_s=15.0, heartbeat_s=1.0,
+        name="verify_selftest_heartbeat", idx=1, total=1)
+    ck(not timed3 and beats3 >= 2 and "hb start" in out3 and
+       classify_output(rc3, out3)[0] == "PASS",
+       "运行中打出 %d 次心跳且不影响结果判定" % beats3)
+
+    print("-- 真·挂起被终止（1s 上限，子进程睡 30s） --")
+    cmd = [sys.executable, "-c",
+           "import time; print('child up', flush=True); time.sleep(30)"]
+    rc, out, timed, secs, _ = run_case(
+        cmd, timeout_s=1.0, heartbeat_s=0, name="verify_selftest_hang",
+        idx=1, total=1)
+    ck(timed and rc == TIMEOUT_RC and secs < 15,
+       "挂起子进程在 %.1fs 内被终止并记 TIMEOUT" % secs)
+    ck("child up" in out and "[runner] TIMEOUT" in out,
+       "超时前已收到的 stdout 仍完整保留")
+
+    print("-- 正常用例兼容 --")
+    cmd2 = [sys.executable, "-c", "print('结果: PASS')"]
+    rc2, out2, timed2, _, _ = run_case(
+        cmd2, timeout_s=30.0, heartbeat_s=0, name="verify_selftest_ok",
+        idx=1, total=1)
+    ck(not timed2 and rc2 == 0 and
+       classify_output(rc2, out2)[0] == "PASS",
+       "正常用例语义与旧 subprocess.run 一致")
+
+    print("-- 汇总分档 --")
+    fake = [("a", 0, "PASS", ""), ("b", 0, "PASS", ""),
+            ("c", 0, "PASS", ""), ("d", TIMEOUT_RC, "TIMEOUT", ""),
+            ("e", 0, "SKIP", ""), ("f", 1, "FAIL", "")]
+    s_skips, s_timeouts, s_bad, s_total, s_done = summarize(fake, ["g"])
+    ck((len(s_timeouts), len(s_bad), s_total, s_done) == (1, 1, 7, 4),
+       "TIMEOUT 独立档：total=7 / done=4 / bad=1 / timeout=1")
+    ck(len(s_skips) == 1, "SKIP 档单独统计")
+    ck(bool(s_bad or s_timeouts), "含 TIMEOUT 的整轮仍会返回非 0")
+
+    print("-- 进度文件往返（真实文件 I/O，临时目录） --")
+    import tempfile
+    saved = PROGRESS_PATH
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            PROGRESS_PATH = os.path.join(td, "_progress.json")
+            save_progress({"run_id": "selftest", "names": ns,
+                           "src_digest": "d0",
+                           "results": {
+                               "verify_a": {"mark": "PASS", "rc": 0},
+                               "verify_b": {"mark": "PASS", "rc": 0},
+                           }})
+            got = load_progress()
+            ck(bool(got) and got["results"]["verify_a"]["mark"] == "PASS",
+               "progress 原子落盘后可完整读回")
+            a4, c4, _t4, w4 = plan_resume(ns, "c", got, digest_now="d0")
+            ck(len(c4) == 2 and a4 == ns[2:] and not w4,
+               "从落盘的 progress 能规划出续跑（断点前合并 / 断点后重跑）")
+    finally:
+        PROGRESS_PATH = saved
+
+    print("结果: %s" % ("PASS" if fails == 0 else "FAIL"))
+    print("P13-RUNNER-TOTAL pass=%d fail=%d" % (checks - fails, fails))
+    return 1 if fails else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("tests", nargs="*", help="只跑这些（可省 verify_ 前缀）")
@@ -3925,11 +4346,55 @@ def main():
                     help="只打印变更影响分析，不实际跑")
     ap.add_argument("--narrow", action="store_true",
                     help="横切文件不触发全量（作者显式断言其它特性不受影响）")
+    # ---- P-13：单例上限 / 心跳 / 断点续跑 / 分片 ----
+    ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
+                    help="单用例上限秒数（默认 600；0 = 不限）")
+    ap.add_argument("--timeout-for", action="append", default=[],
+                    metavar="NAME=SECONDS",
+                    help="按例覆盖上限，可重复；如 --timeout-for water=1800")
+    ap.add_argument("--heartbeat", type=float, default=DEFAULT_HEARTBEAT,
+                    help="运行中每 N 秒打一次心跳（默认 30；0 = 关闭）")
+    ap.add_argument("--resume-from", metavar="NAME",
+                    help="从该用例续跑，断点前结论从 _progress.json 合并")
+    ap.add_argument("--skip-timeout", action="store_true",
+                    help="续跑时跳过上一轮 TIMEOUT 的用例（记为 SKIP 档）")
+    ap.add_argument("--batch", metavar="k/N",
+                    help="清单取模分 N 片，只跑第 k 片（1-based）")
+    ap.add_argument("--live", action="store_true",
+                    help="实时转发用例 stdout（默认只在失败后打 --tail）")
+    ap.add_argument("--self-test", action="store_true",
+                    help="只跑 runner 自身纯 CPU 自检，不跑任何用例")
     args = ap.parse_args()
 
+    if args.self_test:
+        return run_runner_self_test()
+    if args.batch and args.resume_from:
+        ap.error("--batch 与 --resume-from 不能同时使用（分片轮没有单一断点）")
+    if args.timeout < 0 or args.heartbeat < 0:
+        ap.error("--timeout / --heartbeat 不能为负")
+    overrides = {}
+    for item in args.timeout_for:
+        if "=" not in item:
+            ap.error("--timeout-for 需要 NAME=SECONDS，收到 %r" % item)
+        key, val = item.split("=", 1)
+        try:
+            overrides[key.strip()] = float(val)
+        except ValueError:
+            ap.error("--timeout-for 秒数无效：%r" % item)
+    if any(v < 0 for v in overrides.values()):
+        ap.error("--timeout-for 秒数不能为负")
+
     explicit = bool(args.tests)
-    names = args.tests or DEFAULT
-    names = [n if n.startswith("verify_") else "verify_" + n for n in names]
+    base_names = args.tests or DEFAULT
+    base_names = [n if n.startswith("verify_") else "verify_" + n
+                  for n in base_names]
+    try:
+        names = plan_batch(base_names, args.batch)
+    except ValueError as e:
+        ap.error(str(e))
+    if args.batch:
+        print("分片 %s：本片 %d 例 / 全量 %d 例"
+              % (args.batch, len(names), len(base_names)), flush=True)
 
     use_cache = not args.no_cache
     cache = load_cache() if use_cache else None
@@ -3990,68 +4455,119 @@ def main():
             if imp["affected"] is not None and n not in imp["affected"]:
                 cached_ok.add(n)  # 本次改动跟它无关
 
+    # ---- P-13：本轮进度 / 断点 ----
+    # 只有「完整 DEFAULT 轮」写 progress：显式点名或分片轮只跑一小撮，写进去
+    # 会把一轮的完整进度覆盖掉，续跑时合并出错误分母。
+    write_progress = not explicit and not args.batch
+    prog = load_progress() if args.resume_from else None
+    try:
+        _active, carried_rows, timeout_skips, resume_warn = plan_resume(
+            names, args.resume_from, prog,
+            skip_timeout=args.skip_timeout,
+            digest_now=progress_digest(cur_snap))
+    except ValueError as e:
+        ap.error(str(e))
+    for w in resume_warn:
+        print("  ⚠ " + w, flush=True)
+    if args.resume_from:
+        print("断点续跑：从 %s 起，合并断点前 %d 例结论，跳过上轮 TIMEOUT %d 例"
+              % (args.resume_from, len(carried_rows), len(timeout_skips)),
+              flush=True)
+    cur_progress = {
+        "run_id": (prog or {}).get("run_id") or time.strftime("%Y%m%d-%H%M%S"),
+        "started_at": ((prog or {}).get("started_at") or
+                       time.strftime("%Y-%m-%d %H:%M:%S")),
+        "src_digest": progress_digest(cur_snap),
+        "names": list(names),
+        "results": (dict((prog or {}).get("results") or {})
+                    if args.resume_from else {}),
+    }
+
     rows, skipped, ran = [], [], 0
-    for n in names:
+    carried = {r[0]: r for r in carried_rows}
+    timeout_skip_set = set(timeout_skips)
+    for idx, n in enumerate(names, 1):
+        # 断点前：直接合并上一轮结论，不重跑；分母照算，结论不伪造。
+        if n in carried:
+            r = carried[n]
+            rows.append(r)
+            print("%-26s %-4s %5s   ← 断点续跑：沿用上一轮结论"
+                  % (n, r[2], "-"), flush=True)
+            continue
+        if n in timeout_skip_set:
+            rows.append((n, None, "SKIP", ""))
+            print("%-26s SKIP  (上一轮 TIMEOUT，--skip-timeout 显式跳过)"
+                  % n, flush=True)
+            continue
         path = os.path.join(TOOLS_DIR, n + ".py")
         if not os.path.exists(path):
             rows.append((n, None, "脚本不存在", ""))
-            print("%-26s %s" % (n, "脚本不存在"))
+            print("%-26s %s" % (n, "脚本不存在"), flush=True)
             continue
         # 明确点名的不跳（"我就要看这个"）
         if (not explicit) and n in cached_ok:
             skipped.append(n)
-            print("%-26s %s" % (n, "SKIP  (与本轮改动无关，上次 PASS)"))
+            print("%-26s %s" % (n, "SKIP  (与本轮改动无关，上次 PASS)"),
+                  flush=True)
+            # 沿用上次 PASS 也算这一轮有结论，否则续跑会把它当成"缺记录"补跑。
+            if write_progress:
+                cur_progress["results"][n] = {
+                    "mark": "PASS", "rc": 0, "seconds": 0.0,
+                    "at": time.strftime("%H:%M:%S"), "cached": True,
+                }
+                save_progress(cur_progress)
             continue
         if ran:   # 让上一个编辑器进程彻底退场、前台焦点回稳
             time.sleep(args.settle)
-        t0 = time.time()
         ran += 1
-        p = subprocess.run([PY, path], cwd=ROOT, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True,
-                           encoding="utf-8", errors="replace")
-        out = p.stdout or ""
-        ok = False
-        # ⚠⚠ 名字**不能**叫 `skipped`：上面 `rows, skipped, ran = [], [], 0` 里
-        #   那个 `skipped` 是**跳过用例的列表**（汇总段要 `len()` / `", ".join()`）。
+        limit = case_timeout(n, args.timeout, overrides)
+        print("▶ [%d/%d] %s  (上限 %.0fs)"
+              % (idx, len(names), n, limit), flush=True)
+        rc, out, timed_out, secs, _beats = run_case(
+            [PY, path], timeout_s=limit, heartbeat_s=args.heartbeat,
+            name=n, idx=idx, total=len(names), live=args.live)
+        # ⚠⚠ 名字**不能**叫 `skipped`：上面 `rows, skipped, ran` 里那个
+        #   `skipped` 是**跳过用例的列表**（汇总段要 `len()` / `", ".join()`）。
         #   同名会让第一次进循环就把列表覆盖成 bool → 汇总时
-        #   `TypeError: object of type 'bool' has no len()`，整个闸门在
-        #   **最后一步**崩掉（前面几十个用例的结果全部白跑，而且看起来像
-        #   "脚本自己坏了"）。这条是 SKIP 档引入时踩到的真实坑。
-        was_skip = False
-        for line in out.splitlines():
-            if SKIP_RE.search(line):
-                was_skip = True
-            elif BAD_RE.search(line):
-                ok = False
-            elif OK_RE.search(line):
-                ok = True
-        # ⚠ rc=0 却一条 OK_RE 都没扫到 → 这不是"断言红了"，是**脚本没按
-        #   报告契约收尾**（只打 `=== N/M PASS ===` 之类）。这种情况从外面
-        #   看和"真红"一模一样，历史上耗掉过很多次排查时间 —— 必须点名。
-        no_verdict = (p.returncode == 0 and not ok and not was_skip and
-                      not any(BAD_RE.search(line)
-                              for line in out.splitlines()))
-        # SKIP 优先于一切：它是脚本自己宣布"前置不齐，我没测"，与断言无关。
-        mark = ("SKIP" if was_skip else
-                ("PASS" if (p.returncode == 0 and ok) else "FAIL"))
-        rows.append((n, p.returncode, mark, out))
+        #   `TypeError: object of type 'bool' has no len()`，整个闸门在最后一步
+        #   崩掉（前面几十例全白跑，而且看起来像"脚本自己坏了"）。历史真坑。
+        #   判定统一走 classify_output 纯函数，语义与旧实现逐位一致。
+        mark, _ok, _was_skip, no_verdict = classify_output(rc, out, timed_out)
+        rows.append((n, rc, mark, out))
         # 每个用例的**完整**输出都落盘。失败时只打尾部 N 行，光靠它没法定位
         # 问题（比如"手柄目标是碰撞体"挂了，但尾部看到的已经是几行之后的连锁
         # 失败，看不到它前一刻的起点断言）。日志留在 _venn_verify/_regression/。
         os.makedirs(LOG_DIR, exist_ok=True)
-        with open(os.path.join(LOG_DIR, n + ".log"), "w",
-                  encoding="utf-8") as fh:
+        log_path = os.path.join(LOG_DIR, n + ".log")
+        with open(log_path, "w", encoding="utf-8") as fh:
             fh.write(out)
         print("%-26s %-4s rc=%-3d %5.1fs%s"
-              % (n, mark, p.returncode, time.time() - t0,
-                 "   ← rc=0 但没有 `结果:` 行（报告契约不完整，不是断言的错）"
-                 if no_verdict else ""))
-        if mark == "FAIL":
+              % (n, mark, rc, secs,
+                 "   ← 单例超时：进程树已终止（未测出结论）"
+                 if timed_out else
+                 ("   ← rc=0 但没有 `结果:` 行（报告契约不完整，不是断言的错）"
+                  if no_verdict else "")), flush=True)
+        if mark == "TIMEOUT":
+            print("      * 上限 %.0fs 已触发；可用 --resume-from %s 续跑，"
+                  "或 --timeout-for %s=<秒数> 放宽" % (limit, n, n), flush=True)
+            print("      * 完整日志: %s" % log_path, flush=True)
+        elif mark == "FAIL":
             tail = out.splitlines()[-args.tail:]
             for line in tail:
                 print("      | " + line)
-            print("      * 完整日志: %s"
-                  % os.path.join(LOG_DIR, n + ".log"))
+            print("      * 完整日志: %s" % log_path)
+        # 每例立刻落盘：哪怕下一例把整轮挂死，已完成部分也不会丢。
+        if write_progress:
+            cur_progress["results"][n] = {
+                "mark": mark, "rc": rc, "seconds": round(secs, 2),
+                "at": time.strftime("%H:%M:%S"), "timed_out": timed_out,
+            }
+            save_progress(cur_progress)
+
+    if write_progress:
+        print("进度已落盘：%s（%d/%d 例有结论）"
+              % (PROGRESS_PATH, len(cur_progress["results"]), len(names)),
+              flush=True)
 
     # ---- 缓存回写：本轮跑过的用例按结果更新，没跑到的沿用旧的 ----
     # 只有 PASS 才进缓存（FAIL 会被丢弃 → 下次一定重跑，这正是我们要的）。
@@ -4072,19 +4588,24 @@ def main():
                 keep_tests.pop(n, None)
         save_cache(cur_snap, keep, keep_tests)
 
-    skips = [r for r in rows if r[2] == "SKIP"]
-    bad = [r for r in rows if r[2] not in ("PASS", "SKIP")]
-    total = len(rows) + len(skipped)
-    done = total - len(bad) - len(skips)
+    # P-13：TIMEOUT 是独立档 —— 既不算 PASS，也不混进"断言红了"的 FAIL 列表，
+    # 但下方 return 仍会因它返回非 0："没测出结论"绝不能被当成通过。
+    skips, timeouts, bad, total, done = summarize(rows, skipped)
     print("\n%d/%d 通过" % (done, total))
     if skips:
         # ⚠ 单独一档，**不进失败列表也凑不进通过数** —— 分母保持不变，
         #   一眼就能看出"分母里有几条根本没测"。
-        print("跳过 %d 例（前置不齐：外部资产缺失，见 `tools/prereq.py`）：%s"
+        print("跳过 %d 例（SKIP 档：前置不齐见 `tools/prereq.py`，或上轮 TIMEOUT "
+              "被 --skip-timeout 跳过；不计入通过数）：%s"
               % (len(skips), ", ".join(r[0] for r in skips)))
     if skipped:
         print("（其中 %d 例与本轮改动无关，沿用上次 PASS 未重跑：%s）"
               % (len(skipped), ", ".join(skipped)))
+    if timeouts:
+        print("超时 %d 例（触发单例上限，进程树已杀；独立档，不计 PASS/FAIL）：%s"
+              % (len(timeouts), ", ".join(r[0] for r in timeouts)))
+        print("  续跑：python tools/run_regression.py --all "
+              "--resume-from <下一例> [--skip-timeout]")
 
     # ---- 横切检查：资源泄漏 ----
     # "谁的日志里有就算谁的" —— 这是**搭车**式检查：只有**优雅退出**的用例
@@ -4101,7 +4622,7 @@ def main():
               "搜日志里的 leaked objects 那行）")
     if bad:
         print("失败：" + ", ".join(r[0] for r in bad))
-    return 1 if (bad or leaks) else 0
+    return 1 if (bad or leaks or timeouts) else 0
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@
      应移出 `TRIGGERS`（否则 `--narrow` 下会假跳过）
   F. `RENDER_MODULES` 完整性（engine/render 下每个文件都得有人认领）
   G. **报告契约**：每个 `DEFAULT` 脚本都得能打出闸门认得的收尾行
+  H. **P-13 runner 契约**：超时上限 / 分片 / 断点续跑 / TIMEOUT 独立档的规划函数
+     （真·杀进程树由 `python tools/run_regression.py --self-test` 覆盖）
 
 用法：python tools/check_regression_map.py
 """
@@ -1000,6 +1002,43 @@ for n in rr.DEFAULT:
 print("  缺收尾行的用例：%s" % (", ".join(no_contract) or "（无）"))
 if no_contract:
     fails.append("报告契约: " + ", ".join(no_contract))
+
+print("\n[H] P-13 runner 契约"
+      "（单例超时 / 断点续跑 / 分片的纯函数部分，不跑 GUI）")
+# 真·挂起子进程的终止验证放在 `python tools/run_regression.py --self-test`：
+# 它会拉起一个睡 30s 的子进程并在 1s 后杀掉。这里只守规划函数，保持秒级。
+p13 = []
+if rr.DEFAULT_TIMEOUT <= 0 or rr.DEFAULT_HEARTBEAT <= 0:
+    p13.append("默认单例上限 / 心跳间隔必须 > 0")
+if rr.TIMEOUT_RC <= 0:
+    p13.append("TIMEOUT 退出码必须是保留值")
+p13_names = ["a", "b", "c", "d", "e"]
+p13_parts = [rr.plan_batch(p13_names, "%d/3" % k) for k in (1, 2, 3)]
+if sorted(sum(p13_parts, [])) != sorted(p13_names):
+    p13.append("分片合起来有重或漏")
+if rr.case_timeout("verify_x", 600, {"x": 1800}) != 1800.0:
+    p13.append("--timeout-for 省略 verify_ 前缀失效")
+if rr.classify_output(0, "结果: PASS\n")[0] != "PASS":
+    p13.append("改动后 PASS 判定不再兼容")
+if rr.classify_output(rr.TIMEOUT_RC, "", True)[0] != "TIMEOUT":
+    p13.append("超时未记为独立 TIMEOUT 档")
+_p_skips, _p_timeouts, _p_bad, _p_total, _p_done = rr.summarize(
+    [("a", 0, "PASS", ""), ("b", rr.TIMEOUT_RC, "TIMEOUT", "")], [])
+if (_p_total, _p_done, len(_p_timeouts), len(_p_bad)) != (2, 1, 1, 0):
+    p13.append("TIMEOUT 独立档的分母 / 通过数算错")
+p13_prog = {"names": ["verify_a", "verify_b", "verify_c"], "src_digest": "d0",
+            "results": {"verify_a": {"mark": "PASS", "rc": 0}}}
+# 断点名允许省略 verify_ 前缀，plan_resume 内部归一化；夹具必须按真实命名。
+_p_a, p13_carried, _p_t, p13_warn = rr.plan_resume(
+    p13_prog["names"], "b", p13_prog, digest_now="d0")
+if len(p13_carried) != 1 or p13_carried[0][2] != "PASS" or p13_warn:
+    p13.append("断点续跑合并结论异常")
+_p_a2, p13_carried2, _p_t2, p13_warn2 = rr.plan_resume(
+    p13_prog["names"], "b", p13_prog, digest_now="d1")
+if p13_carried2 or not any("源码快照" in w for w in p13_warn2):
+    p13.append("源码变了仍在合并旧结论")
+print("  P-13 规划契约：%s" % ("（无异常）" if not p13 else p13))
+fails.extend("P-13: " + x for x in p13)
 
 print("\n结果: %s" % ("PASS" if not fails else "FAIL: " + ", ".join(fails)))
 sys.exit(1 if fails else 0)
