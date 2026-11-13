@@ -1,6 +1,7 @@
 # 引擎成熟度审视 P3 交付 · 高级能力的契约化落地
 
 > 2026-11-13 · 基线：`f0c9eb5`（P2 交付 + 状态指针回写）
+> 交付提交：`a2a3a5a` `feat(engine): P3 高级能力契约化与 coarseBoneCap 渲染侧接线`
 > 依据：`docs/engine_maturity_audit_2026-11-12.md` §4 P3、§6「明确不做」
 > 与 `docs/launcher_roadmap.md` §9。
 > 性质：**施工与验收事实源**。本轮不改任何既有场景的逐位渲染结果。

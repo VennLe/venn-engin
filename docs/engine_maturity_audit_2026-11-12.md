@@ -30,7 +30,7 @@
 > **`docs/engine_p2_delivery_2026-11-13.md`**；**P3 仍按本文分级**（这是
 > 2026-11-13 P2 收尾当时的状态记录，P3 的后续处置见下一段）。
 >
-> **状态指针（2026-11-13 再追加）：§4 的 P3 已交付**——九项里**七块落地**
+> **状态指针（2026-11-13 再追加）：§4 的 P3 已交付，提交 `a2a3a5a`**——九项里**七块落地**
 > （ColorVolume / Stereo / SkinningLod / MotionMatching / LiveLink /
 > AnimGraphCanvas / assetio::Reimport），**两块按范围纪律明确不做**
 > （插件与模板市场、自动更新：本文 §6 与 `docs/launcher_roadmap.md` §9
