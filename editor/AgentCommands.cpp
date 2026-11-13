@@ -18,6 +18,7 @@
 #include "EditorApp.h"
 #include "EditorContext.h"
 #include "assets/AssetBudget.h"
+#include "core/JobSystem.h"   // P2：job.stats 观测面
 
 #include "core/CrashHandler.h"
 #include "core/Logger.h"
@@ -992,6 +993,54 @@ void registerAgentCoreCommands() {
                                                 "no editor context");
             cx.ctx->quitRequested() = true;
             return CmdResult::success("quit requested");
+        };
+        addCmd(reg, std::move(c));
+    }
+    // ------------------------------------------------ job.stats（P2）
+    // 通用 Job System 的观测面：threads=0 表示未启动（默认 —— 引擎主
+    // 循环还没有并行 job 的调用方，启动它 = 白养线程）。
+    {
+        auto c = base("job.stats", "Engine",
+                      "P2 job system: worker threads, submitted/executed "
+                      "jobs, queue depth, dependents released. Read-only.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            const auto s = core::jobs().stats();
+            CmdResult r = CmdResult::success("job system");
+            r.data["threads"] = s.threads;
+            r.data["jobsSubmitted"] = s.jobsSubmitted;
+            r.data["jobsExecuted"] = s.jobsExecuted;
+            r.data["jobsInline"] = s.jobsInline;
+            r.data["queueDepth"] = s.queueDepth;
+            r.data["dependentsTriggered"] = s.dependentsTriggered;
+            r.data["note"] =
+                "threads=0 means not started (default); new parallel "
+                "code paths call configure()/submit() explicitly";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ net.info（P2）
+    // 网络层骨架的状态面。**不**报「谁连着」—— P2 交付的是传输层 +
+    // 复制契约，session/匹配是后续阶段。这里回答的是「这层在不在、
+    // 版本多少、包帧判据过没过」。
+    {
+        auto c = base("net.info", "Net",
+                      "P2 net layer: packet framing version, UDP socket "
+                      "support, replication contract. Read-only; does not "
+                      "open sockets.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            CmdResult r = CmdResult::success("net layer");
+            r.data["packetMagic"] = "0x564E";
+            r.data["packetVersion"] = 1;
+            r.data["udp"] = "winsock2 nonblocking";
+            r.data["loopbackSelfTest"] = "run MYVK_P2_SELFTEST=1";
+            r.data["replication"] =
+                "field contract: snapshot/delta/digest (net/Replication.h)";
+            r.data["scope"] =
+                "transport + replication contract only; session/reliability "
+                "are deferred (see engine_p2_delivery doc)";
+            return r;
         };
         addCmd(reg, std::move(c));
     }

@@ -354,6 +354,28 @@ run("engine/script/ScriptRuntime.cpp → 脚本运行时（SCR-LANG 告警）", 
 run("engine/scene/LevelStreamer.cpp → 关卡流送（预读命中）", OLD,
     with_change("engine/scene/LevelStreamer.cpp"),
     want={"verify_levels", "verify_engine_p1"})
+# 2026-11-13（成熟度审视 P2）：新建能力文件的归属。
+# ⚠ want 是**精确等价**（"改它必须跑的全部用例"），不是并集：
+#   · net 是新目录，只有 P2 认领
+#   · ui2/** 已归 verify_ui2、water/** 已归两个水体用例、audio/** 已归
+#     verify_audio —— 这些既有 owner 必须如实并列，少写一个 fixture 就红
+#   · JobSystem 在 engine/core/**（GLOBAL_GLOBS 横切），按 P1 纪律不登记
+run("engine/net/Net.cpp → P2 网络包帧", OLD,
+    with_change("engine/net/Net.cpp"),
+    want={"verify_engine_p2"})
+run("engine/ui2/UiValue.cpp → P2 值控件纯数学层", OLD,
+    with_change("engine/ui2/UiValue.cpp"),
+    want={"verify_engine_p2", "verify_ui2"})
+run("engine/audio/Dsp.cpp → P2 音频 DSP", OLD,
+    with_change("engine/audio/Dsp.cpp"),
+    want={"verify_engine_p2", "verify_audio"})
+run("engine/water/WaterWaves.cpp → P2 波面数学", OLD,
+    with_change("engine/water/WaterWaves.cpp"),
+    want={"verify_engine_p2", "verify_water", "verify_water_motion"})
+# i18n 覆盖面用例会扫全部 editor/*.cpp 的中文词条，新文件天然带上。
+run("editor/EngineP2SelfTest.cpp → P2 聚合自检入口", OLD,
+    with_change("editor/EngineP2SelfTest.cpp"),
+    want={"verify_engine_p2", "verify_i18n_coverage"})
 # 2026-10-27（#316）：批量数学（`editor/MultiEditMath.h`）—— 一个**纯函数**头，
 # 只被 GizmoController 与 InspectorPanel 两处共用，所以 owner 应该**只有**
 # verify_multiselect（外加扫字面量的 i18n 覆盖面）。

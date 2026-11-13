@@ -390,7 +390,30 @@ if(WIN32)
     # 而且**只有 Game 炸、Editor 不炸**：LuaSelfTest.cpp.obj 在静态库里，
     # 只有 `runtime/main.cpp`（--selftest lua）引用了 runLuaSelfTest，
     # 链接 Editor 时这个 obj 压根没被拉出来。所以"Editor 过了"不代表没问题。
-    target_link_libraries(VennEngine PUBLIC ole32 avrt ksuser winmm propsys psapi dbghelp)
+    # P2 · ws2_32：`engine/net/Net.cpp` 的 Winsock2 UDP 骨架（WSAStartup /
+    #   socket / bind / sendto / recvfrom）。该文件的 Windows 分支整体被
+    #   `#ifdef _WIN32` 包住，POSIX 分支只依赖 libc，所以库也必须只在这里链。
+    #   ⚠ 症状很隐蔽：MinGW 的 collect2 只吐 `ld returned 1 exit status`，
+    #     不逐条打 undefined；`nm -u Net.cpp.obj | grep __imp_` 才看得到
+    #     `__imp_bind` / `__imp_socket` 这一串。别把它当玄学链接失败。
+    target_link_libraries(VennEngine PUBLIC
+        ole32 avrt ksuser winmm propsys psapi dbghelp ws2_32)
+endif()
+# P2 · JobSystem 用 std::thread / std::mutex。MSVC 的 STL 不需要额外库；
+# GCC/Clang 侧至少要显式带 pthread 运行时，否则链接期会出现
+# `pthread_mutex_lock` / `_ZNSt6thread...` 一串未定义。
+if(NOT MSVC)
+    set(THREADS_PREFER_PTHREAD_FLAG ON)
+    find_package(Threads QUIET)
+    if(TARGET Threads::Threads)
+        target_link_libraries(VennEngine PUBLIC Threads::Threads)
+    endif()
+    # MinGW UCRT 的探测会把 CMAKE_THREAD_LIBS_INIT 判为空（认为 pthread 已在
+    # libc 里），但 `-static-libstdc++` 下的 std::mutex 实际要 libwinpthread.a
+    # —— Threads::Threads 是空 target，不显式补 `-lpthread` 就会炸。
+    if(MINGW)
+        target_link_libraries(VennEngine PUBLIC pthread)
+    endif()
 endif()
 if(NOT MSVC)
     target_compile_options(VennEngine PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -1333,6 +1356,7 @@ if(BUILD_TESTING AND NOT VENN_SHIPPING AND TARGET VennEditor)
         "engine.command_contract|MYVK_ENGINE_CMD_TEST=1|CMD-TOTAL"
         "engine.crash_handler|MYVK_CRASH_TEST=1|CRASH-TOTAL"
         "engine.p1_selftest|MYVK_P1_SELFTEST=1|P1-TOTAL"
+        "engine.p2_selftest|MYVK_P2_SELFTEST=1|P2-TOTAL"
     )
     foreach(_case IN LISTS VENN_CTEST_CASES)
         string(REPLACE "|" ";" _parts "${_case}")
@@ -1354,3 +1378,36 @@ if(BUILD_TESTING AND NOT VENN_SHIPPING AND TARGET VennEditor)
             TIMEOUT 120)
     endforeach()
 endif()
+
+# ============================================================
+# P2 · CPack 打包（审计 §4 P2「发布生产化：无 MSI/NSIS / ZIP」）
+# 交付 ZIP（零依赖，任何 Windows 都能解）与 NSIS（可选，装了
+# makensis 才启用 —— 没有 NSIS 的机器 configure 不红）。
+# ⚠ 打包的是 **整个 build/bin**（exe + assets + shaders + 配置），
+#   不是裸 exe —— 审计 B 断层的教训：在干净目录跑裸 exe 会静默缺
+#   资产，症状是「能启动但什么都没有」。发布物必须是解开即玩的形态。
+# ⚠ 2026-11-13 补记：这段曾在上一轮用 shell 追加但**没有落盘**，
+#   verify_engine_p2.py 的 A/② 与 D/② 判据当场把它抓了出来。
+#   凡「配置类交付」都必须有可判定锚点，不能靠"我记得写过"。
+# ============================================================
+install(DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/
+        DESTINATION .)
+set(CPACK_PACKAGE_NAME "Venn")
+set(CPACK_PACKAGE_VENDOR "Venn Engine")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+    "Venn Engine Editor / Runtime / Launcher + assets")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_INSTALL_DIRECTORY "Venn ${PROJECT_VERSION}")
+# LICENSE 不存在时 CPack 会 configure 失败，所以先探再引用。
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+    set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+endif()
+set(CPACK_GENERATOR "ZIP")
+find_program(NSIS_MAKE_NSIS makensis)
+if(NSIS_MAKE_NSIS)
+    list(APPEND CPACK_GENERATOR "NSIS")
+    set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+    set(CPACK_NSIS_MUI_FINISHPAGE_RUN "Editor.exe")
+endif()
+set(CPACK_STRIP_FILES FALSE)   # 离线构建偏好：带符号的崩溃报告更可查
+include(CPack)

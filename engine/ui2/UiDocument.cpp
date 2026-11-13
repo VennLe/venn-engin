@@ -15,6 +15,7 @@
 #include "ui2/SdfFont.h"
 #include "ui2/UiAction.h"     // 加载时校验 action 文本（只为产出 warning）
 #include "ui2/UiDocInput.h"   // UiDocInteraction（绘制调色）
+#include "ui2/UiValue.h"      // P2 取值控件的语义层（Slider fill / Toggle 勾）
 
 #include <nlohmann/json.hpp>
 
@@ -42,7 +43,8 @@ constexpr int kMaxDepth = 8;
 // ---------------------------------------------------------------- 名字表
 
 const char* const kTypeNames[] = {"panel", "nine", "image",   "text",
-                                  "button", "progress", "scroll", "grid"};
+                                  "button", "progress", "scroll", "grid",
+                                  "slider", "toggle", "list"};
 static_assert(sizeof(kTypeNames) / sizeof(kTypeNames[0]) ==
                   static_cast<std::size_t>(UiWidgetType::Count),
               "typeName 的字符串表必须与 UiWidgetType 一一对应");
@@ -813,6 +815,12 @@ void placeRec(const std::vector<UiWidget>& ws, const UiRect& parent,
         //   命中测试那儿就过不去（`interactive==false` 直接被跳过）。
         rec.interactive = !w.action.empty() || w.type == UiWidgetType::Button ||
                           !w.dragTag.empty() || !w.dropAccept.empty();
+        // 取值控件（P2）都是可交互的：Toggle / List 的行是 Button；
+        // Slider 没有 action 也要能拖（拖完才知道 action 配没配对 ——
+        // 拖不动比"拖完没反应"更难排查）。
+        rec.interactive = rec.interactive ||
+                          w.type == UiWidgetType::Slider ||
+                          w.type == UiWidgetType::Toggle;
         rec.enabled = w.enabled;
         if (w.type == UiWidgetType::Progress) {
             const float inset = w.inset * scale;
@@ -820,6 +828,16 @@ void placeRec(const std::vector<UiWidget>& ws, const UiRect& parent,
             rec.fill.x = rec.rect.x + inset;
             rec.fill.y = rec.rect.y + inset;
             rec.fill.w = innerW * progressRatio(w, b);
+            rec.fill.h = rec.rect.h - inset * 2.0f;
+        }
+        if (w.type == UiWidgetType::Slider) {
+            // fill = 已填充段（与 Progress 同一条几何语义），值来自
+            // UiValue::sliderValue（bind 优先 / 缺失按 0）。
+            const float inset = w.inset * scale;
+            const float innerW = rec.rect.w - inset * 2.0f;
+            rec.fill.x = rec.rect.x + inset;
+            rec.fill.y = rec.rect.y + inset;
+            rec.fill.w = innerW * sliderValue(w, b);
             rec.fill.h = rec.rect.h - inset * 2.0f;
         }
 
@@ -1060,6 +1078,58 @@ void drawRec(UiCanvas& c, const std::vector<UiWidget>& ws,
                     c.roundRect(r.x, r.y, r.w, r.h, rad, col2);
                     if (fill.w > 0.5f && fill.h > 0.5f)
                         c.roundRect(fill.x, fill.y, fill.w, fill.h, rad, col);
+                    break;
+                }
+                // ---- P2 取值控件（几何 / 状态读法都在 UiValue.h）----
+                case UiWidgetType::Slider: {
+                    // 轨道（col2 = 槽色，与 Progress 同一条约定）
+                    const float rad = std::max(0.0f, w.radius * scale);
+                    c.roundRect(r.x, r.y, r.w, r.h, rad, col2);
+                    // 已填充段（fill 由 placeDocument 算好）
+                    if (fill.w > 0.5f && fill.h > 0.5f)
+                        c.roundRect(fill.x, fill.y, fill.w, fill.h, rad, col);
+                    // 拖动把手：一个小方圆角块，中心 = 当前值位置。
+                    // 高度取槽高的 1.8 倍（超出槽上下各 0.4 倍 —— 拖目标
+                    // 比槽大是移动端以来的通行做法，好按）。
+                    const float frac = sliderValue(w, b);
+                    const float hx = r.x + r.w * frac;
+                    const float hw = std::max(6.0f, r.h * 0.6f);
+                    const float hh = r.h * 1.8f;
+                    const float hy = r.y + r.h * 0.5f - hh * 0.5f;
+                    c.roundRect(hx - hw * 0.5f, hy, hw, hh,
+                                std::max(2.0f, rad), col);
+                    break;
+                }
+                case UiWidgetType::Toggle: {
+                    // 框（col2）+ 勾（col）：勾 = 内缩的小圆角块。
+                    // 比打勾符号简单，且任何分辨率下都不会糊成一条线。
+                    const float rad = std::max(0.0f, w.radius * scale);
+                    c.roundRect(r.x, r.y, r.w, r.h, rad, col2);
+                    if (toggleState(w, b)) {
+                        const float in = std::max(3.0f, w.inset * scale);
+                        if (r.w > in * 2.0f && r.h > in * 2.0f)
+                            c.roundRect(r.x + in, r.y + in, r.w - in * 2.0f,
+                                        r.h - in * 2.0f,
+                                        std::max(0.0f, rad - in), col);
+                    }
+                    break;
+                }
+                case UiWidgetType::List: {
+                    // 列表本体不画（与 Grid 同一条：看不见的容器比
+                    // "忘了关背景色"的灰块好）。只画**选中行的高亮**：
+                    // 画在子控件之前 → 高亮在行的下层，正确。
+                    const int sel = listSelectedIndex(w, b);
+                    if (sel >= 0) {
+                        UiRect rowRect;
+                        if (listRowRect(w, sel, r, scale, rowRect)) {
+                            // 高亮 = 选中色的半透明描边感 —— 用 col 的
+                            // 圆角矩形，透明度压到 25%（alpha 通道直改）。
+                            uint32_t hl = col;
+                            hl = (hl & 0x00FFFFFFu) | 0x40000000u;
+                            c.roundRect(rowRect.x, rowRect.y, rowRect.w,
+                                        rowRect.h, 4.0f * scale, hl);
+                        }
+                    }
                     break;
                 }
                 default:

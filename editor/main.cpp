@@ -29,6 +29,7 @@
 #include "EditorArgs.h"              // P0-9：argv 契约（原来 argc/argv 被丢弃）
 #include "EngineCommandSelfTest.h"   // P0：纯 CPU 协议自检
 #include "EngineP1SelfTest.h"        // P1：成熟度自检聚合
+#include "EngineP2SelfTest.h"        // P2：功能大块自检聚合
 #include "LayoutSelfTest.h"
 #include "MultiSelectSelfTest.h"
 
@@ -74,6 +75,11 @@ int main(int argc, char** argv) {
     // P1 聚合自检：CTest 的 `engine.p1_selftest` 就是这一条。
     if (std::getenv("MYVK_P1_SELFTEST") != nullptr) {
         return editor::runEngineP1SelfTest();
+    }
+    // P2 聚合自检：JobSystem / RVO / 复数 / DSP / 值控件 / 波面 /
+    // 网络（loopback）/ 复制契约。CTest 的 `engine.p2_selftest`。
+    if (std::getenv("MYVK_P2_SELFTEST") != nullptr) {
+        return editor::runEngineP2SelfTest();
     }
 
     // ---- P0-9：argv 契约 ----

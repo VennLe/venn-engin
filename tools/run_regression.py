@@ -1396,6 +1396,16 @@ DEFAULT = [
     #   污染 build/bin/crash_reports）；按用户约定，单跑即可，不代表授权
     #   启动全量回归。
     "verify_engine_p1",
+    # ---- 引擎成熟度审视 P2（2026-11-13）：功能大块骨架与契约化 ----
+    # 判据见 docs/engine_p2_delivery_2026-11-13.md：
+    #   A 静态契约（九模块文件对 / CMake 新库与 CPack / ui2 值控件 /
+    #     命令表观测面 / 特性闸门 / 回归登记 / 交付文档与状态指针）
+    #   B 真进程九模块纯 CPU 自检（144 条判据 + 连跑两次逐位一致）
+    #   C stdio 常驻会话查询 job.stats / net.info / command.describe
+    #   D 日志清洁与纪律
+    # ⚠ 本用例默认不跑任何其它回归；按用户约定，单跑本用例即可，
+    #   不代表授权启动全量回归。
+    "verify_engine_p2",
 ]
 
 # 结果行：兼容几种写法。取**最后一条**，因为有的脚本会先打一堆中间断言。
@@ -1620,6 +1630,21 @@ TRIGGERS = {
         "runtime/main.cpp", "launcher/main.cpp",
         "engine/script/ScriptRuntime.cpp",
         "tools/verify_engine_p1.py", "tools/check_feature_surface.py",
+    ],
+    # ---- 引擎成熟度审视 P2（2026-11-13）----
+    # ⚠ 只登记**P2 新建的文件**。几处接线点（UiDocument / UiDocInput /
+    #   AgentCommands / main.cpp / InputMap）已归既有用例，重复登记会把
+    #   check_regression_map 的既有 fixture 全部拖红；engine/core/** 与
+    #   CMakeLists.txt 属 GLOBAL_GLOBS（横切），按纪律不进 TRIGGERS。
+    # ⚠ engine/water/**、engine/ui2/**、engine/audio/**、engine/i18n/**
+    #   都已被既有用例登记：改这些新文件会同时触发多个用例，是**正确**
+    #   行为（波面/控件/音频/词典变了，那些用例本来就该重跑）。
+    "verify_engine_p2": [
+        "engine/nav/RVO.*", "engine/i18n/Plural.*",
+        "engine/audio/Dsp.*", "engine/net/**",
+        "engine/ui2/UiValue.*", "engine/water/WaterWaves.*",
+        "editor/EngineP2SelfTest.*",
+        "tools/verify_engine_p2.py",
     ],
     # ---- 剔除 / LOD / 批次 ----
     "verify_frustum_cull":   ["engine/render/Frustum.*", "engine/scene/Bvh.*"],

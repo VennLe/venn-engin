@@ -140,6 +140,13 @@ private:
     std::string m_dragId;
     std::string m_dragTag;
 
+    // ---- P2：滑条拖动 ----
+    // 按下命中的是 Slider 时记录其 id。松开时按**松开位置**（不是按下
+    // 位置）换算值 —— 拖了半截松手才是滑条的常态，取按下值会「拖不动」。
+    // 与 m_dragId 分开：滑条不是拖放（没有 tag / 落点语义），走同一条
+    // 松开分支会互相打架。
+    std::string m_sliderId;
+
     bool m_hasPending = false;
     float m_pendingX = 0.0f;
     float m_pendingY = 0.0f;

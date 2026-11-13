@@ -82,7 +82,18 @@ enum class UiWidgetType : int {
     //   ⚠ "忽略子控件的 rect" 是有意的：让作者既按格排又各自微调，等于
     //     两套几何来源，调不出来的时候分不清是谁在起作用。
     Grid = 7,
-    Count = 8,
+    // ---- P2（2026-11-12）三个**取值控件**（语义层见 UiValue.h）----
+    // Slider = 滑条：拖动结束发 `flag:<key>=<0..100>`（action 字段写
+    //   `flag:volume`，值由输入层填）；fill 比例 = bind 值（0..1）。
+    Slider = 8,
+    // Toggle = 开关：点击发 `toggle:<key>`（既有动词）；勾选态 =
+    //   bind 值 != 0。
+    Toggle = 9,
+    // List = 列表容器：**行是普通子控件**（Button），行的 action 自己写
+    //   `flag:<sel>=<index>`；选中高亮画在「bind 值 == 行下标」的行上。
+    //   零新派发逻辑 —— 值语义全部走既有动作模型（见 UiValue.h 头注释）。
+    List = 10,
+    Count = 11,
 };
 
 const char* typeName(UiWidgetType t);

@@ -636,6 +636,13 @@ ALLOW_EXACT = {
     "MYVK_MANNEQUIN_TEST",   # 无窗口纯 CPU 自检入口（同 MYVK_PHYS_TEST）
     "MYVK_SHOT_SELECT",      # 截图脚本 tools/_shot_fullwin.py 的选择器
     "MYVK_VIEWRIG_TEST",     # 无窗口纯 CPU 自检入口（同上）
+
+    # ---------------- P2 清欠（2026-11-13）-------------------------------
+    # 成熟度审视 P2 的九模块纯 CPU 自检入口：CTest `engine.p2_selftest`
+    # 与 tools/verify_engine_p2.py 用；不开窗、不建 Vulkan、不改运行时
+    # 行为，UI 上不存在也不该存在。net.info 的 loopbackSelfTest 提示串
+    # 与 EngineP2SelfTest.h 的注释也会让它被扫到，所以按名称整条豁免。
+    "MYVK_P2_SELFTEST",
 }
 # ③ 诊断 dump（`*_DBG`）。`*_DUMP` 同义：只打日志、不改行为，
 #    与 `MYVK_PHYS_DUMP=<N>`（每 N 帧一行 `PHYS-BODY`）是同一类。

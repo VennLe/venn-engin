@@ -355,8 +355,20 @@ void InputMap::poll() {
     m_lookDelta = glm::vec2(static_cast<float>(dx), static_cast<float>(dy));
 
     // 手柄：GLFW 的 gamepad API（不引 SDL —— 离线构建偏好）。
+    // P2：主手柄槽位由 PadMonitor 决定（1 号拔线 → 2 号顶上，
+    // 不再写死 GLFW_JOYSTICK_1）。RawInput 的形状不变（单 pad 视图）。
+    {
+        unsigned mask = 0;
+        for (int i = 0; i < PadMonitor::kMaxPads; ++i)
+            if (glfwJoystickPresent(GLFW_JOYSTICK_1 + i) == GLFW_TRUE)
+                mask |= (1u << i);
+        m_pads.updateMask(mask);
+    }
     GLFWgamepadstate gs;
-    raw.padConnected = glfwGetGamepadState(GLFW_JOYSTICK_1, &gs) == GLFW_TRUE;
+    const int slot = m_pads.primarySlot();
+    const int jid = slot >= 0 ? GLFW_JOYSTICK_1 + slot : GLFW_JOYSTICK_1;
+    raw.padConnected =
+        slot >= 0 && glfwGetGamepadState(jid, &gs) == GLFW_TRUE;
     if (raw.padConnected) {
         for (int b = 0; b < RawInput::kPadButtons; ++b)
             raw.padButtons[b] = gs.buttons[b] == GLFW_PRESS;
@@ -1132,8 +1144,76 @@ int runInputSelfTest() {
                    m.context("NoSuchContext") == nullptr);
     }
 
+    // ---- P2：PadMonitor 热插拔状态机（注入 mask，不碰 GLFW） ----
+    {
+        PadMonitor pm;
+        // 初始全断
+        icheck("P0 初始无手柄",
+               pm.primarySlot() == -1 && pm.connectedCount() == 0);
+        // 接上 0 号
+        pm.updateMask(0x01);
+        icheck("P1 单手柄 primary=slot0",
+               pm.primarySlot() == 0 && pm.isConnected(0) &&
+                   pm.justConnected(0) && !pm.justDisconnected(0));
+        // 边沿只在本帧：同样的 mask 再来一帧
+        pm.updateMask(0x01);
+        icheck("P2 持续连接无边沿",
+               !pm.justConnected(0) && !pm.justDisconnected(0));
+        // 接上 1 号：primary 不变（最小槽位）
+        pm.updateMask(0x03);
+        icheck("P3 双手柄 primary 仍 0",
+               pm.primarySlot() == 0 && pm.connectedCount() == 2 &&
+                   pm.justConnected(1));
+        // 拔掉 0 号：primary 迁到 1（热插拔迁移的本体语义）
+        pm.updateMask(0x02);
+        icheck("P4 拔 0 号 primary 迁 1",
+               pm.primarySlot() == 1 && pm.justDisconnected(0) &&
+                   !pm.isConnected(0));
+        // 全断
+        pm.updateMask(0x00);
+        icheck("P5 全断 primary=-1",
+               pm.primarySlot() == -1 && pm.justDisconnected(1));
+    }
+
     std::printf("INPUT-TOTAL pass=%d fail=%d\n", g_inputPass, g_inputFail);
     return g_inputFail;
+}
+
+} // namespace core
+
+// ------------------------------------------------------------ PadMonitor 实现
+namespace core {
+
+void PadMonitor::updateMask(unsigned presentMask) {
+    m_prev = m_mask;
+    m_mask = presentMask;
+}
+
+int PadMonitor::primarySlot() const {
+    for (int i = 0; i < kMaxPads; ++i)
+        if (m_mask & (1u << i)) return i;
+    return -1;
+}
+
+int PadMonitor::connectedCount() const {
+    int n = 0;
+    for (int i = 0; i < kMaxPads; ++i)
+        if (m_mask & (1u << i)) ++n;
+    return n;
+}
+
+bool PadMonitor::isConnected(int slot) const {
+    return slot >= 0 && slot < kMaxPads && (m_mask & (1u << slot)) != 0;
+}
+
+bool PadMonitor::justConnected(int slot) const {
+    if (slot < 0 || slot >= kMaxPads) return false;
+    return (m_mask & (1u << slot)) != 0 && (m_prev & (1u << slot)) == 0;
+}
+
+bool PadMonitor::justDisconnected(int slot) const {
+    if (slot < 0 || slot >= kMaxPads) return false;
+    return (m_mask & (1u << slot)) == 0 && (m_prev & (1u << slot)) != 0;
 }
 
 } // namespace core

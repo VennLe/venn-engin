@@ -2,6 +2,7 @@
 
 #include "core/Logger.h"
 #include "ui2/UiLayout.h"
+#include "ui2/UiValue.h"   // P2：滑条取值语义（唯一一份换算）
 
 #include <cmath>
 
@@ -75,6 +76,7 @@ void UiDocInput::reset() {
     m_pressId.clear();
     m_dragId.clear();
     m_dragTag.clear();
+    m_sliderId.clear();
     m_warnedNoAction.clear();
     m_hasPending = false;
     m_pendingX = 0.0f;
@@ -117,6 +119,16 @@ UiDocInput::Result UiDocInput::update(const UiDocument& d,
     if (pressedEdge) {
         m_pressId = hit;
         m_st.pressed = hit;
+        // ---- 滑条按下（P2）----
+        // Slider 的按下进「拖动取值」状态，**不算普通点击**：滑条的
+        // 语义是「松开时按松开位置取值」，普通点击要求「按下与松开在
+        // 同一控件上」—— 拖到槽两端再松手，指针早就出去了。
+        if (!hit.empty()) {
+            const UiWidget* w = findWidgetById(d, hit);
+            if (w && w->type == UiWidgetType::Slider) {
+                m_sliderId = hit;
+            }
+        }
         // 按下但没命中：**也要打**，否则"点歪了"和"按钮没画"分不清。
         if (hit.empty()) {
             VK_LOG_INFO("UIDOC-CLICK hit=0 x=%.1f y=%.1f",
@@ -153,6 +165,41 @@ UiDocInput::Result UiDocInput::update(const UiDocument& d,
     //   都置位，反过来处理会读到已经清空的 m_pressId → 点了没反应，
     //   而真实鼠标一切正常（这种只在自动化里出现的 bug 最难认）。
     if (releasedEdge) {
+        // ---- 滑条松开（P2）：按松开位置取值，产出动作串 ----
+        if (!m_sliderId.empty()) {
+            const UiWidget* w = findWidgetById(d, m_sliderId);
+            // 松开位置可能已滑出槽外（clamp 在 UiValue 里做）；
+            // placed 矩形按 id 现查 —— 拖动期间布局没变过（同一帧序）。
+            const UiDocPlaced* sliderPlaced = nullptr;
+            for (const auto& p : placed)
+                if (p.id == m_sliderId) { sliderPlaced = &p; break; }
+            if (w && sliderPlaced) {
+                const float frac =
+                    sliderFraction(px, sliderPlaced->rect);
+                const int pct = sliderPercent(frac);
+                const std::string act = sliderActionValue(w->action, pct);
+                res.id = m_sliderId;
+                res.action = act;
+                VK_LOG_INFO(
+                    "UIDOC-SLIDER id=%s val=%d frac=%.3f action=%s",
+                    m_sliderId.c_str(), pct, static_cast<double>(frac),
+                    act.empty() ? "(none)" : act.c_str());
+                // 没拼出动作 = action 字段不是 `flag:key`（作者错误）。
+                // 只提醒一次（与 UIDOC-NOACTION 同一条不刷屏纪律）。
+                if (act.empty() && m_warnedNoAction != m_sliderId) {
+                    m_warnedNoAction = m_sliderId;
+                    VK_LOG_WARN(
+                        "UIDOC-SLIDER-NOACTION id=%s —— Slider 的 action "
+                        "必须是 flag:<key>（如 flag:volume）",
+                        m_sliderId.c_str());
+                }
+            }
+            m_sliderId.clear();
+            m_pressId.clear();
+            m_st.pressed.clear();
+            return res;
+        }
+
         // ---- 拖拽结束（P3-2）----
         if (!m_dragId.empty()) {
             res.dragEnded = true;
@@ -215,6 +262,9 @@ UiDocInput::Result UiDocInput::update(const UiDocument& d,
             m_st.draggingTag.clear();
             m_st.dropTarget.clear();
         }
+        // 滑条同理：鼠标被抢走时不挂「正在拖」状态（下次移动不会
+        // 把值甩到奇怪的位置 —— 松开永远重新判定）。
+        m_sliderId.clear();
     }
 
     if (!res.id.empty()) {

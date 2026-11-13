@@ -108,6 +108,43 @@ struct ActionState {
     float value = 0.0f;   // 模拟量：键盘 = 1，手柄轴 = |v|
 };
 
+// ---- 手柄热插拔监视（P2 · 2026-11-12） --------------------------
+//
+// 它补什么洞：审计「RawInput 只有单组 padButtons[15] / 一个
+// padConnected，无热插拔」。多手柄 + 拔线自动迁移的正确形状：
+//   · 状态机与 GLFW **解耦** —— `updateMask(mask)` 是唯一状态入口
+//     （GLFW 路径只是生产 mask 的一个调用方），热插拔边沿断言
+//     不需要真插拔设备（与 RawInput「自检时代码填」同一模式）；
+//   · `primarySlot()` = 最小已连接槽位 —— 1 号拔线后 2 号**自动
+//     顶上**（玩家不停下游戏），全断返回 -1；
+//   · 边沿查询 `justConnected/justDisconnected`：只在本帧为真，
+//     UI「手柄已连接」toast 用它，不需要自己存上一帧状态。
+//
+// ⚠ RawInput 形状**不动**（kPadButtons=15 / 单 padConnected 是
+//   既有自检契约的一部分）；PadMonitor 是它旁边的**路由层**，
+//   负责回答「该把哪个手柄填进 RawInput」。
+class PadMonitor {
+public:
+    static constexpr int kMaxPads = 8;   // GLFW_JOYSTICK_1..8
+
+    // 每帧一次：presentMask 的 bit N = 槽位 N+1 有设备。
+    // 生产路径（GLFW）：`glfwJoystickPresent(GLFW_JOYSTICK_1 + i)`。
+    void updateMask(unsigned presentMask);
+
+    int primarySlot() const;          // 0..7；全断 = -1
+    int connectedCount() const;
+    bool isConnected(int slot) const; // slot ∈ [0,7]
+    // 边沿（本帧刚发生；下一帧自动失效）
+    bool justConnected(int slot) const;
+    bool justDisconnected(int slot) const;
+
+    unsigned mask() const { return m_mask; }
+
+private:
+    unsigned m_mask = 0;      // 本帧的存在掩码
+    unsigned m_prev = 0;      // 上一帧（边沿判定用）
+};
+
 class InputMap {
 public:
     InputMap();
@@ -237,6 +274,7 @@ private:
 
     glm::vec2 m_lookDelta{0.0f};
     bool m_padConnected = false;
+    PadMonitor m_pads;   // P2：手柄存在掩码（GLFW 生产，状态机在这里）
     bool m_trace = false;
     // 上下文切换后的**第一帧**吞掉边沿（pressed / released）。
     // 为什么需要：从 Menu 弹回 Gameplay 时，如果 Space 还按着，按"正常"
