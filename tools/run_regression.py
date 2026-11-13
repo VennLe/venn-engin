@@ -1406,6 +1406,15 @@ DEFAULT = [
     # ⚠ 本用例默认不跑任何其它回归；按用户约定，单跑本用例即可，
     #   不代表授权启动全量回归。
     "verify_engine_p2",
+    # 判据见 docs/engine_p3_delivery_2026-11-13.md：
+    #   A 静态契约（七模块文件对 / CTest / main 钩子 / Renderer 接线 /
+    #     命令表观测面 / 特性闸门 / 回归登记 / 交付文档与状态指针）
+    #   B 真进程七模块纯 CPU 自检（连跑两次逐位一致）+ CTest + 特性闸门
+    #   C stdio 常驻会话查询 p3.scope / 六条 *.info
+    #   D 日志清洁与纪律
+    # ⚠ 与 P2 同一纪律：本用例默认不跑任何其它回归；单跑本用例即可，
+    #   不代表授权启动全量回归。
+    "verify_engine_p3",
 ]
 
 # 结果行：兼容几种写法。取**最后一条**，因为有的脚本会先打一堆中间断言。
@@ -1543,6 +1552,11 @@ RENDER_MODULES = [
     "engine/render/Bindless.*",
     "engine/render/CameraEffects.h",
     "engine/render/ClusteredLighting.*",
+    # P3（2026-11-13）三个纯 CPU 契约模块。F 组要求 engine/render 下每个
+    # 文件要么进 GLOBAL_GLOBS 要么进 RENDER_MODULES；它们并不碰 GPU，
+    # 挂泄漏门属于**保守触发**（宁可多跑一次碰撞用例，也不能让新模块
+    # 从映射表里漏出去）。
+    "engine/render/ColorVolume.*",
     "engine/render/DecalBuffer.*",
     "engine/render/Environment.*",
     "engine/render/Frustum.*",
@@ -1569,7 +1583,9 @@ RENDER_MODULES = [
     # 2026-11-02：11-01 的天空参数表漏登记（`check_regression_map` 的 F 组
     # 当场查出来）。它决定天空/云/星空的**几何与光照输入**，
     # 改了就要跑 `verify_sky`。
+    "engine/render/SkinningLod.*",   # P3：coarseBoneCap 上传裁剪
     "engine/render/SkyParams.*",
+    "engine/render/Stereo.*",        # P3：立体视图契约
     "engine/render/TerrainPass.*",
     "engine/render/VolumetricFog.*",
     # 水体：几何现生成 + 自己的 RenderPass/颜色拷贝图，是"泄漏"高发区
@@ -1645,6 +1661,21 @@ TRIGGERS = {
         "engine/ui2/UiValue.*", "engine/water/WaterWaves.*",
         "editor/EngineP2SelfTest.*",
         "tools/verify_engine_p2.py",
+    ],
+    # P3：只登记本轮新建的能力文件。engine/render/** 与
+    # engine/animation/** 已被既有用例认领，改这些新文件会同时触发
+    # 那些用例是**正确**行为；CMakeLists.txt / Renderer.cpp 是横切
+    # owner，按 P1 起的纪律不重复登记。
+    "verify_engine_p3": [
+        "engine/render/ColorVolume.*",
+        "engine/render/Stereo.*",
+        "engine/render/SkinningLod.*",
+        "engine/animation/MotionMatching.*",
+        "engine/animation/LiveLink.*",
+        "engine/animation/AnimGraphCanvas.*",
+        "assetio/Reimport.*",
+        "editor/EngineP3SelfTest.*",
+        "tools/verify_engine_p3.py",
     ],
     # ---- 剔除 / LOD / 批次 ----
     "verify_frustum_cull":   ["engine/render/Frustum.*", "engine/scene/Bvh.*"],

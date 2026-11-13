@@ -376,6 +376,37 @@ run("engine/water/WaterWaves.cpp → P2 波面数学", OLD,
 run("editor/EngineP2SelfTest.cpp → P2 聚合自检入口", OLD,
     with_change("editor/EngineP2SelfTest.cpp"),
     want={"verify_engine_p2", "verify_i18n_coverage"})
+# 2026-11-13（成熟度审视 P3）：新建能力文件的归属。
+# ⚠ want 是**精确等价**。三处必须如实并列既有 owner：
+#   · engine/render/** 的三个新模块进了 RENDER_MODULES（F 组全覆盖要求），
+#     因此除 P3 自身外还会触发 verify_collision_play 泄漏门；
+#   · engine/animation/** 已被四个既有用例认领；
+#   · assetio/** 已被 verify_vmesh 认领；
+#   · editor/*.cpp 一律进 verify_i18n_coverage。
+# 少写任何一个 fixture 就会红 —— 这正是这张表要保证的事。
+run("engine/render/ColorVolume.cpp → P3 色彩体积契约", OLD,
+    with_change("engine/render/ColorVolume.cpp"),
+    want={"verify_engine_p3", "verify_collision_play"})
+run("engine/render/SkinningLod.cpp → P3 蒙皮 LOD 契约", OLD,
+    with_change("engine/render/SkinningLod.cpp"),
+    want={"verify_engine_p3", "verify_collision_play"})
+run("engine/animation/LiveLink.cpp → P3 LiveLink 帧契约", OLD,
+    with_change("engine/animation/LiveLink.cpp"),
+    want={"verify_engine_p3", "verify_anim_runtime",
+          "verify_character_import", "verify_player_character"})
+run("engine/animation/AnimGraphCanvas.cpp → P3 动画画布", OLD,
+    with_change("engine/animation/AnimGraphCanvas.cpp"),
+    want={"verify_engine_p3", "verify_anim_runtime",
+          "verify_character_import", "verify_player_character"})
+run("assetio/Reimport.cpp → P3 增量重导入规划", OLD,
+    with_change("assetio/Reimport.cpp"),
+    want={"verify_engine_p3", "verify_vmesh"})
+run("editor/EngineP3SelfTest.cpp → P3 聚合自检入口", OLD,
+    with_change("editor/EngineP3SelfTest.cpp"),
+    want={"verify_engine_p3", "verify_i18n_coverage"})
+run("tools/verify_engine_p3.py → P3 验证脚本自身", OLD,
+    with_change("tools/verify_engine_p3.py"),
+    want={"verify_engine_p3"})
 # 2026-10-27（#316）：批量数学（`editor/MultiEditMath.h`）—— 一个**纯函数**头，
 # 只被 GizmoController 与 InspectorPanel 两处共用，所以 owner 应该**只有**
 # verify_multiselect（外加扫字面量的 i18n 覆盖面）。

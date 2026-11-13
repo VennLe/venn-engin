@@ -6076,8 +6076,25 @@ void Renderer::updateSkinning(scene::Scene& scene, bool resetOffset) {
                 return;
             }
 
-            std::memcpy(static_cast<glm::mat4*>(frame.jointMapped) + offset,
-                        sk.jointMatrices.data(), n * sizeof(glm::mat4));
+            // ---- P3 · coarseBoneCap 渲染侧上传裁剪（默认关闭）--------
+            // `m_skinBoneCap == 0` 时这个 if 整个不成立，走的是**原来
+            // 那一行 memcpy**，一个字节都没变 —— 老场景逐位不变。
+            // 开启后只覆盖 [0, cap) 这段连续前缀；尾段留在 SSBO 里保持
+            // 上一帧内容（远处角色本来就在 URO 冻结姿势）。jointBase、
+            // 数组长度、shader 采样方式全部不变，所以不需要改资产里的
+            // 顶点 jointIndex —— 这正是"不压缩 palette"这条边界的价值。
+            if (m_skinBoneCap > 0 && m_skinBoneCap < n) {
+                int first = 0, last = n;
+                render::activeJointRange(n, m_skinBoneCap, first, last);
+                std::memcpy(static_cast<glm::mat4*>(frame.jointMapped) +
+                                offset + first,
+                            sk.jointMatrices.data() + first,
+                            (last - first) * sizeof(glm::mat4));
+                render::noteSkinningUpload(m_skinLodStats, n, first, last);
+            } else {
+                std::memcpy(static_cast<glm::mat4*>(frame.jointMapped) + offset,
+                            sk.jointMatrices.data(), n * sizeof(glm::mat4));
+            }
 
             // 逐实体记录 jointBase。只在**变化时**打日志：time 每帧都变，
             // 每帧刷会把别的锚点淹掉；而"多实例两两不等"这件事只需要看到

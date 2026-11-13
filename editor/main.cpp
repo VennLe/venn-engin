@@ -30,6 +30,7 @@
 #include "EngineCommandSelfTest.h"   // P0：纯 CPU 协议自检
 #include "EngineP1SelfTest.h"        // P1：成熟度自检聚合
 #include "EngineP2SelfTest.h"        // P2：功能大块自检聚合
+#include "EngineP3SelfTest.h"        // P3：高级能力自检聚合
 #include "LayoutSelfTest.h"
 #include "MultiSelectSelfTest.h"
 
@@ -80,6 +81,11 @@ int main(int argc, char** argv) {
     // 网络（loopback）/ 复制契约。CTest 的 `engine.p2_selftest`。
     if (std::getenv("MYVK_P2_SELFTEST") != nullptr) {
         return editor::runEngineP2SelfTest();
+    }
+    // P3 聚合自检：色彩体积 / 立体 / 蒙皮 LOD / Motion Matching /
+    // LiveLink / 动画画布 / 增量重导入。CTest 的 `engine.p3_selftest`。
+    if (std::getenv("MYVK_P3_SELFTEST") != nullptr) {
+        return editor::runEngineP3SelfTest();
     }
 
     // ---- P0-9：argv 契约 ----

@@ -643,6 +643,13 @@ ALLOW_EXACT = {
     # 行为，UI 上不存在也不该存在。net.info 的 loopbackSelfTest 提示串
     # 与 EngineP2SelfTest.h 的注释也会让它被扫到，所以按名称整条豁免。
     "MYVK_P2_SELFTEST",
+
+    # ---------------- P3 清欠（2026-11-13）-------------------------------
+    # 成熟度审视 P3 的七模块纯 CPU 自检入口：CTest `engine.p3_selftest`
+    # 与 tools/verify_engine_p3.py 用；不开窗、不建 Vulkan、不改运行时
+    # 行为。p3.scope / *.info 命令的说明串与 EngineP3SelfTest.h 的注释
+    # 也会让这个 env 名被扫到，所以按名称整条豁免（与 P2 同一口径）。
+    "MYVK_P3_SELFTEST",
 }
 # ③ 诊断 dump（`*_DBG`）。`*_DUMP` 同义：只打日志、不改行为，
 #    与 `MYVK_PHYS_DUMP=<N>`（每 N 帧一行 `PHYS-BODY`）是同一类。

@@ -18,7 +18,9 @@
 #include "EditorApp.h"
 #include "EditorContext.h"
 #include "assets/AssetBudget.h"
-#include "core/JobSystem.h"   // P2：job.stats 观测面
+#include "core/JobSystem.h"       // P2：job.stats 观测面
+#include "animation/LiveLink.h"   // P3：只读观测面的常量
+#include "render/SkinningLod.h"   // P3：只读观测面的常量
 
 #include "core/CrashHandler.h"
 #include "core/Logger.h"
@@ -1040,6 +1042,136 @@ void registerAgentCoreCommands() {
             r.data["scope"] =
                 "transport + replication contract only; session/reliability "
                 "are deferred (see engine_p2_delivery doc)";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ============================================================
+    // P3 只读观测面（2026-11-13）
+    //
+    // 审计 §3 的核心结论是「能力没有被契约化」：AI 连问一句"引擎有
+    // 没有这个能力、边界到哪"都只能靠读代码。下面 6 条命令全部
+    // `CmdPermission::Read`、不碰运行时状态、不返回假成功；每项都
+    // 如实写明 deferred 的部分，避免把"契约层"当成"功能已全通"。
+    // ============================================================
+    {
+        auto c = base("p3.scope", "Engine",
+                      "Maturity P3 capability surface: seven landed CPU "
+                      "contracts and the explicitly deferred scope. "
+                      "Read-only.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            CmdResult r = CmdResult::success("P3 scope");
+            r.data["delivered"] =
+                "ColorVolume,Stereo,SkinningLod,MotionMatching,LiveLink,"
+                "AnimGraphCanvas,Reimport";
+            r.data["modules"] = 7;
+            r.data["deferred"] =
+                "pluginTemplateMarket,autoUpdate,OpenXRRuntime,"
+                "Hdr10Swapchain,GpuWaterRendering";
+            r.data["deferredReason"] =
+                "engine_maturity_audit section 6 and launcher_roadmap "
+                "section 9 explicitly exclude plugin/template market and "
+                "auto-update; runtime wiring is recorded in "
+                "docs/engine_p3_delivery_2026-11-13.md";
+            r.data["selftest"] = "MYVK_P3_SELFTEST=1";
+            r.data["optIn"] = true;
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+    {
+        auto c = base("render.color.info", "Render",
+                      "P3 color volume contract: primaries, transfer curves, "
+                      "HDR10 static metadata and output capability "
+                      "negotiation. Read-only; does not touch the swapchain.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            CmdResult r = CmdResult::success("color volume");
+            r.data["primaries"] = "BT.709,BT.2020,Display-P3";
+            r.data["transfers"] = "sRGB,PQ/ST2084,Linear";
+            r.data["hdr10Metadata"] = "MaxCLL,MaxFALL,mastering primaries";
+            r.data["hdr10Swapchain"] = "deferred";
+            r.data["scope"] =
+                "CPU color math + negotiation only; "
+                "VK_EXT_hdr_metadata / HDR10 surface creation deferred";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+    {
+        auto c = base("render.stereo.info", "Render",
+                      "P3 stereo contract: eye views, off-axis projection, "
+                      "viewport split, multiview index mapping and XR axis "
+                      "conversion. Read-only; no HMD session is opened.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            CmdResult r = CmdResult::success("stereo contract");
+            r.data["layouts"] = "SideBySide,TopBottom,Multiview";
+            r.data["ipdAxis"] = "head local +X";
+            r.data["xrToEngine"] = "Y-up -> Z-up (rotate +90deg about X)";
+            r.data["openXRRuntime"] = "deferred";
+            r.data["scope"] =
+                "geometry + viewport contract only; session/swapchain/"
+                "VK_KHR_multiview device wiring deferred";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+    {
+        auto c = base("render.skinninglod.info", "Render",
+                      "P3 coarseBoneCap render-side upload clipping status. "
+                      "Read-only; reports the default and the wiring point.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            CmdResult r = CmdResult::success("skinning LOD");
+            r.data["wiredInto"] = "Renderer::updateSkinning";
+            r.data["defaultCap"] = 0;
+            r.data["optIn"] = "Renderer::setSkinningBoneCap(int)";
+            r.data["jointMatrixBytes"] =
+                static_cast<int>(render::kJointMatrixBytes);
+            r.data["scope"] =
+                "partial SSBO upload of the active prefix; joint palette "
+                "and vertex joint indices are NOT rewritten, palette "
+                "compression is deferred";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+    {
+        auto c = base("anim.motion.info", "Animation",
+                      "P3 animation contracts: motion matching, Live Link "
+                      "frames and the anim graph canvas. Read-only; no clip "
+                      "is evaluated and no socket is opened.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            CmdResult r = CmdResult::success("animation P3 contracts");
+            r.data["motionMatching"] =
+                "weighted feature cost + deterministic nearest frame + "
+                "critically damped inertialization";
+            r.data["liveLinkPacketVersion"] =
+                static_cast<int>(animation::kLiveLinkVersion);
+            r.data["liveLinkHeaderBytes"] =
+                animation::kLiveLinkHeaderBytes;
+            r.data["canvas"] =
+                "validation (cycle/port/type) + layered auto-layout + JSON";
+            r.data["scope"] =
+                "CPU contracts only; runtime AnimatorSystem wiring, motion "
+                "database baking and real LiveLink transport deferred";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+    {
+        auto c = base("asset.reimport.info", "Asset",
+                      "P3 incremental FBX reimport planning contract: "
+                      "content fingerprint, reverse dependency propagation "
+                      "and stable asset IDs. Read-only; never re-bakes.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            CmdResult r = CmdResult::success("reimport planner");
+            r.data["dryRunDefault"] = true;
+            r.data["stableAssetId"] = "derived from normalized path only";
+            r.data["preserves"] = ".vmeta overrides";
+            r.data["hash"] = "FNV-1a 64";
+            r.data["scope"] =
+                "planning + filesystem scan adapter only; actual ufbx "
+                "re-bake, AssetC command and editor hot reload deferred";
             return r;
         };
         addCmd(reg, std::move(c));

@@ -1357,6 +1357,7 @@ if(BUILD_TESTING AND NOT VENN_SHIPPING AND TARGET VennEditor)
         "engine.crash_handler|MYVK_CRASH_TEST=1|CRASH-TOTAL"
         "engine.p1_selftest|MYVK_P1_SELFTEST=1|P1-TOTAL"
         "engine.p2_selftest|MYVK_P2_SELFTEST=1|P2-TOTAL"
+        "engine.p3_selftest|MYVK_P3_SELFTEST=1|P3-TOTAL"
     )
     foreach(_case IN LISTS VENN_CTEST_CASES)
         string(REPLACE "|" ";" _parts "${_case}")

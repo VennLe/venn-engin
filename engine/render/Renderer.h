@@ -103,6 +103,7 @@
 #include "assets/Texture.h"
 #include "assets/Material.h"
 #include "assets/Lod.h"
+#include "render/SkinningLod.h"   // P3：coarseBoneCap 渲染侧上传裁剪
 #include "ecs/Entity.h"
 #include "scene/Light.h"
 
@@ -222,6 +223,19 @@ public:
 
     void init();  // 创建全部 Vulkan 资源
     void drawFrame(scene::Scene& scene);
+
+    // ---- P3 · coarseBoneCap 渲染侧上传裁剪（默认关闭）----------------
+    // 0 = 完全走原来的全量 memcpy，逐位不变。>0 时每个蒙皮网格只上传
+    // [0, cap) 这段连续 joint，尾段留在 SSBO 里保持上一帧内容。
+    // 与动画侧 `AnimLodConfig::coarseBoneCap` 同一个语义、同一个单位。
+    void setSkinningBoneCap(int cap) { m_skinBoneCap = cap > 0 ? cap : 0; }
+    int skinningBoneCap() const { return m_skinBoneCap; }
+    const render::SkinningLodStats& skinningLodStats() const {
+        return m_skinLodStats;
+    }
+    void resetSkinningLodStats() {
+        render::resetSkinningLodStats(m_skinLodStats);
+    }
 
     // 资源上下文（供 AssetManager 创建 GPU 资源）
     assets::TextureContext textureContext();
@@ -1763,6 +1777,11 @@ private:
     // 逐组件（`SkinnedMeshComponent::jointBase`）。这里只剩"本帧已写入
     // 骨骼 SSBO 的关节矩阵总数"（主场景 + 预览场景累加），用于算下标。
     uint32_t m_skinJointOffset = 0;
+
+    // P3 · coarseBoneCap：0 = 关闭。只有显式 setSkinningBoneCap() 才启用，
+    // 因此既有场景、既有 211 个 verify 用例全部走零分支原路径。
+    int m_skinBoneCap = 0;
+    render::SkinningLodStats m_skinLodStats;
 
     // ================= GPU 形变（§15）=================
     //

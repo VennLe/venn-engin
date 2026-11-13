@@ -27,7 +27,20 @@
 > 实测 `MYVK_P2_SELFTEST=1` 九模块 144 条判据全绿且连跑三次逐位一致、
 > CTest 5/5、`verify_engine_p2.py` 四组全绿、特性闸门与回归映射表 PASS、
 > P0/P1 复跑无回归。落地明细、本轮修掉的 8 个真 bug、已知边界与顺延项见
-> **`docs/engine_p2_delivery_2026-11-13.md`**；**P3 仍按本文分级**。
+> **`docs/engine_p2_delivery_2026-11-13.md`**；**P3 仍按本文分级**（这是
+> 2026-11-13 P2 收尾当时的状态记录，P3 的后续处置见下一段）。
+>
+> **状态指针（2026-11-13 再追加）：§4 的 P3 已交付**——九项里**七块落地**
+> （ColorVolume / Stereo / SkinningLod / MotionMatching / LiveLink /
+> AnimGraphCanvas / assetio::Reimport），**两块按范围纪律明确不做**
+> （插件与模板市场、自动更新：本文 §6 与 `docs/launcher_roadmap.md` §9
+> 白纸黑字列为「不做」，本轮不写空壳、不假装有这层能力）。
+> `coarseBoneCap` 是**真接线**到 `Renderer::updateSkinning()` 的部分 SSBO
+> 上传，默认 cap=0 时走原路径逐位不变。实测 `MYVK_P3_SELFTEST=1` 七模块
+> 161 条判据全绿、`CTest 6/6`、`verify_engine_p3.py` 四组全绿、特性闸门
+> 与回归映射表 PASS、命令表新增 6 条只读观测命令。落地明细、本轮修掉的
+> 3 类真 bug、契约层与 runtime 的边界、以及 §6 范围冲突的裁定过程见
+> **`docs/engine_p3_delivery_2026-11-13.md`**。
 >
 > 与既有文档的分工：
 > - `usability_2026-11-03.md` = 可上手性体检（**列出了现象**）
