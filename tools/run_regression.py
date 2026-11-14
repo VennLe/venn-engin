@@ -77,7 +77,10 @@ LOG_DIR = os.path.join(os.path.dirname(ROOT), "_venn_verify", "_regression")
 CACHE_PATH = os.path.join(LOG_DIR, "_cache.json")
 # P-13：断点续跑的进度文件。只由「完整 DEFAULT 轮」写，显式点名 / 分片轮不写，
 # 免得把一轮的完整进度覆盖成一小片。
-PROGRESS_PATH = os.path.join(LOG_DIR, "_progress.json")
+# P-17：允许 `MYVK_PROGRESS_PATH` 覆盖，`--self-test` 才能用真子进程验证
+# 「没有 progress 时 --resume-from 只跑断点之后」，而不去碰真实进度文件。
+PROGRESS_PATH = (os.environ.get("MYVK_PROGRESS_PATH")
+                 or os.path.join(LOG_DIR, "_progress.json"))
 # 产物目录：exe + 被拷过去的 shader/材质/模型/场景
 BIN_DIR = os.path.join(ROOT, "build", "bin")
 TOOLS_DIR = os.path.join(ROOT, "tools")
@@ -4106,18 +4109,20 @@ def kill_process_tree(p):
 
 
 def run_case(cmd, *, timeout_s, heartbeat_s, name, idx, total, live=False,
-             cwd=None):
+             cwd=None, env=None):
     """跑一个用例 → (rc, out, timed_out, seconds, beats)。
 
     与旧 `subprocess.run` 的差别：
       * 单例有上限，超时杀进程树；
       * stdout 由后台线程逐行收，主线程按 heartbeat_s 打进度（都 flush）；
       * 输出仍完整返回，落盘 / 判定 / --tail 的行为不变。
+    `env` 只给自检用（造一个「没有 progress」的子进程环境），默认继承父进程。
     """
     t0 = time.time()
     p = subprocess.Popen(cmd, cwd=cwd or ROOT, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True,
-                         encoding="utf-8", errors="replace", bufsize=1)
+                         encoding="utf-8", errors="replace", bufsize=1,
+                         env=env)
     lines = []
 
     def reader():
@@ -4264,6 +4269,45 @@ def run_runner_self_test():
     except ValueError:
         ck(True, "断点名不在清单里被拒")
 
+    print("-- P-17：main 必须真的按 active 跑 --")
+
+    def covers(namelist, act, car, skp):
+        """三分法：沿用旧结论 ∪ 显式跳过 ∪ 本轮实跑 == 整份清单（分母守恒）。"""
+        return set(namelist) == ({r[0] for r in car} | set(skp) | set(act))
+
+    act_np, car_np, skp_np, _w_np = plan_resume(ns, "c", None)
+    ck(act_np == ["verify_c", "verify_d", "verify_e"] and not car_np,
+       "没有 progress：active 只含断点及之后（断点前不重跑）")
+    ck(not (set(ns[:2]) & set(act_np)),
+       "没有 progress：断点前用例不在 active（不会被重跑）")
+    act_m, car_m, skp_m, _w_m = plan_resume(ns, "c", prog_missing,
+                                            digest_now="abc")
+    ck(covers(ns, act_m, car_m, skp_m), "三分法覆盖整份清单（断点前缺记录）")
+
+    # 真子进程：把 PROGRESS_PATH 指到一个**不存在**的文件，--plan 干跑。
+    # 这一步是 P-17 的回归闸门 —— 缺陷正是「没有 progress 时 active 被丢弃、
+    # 主循环把断点前的用例全部重跑」，纯函数测不出来，必须看 main 的真实行为。
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        env = dict(os.environ)
+        absent = os.path.join(td, "absent_progress.json")
+        env["MYVK_PROGRESS_PATH"] = absent
+        rf = "verify_water"
+        want = DEFAULT[DEFAULT.index(rf):]
+        rc_p, out_p, tp, _sp, _bp = run_case(
+            [sys.executable, os.path.abspath(__file__), "--all", "--no-cache",
+             "--resume-from", rf, "--plan"],
+            timeout_s=180.0, heartbeat_s=0, name="verify_selftest_plan",
+            idx=1, total=1, env=env)
+        ck(not tp and rc_p == 0, "--plan 干跑 rc=0（不执行用例）")
+        ck("本轮实跑 %d 例" % len(want) in out_p,
+           "缺 progress 的 --resume-from 只跑断点之后 %d 例（不是全量 %d 例）"
+           % (len(want), len(DEFAULT)))
+        ck(("首例：%s" % rf) in out_p,
+           "首例正是断点 %s（断点前 %d 例没有重跑）"
+           % (rf, DEFAULT.index(rf)))
+        ck(not os.path.exists(absent), "--plan 不写 progress 文件")
+
     print("-- 心跳（2.4s 子进程 / 1s 一次） --")
     cmd_hb = [sys.executable, "-c",
               "import time; print('hb start', flush=True); time.sleep(2.4); "
@@ -4364,6 +4408,8 @@ def main():
                     help="实时转发用例 stdout（默认只在失败后打 --tail）")
     ap.add_argument("--self-test", action="store_true",
                     help="只跑 runner 自身纯 CPU 自检，不跑任何用例")
+    ap.add_argument("--plan", action="store_true",
+                    help="干跑：只打印续跑规划（跑哪几例 / 合并几例），一例不跑")
     args = ap.parse_args()
 
     if args.self_test:
@@ -4461,18 +4507,67 @@ def main():
     write_progress = not explicit and not args.batch
     prog = load_progress() if args.resume_from else None
     try:
-        _active, carried_rows, timeout_skips, resume_warn = plan_resume(
+        # ⚠ P-17：`active` 必须真的喂给主循环。历史缺陷是主循环只靠
+        #   `carried` / `timeout_skip_set` 跳过，**没有 progress 时**
+        #   `plan_resume` 返回的 `active = names[index(rf):]` 被丢弃 ⇒
+        #   「从断点续跑」退化成全量重跑（对 196 例的数小时任务等于白等）。
+        active, carried_rows, timeout_skips, resume_warn = plan_resume(
             names, args.resume_from, prog,
             skip_timeout=args.skip_timeout,
             digest_now=progress_digest(cur_snap))
     except ValueError as e:
         ap.error(str(e))
+    active_set = set(active)
+    carried_names = {r[0] for r in carried_rows}
+    skip_names = set(timeout_skips)
+    # 分母守恒：断点前已有结论的（carried）、上轮 TIMEOUT 显式跳过的、
+    # 本轮要跑的，三者必须覆盖整份清单。缺一个就说明规划逻辑有洞，
+    # 宁可当场停，也别跑出一轮分母对不上的结论。
+    # ⚠ 只在「有 progress」时成立：没有 progress 时断点前的用例本来就没有结论，
+    #   plan_resume 的语义是「只跑断点之后」，它们不进本轮分母（rows 里没有），
+    #   这里不能把它们判成漏跑。
+    if prog:
+        uncovered = [n for n in names
+                     if n not in carried_names and n not in skip_names
+                     and n not in active_set]
+        if uncovered:
+            ap.error("续跑规划未覆盖 %d 例（%s）：既不沿用旧结论也不在本轮执行"
+                     % (len(uncovered), ", ".join(uncovered[:8])))
+    elif args.resume_from and active:
+        print("  ⚠ 断点前 %d 例没有 progress 记录，本轮不并入分母"
+              "（只对实跑部分下结论）" % (names.index(active[0])), flush=True)
     for w in resume_warn:
         print("  ⚠ " + w, flush=True)
     if args.resume_from:
         print("断点续跑：从 %s 起，合并断点前 %d 例结论，跳过上轮 TIMEOUT %d 例"
               % (args.resume_from, len(carried_rows), len(timeout_skips)),
               flush=True)
+        # 断点之后到底还剩多少例，必须在开跑前说清楚 —— 这正是 P-17 里
+        # 「以为在续跑、其实在重跑」最容易踩的地方。
+        print("本轮实跑 %d 例 / 合并旧结论 %d 例 / 清单共 %d 例"
+              % (len(active), len(carried_rows), len(names)), flush=True)
+        if active:
+            print("  首例：%s（#%d） 末例：%s（#%d）"
+                  % (active[0], names.index(active[0]) + 1,
+                     active[-1], names.index(active[-1]) + 1), flush=True)
+    if args.plan:
+        # 干跑：只把规划摊开给人看，一例都不跑、也不写 progress。
+        # 用途：几小时的任务开跑前先确认「断点认到了吗 / 只剩多少例」。
+        print("\n== 续跑规划（--plan 干跑，未执行任何用例） ==")
+        print("  清单 %d 例 / 本轮实跑 %d 例 / 合并旧结论 %d 例 / 跳过 TIMEOUT %d 例"
+              % (len(names), len(active), len(carried_rows), len(timeout_skips)))
+        print("  进度文件：%s（%s）"
+              % (PROGRESS_PATH,
+                 "存在" if prog else "不存在 → --resume-from 只能从断点起跑"))
+        for n in active[:5]:
+            print("    · %s（#%d）" % (n, names.index(n) + 1))
+        if len(active) > 10:
+            print("    · …… 中间 %d 例 ……" % (len(active) - 10))
+        for n in active[-5:] if len(active) > 5 else []:
+            print("    · %s（#%d）" % (n, names.index(n) + 1))
+        print("结果: PASS")
+        return 0
+
     cur_progress = {
         "run_id": (prog or {}).get("run_id") or time.strftime("%Y%m%d-%H%M%S"),
         "started_at": ((prog or {}).get("started_at") or
@@ -4498,6 +4593,10 @@ def main():
             rows.append((n, None, "SKIP", ""))
             print("%-26s SKIP  (上一轮 TIMEOUT，--skip-timeout 显式跳过)"
                   % n, flush=True)
+            continue
+        # P-17 的正题：plan_resume 说「不在本轮实跑集合里」的，一例都不许跑。
+        # 缺 progress 的续跑就是靠这一句才不会把断点前的用例全部重来一遍。
+        if n not in active_set:
             continue
         path = os.path.join(TOOLS_DIR, n + ".py")
         if not os.path.exists(path):
