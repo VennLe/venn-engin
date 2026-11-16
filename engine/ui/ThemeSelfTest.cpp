@@ -9,6 +9,10 @@
 
 #include "core/Logger.h"
 #include "ui/ImGuiTheme.h"
+#include "ui/UiContrast.h"   // P2-⑤：WCAG 对比度量化（独立 CONTRAST-* 锚点）
+#include "ui/UiMetrics.h"    // P2-①：版式度量 token（独立 METRICS-* 锚点）
+#include "ui/UiViewportConfig.h" // P2-③：多视口配置（独立 VPORT-* 锚点）
+#include "ui/UiFocusOrder.h"     // P2-④：焦点序数据层（独立 UIFOCUS-* 锚点）
 
 #include <cmath>
 #include <string>
@@ -227,7 +231,14 @@ int runThemeSelfTest() {
     groupApply();
 
     VK_LOG_INFO("THEME-TOTAL pass=%d fail=%d", g_pass, g_fail);
-    return g_fail;
+
+    // P2-⑤：对比度是独立的第二组输出，不并入 THEME-TOTAL 的历史计数
+    //（那会让所有按 pass= 数字断言的脚本立刻红）。公式错会让本 suite 返回非零。
+    const int contrastFail = contrast::runSelfTest();
+    const int metricsFail = runMetricsSelfTest();
+    const int viewportFail = runViewportConfigSelfTest();
+    const int focusFail = runFocusOrderSelfTest();
+    return g_fail + contrastFail + metricsFail + viewportFail + focusFail;
 }
 
 } // namespace ui

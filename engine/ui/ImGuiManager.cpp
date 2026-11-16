@@ -1,5 +1,8 @@
 #include "ui/ImGuiManager.h"
 #include "ui/ImGuiTheme.h"
+#include "ui/UiMetrics.h"      // P2-①：版式密度 token
+#include "ui/UiViewportConfig.h" // P2-③：多显示器 viewports（默认关闭）
+#include "ui/UiFocusOrder.h"     // P2-④：显式焦点序数据层（默认禁用）
 #include "rhi/Instance.h"
 #include "rhi/Device.h"
 #include "rhi/VulkanCommon.h"
@@ -91,6 +94,30 @@ void ImGuiManager::init(GLFWwindow* window, rhi::Instance& instance,
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    // ---- P2-③ 多显示器 viewports：配置层 + 能力探测，默认关闭 ----
+    // 当前 ImGui 分支没有 viewports API（编译实测）；P0 纪律不换 docking 分支。
+    // 请求开启时如实报告并回落关闭，io.ConfigFlags 一个位都不动。
+    setViewportConfig(viewportConfigFromEnv());
+    if (viewportConfig().enabled && !viewportsApiAvailable()) {
+        ViewportConfig off = viewportConfig();
+        off.enabled = false;
+        setViewportConfig(off);
+        VK_LOG_INFO("VPORT-UNSUPPORTED requested=1 "
+                    "reason=imgui_branch_has_no_viewports_api");
+    }
+
+    // ---- P2-① 版式密度 token：默认 default 逐字等于旧硬编码 ----
+    if (const char* d = std::getenv("MYVK_EDITOR_UI_DENSITY")) {
+        setDensity(densityFromName(d));
+        VK_LOG_INFO("UI-METRICS density=%s via=env",
+                    densityName(currentDensity()));
+    }
+
+    // ---- P2-④ 焦点序数据层：默认禁用，保持 ImGui 声明序 ----
+    initFocusOrderFromEnv();
+    if (focusOrderEnabled())
+        VK_LOG_INFO("UI-FOCUS-ORDER enabled=1 source=env");
 
     // ---- 自动化跑：imgui.ini 一并不读也不写 ----
     // 编辑器把**浮动面板**（角色窗口 / Preferences / Stats…）的 Pos/Size 交给

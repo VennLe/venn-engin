@@ -1299,3 +1299,84 @@ A2/A3/A4 仍只是方案，未实施。
   覆写，已 `git checkout --` 还原，不混进提交（延续 §10.2 的纪律）。
 - P2（设计系统 token 化、字体与本地化闭环、多显示器）与 A2/A3/A4 回归改进路线均未动；
   `component.set` 字段表目前仅 6 行，Hierarchy 树虚拟化顺延。
+  （此为 P1 交付当时的真实状态；UI 架构 P2 已在第四轮交付，见 §14。A2/A3/A4 仍未动。）
+
+---
+
+## 14 · P2 阶段落地：UI 架构五项（2026-11-17 第四轮）
+
+> 交付主文档：`docs/ui_arch_p2_delivery_2026-11-17.md`。本节只记回归口径与影响面结论。
+
+### 14.1 范围澄清
+
+本轮是 **UI 架构 P2**（设计系统 token / 字体本地化闭环 / 多显示器 viewports /
+Tab 序焦点环 / 对比度 ≥4.5），不是 `engine_optimization_plan_2026-11-17.md` §4 的
+「回归改进 P2」（真候选复筛 / 结果分档 / DPI 平台 SKIP）。后者仍未实施。
+
+### 14.2 交付与验收
+
+| 验证 | 结果 |
+| --- | --- |
+| `tools/verify_p2_ui_arch.py` 专项（A~F 六组） | **`P2-UI-TOTAL pass=42 fail=0`** |
+| `tools/check_font_coverage.py` 静态闸门 | **`FONTCOV-TOTAL pass=15 fail=0`** |
+| `Game.exe --selftest theme` | `THEME 22/0`（历史计数未变）、`METRICS 22/0`、`CONTRAST 12/0 low=19`、`VPORT 6/0`、`UIFOCUS 9/0` |
+| Editor `--selftest=all` | **`EDITOR-SELFTEST-TOTAL suites=17 pass=17 fail=0`** |
+| CTest | **`100% tests passed out of 8`** |
+| 编译 | `BUILD_RC=0`（未改 CMake；12 步增量 + 32 步全目标重链） |
+| 工具闸门 | 组件表 29 项 / 回归映射 / 特性面（50 特性 0 裸 env）/ runner 38/38 全 PASS |
+
+**修掉一条基线真红**：`verify_ui2` 的「词典非 ASCII 都在图集里」缺 13 字，
+根因是词典增长后没重生成产物（2026-10 同类事故复现）。重生成图集
+**1328 → 1341 字形**并同步 `build/bin` 副本后，**单跑 `verify_ui2` 由 FAIL 转 PASS**
+（本轮 14 例复筛里同样 PASS 112.2s）。新增秒级静态闸门把该断言前移到 CI。
+
+### 14.3 影响面定点复筛：14 例（11/14 PASS）
+
+命令：`run_regression.py --no-cache --timeout 300 <14 个显式用例名>`，
+显式点名不写 `_progress.json`。日志 `p2_spotcheck.log`。
+
+| 用例 | 结果 | 定性 |
+| --- | --- | --- |
+| `theme_language` | PASS 59.8s | |
+| `theme_anime` | PASS 21.0s | |
+| `ui2` | **PASS 112.2s** | **本轮从基线红转绿**（字形覆盖修复） |
+| `hud` | PASS 25.5s | `UI2-FOCUS` 判据未动 |
+| `ui_actions` | PASS 20.1s | |
+| `inspector` | PASS 8.0s | |
+| `inspector_tabs` | FAIL 68.1s | `两次独立运行 object 页逐像素一致 差异 8828`；**单跑复验 PASS 72.6s**（`runs/20261117-040601-51564`）⇒ 既有双跑确定性抖动（A4 家族），非 P2 引入 |
+| `material_chips` | PASS 22.6s | |
+| `content_browser` | FAIL 55.6s | `verify_asset_drag (Hierarchy)`，§9.3 / #62 既有红 |
+| `command_palette` | PASS 13.8s | |
+| `viewport` | FAIL 139.0s | `V3b` 参考 `[149.45 158.92 173.71]` vs `[198.46 208.10 215.67]`，最大通道差 **49.185**，与 §10.6 #67 逐字一致 ⇒ 基线过时 |
+| `viewport_bar` | PASS 102.2s | |
+| `editor_defaults` | PASS 8.5s | |
+| `engine_p0` | PASS 4.5s | 新增专项脚本未触发 C/⑤（不含 `VK-AGENT` 字面量） |
+
+**净结论**：3 条红中 2 条与 196 例基线逐字一致，1 条单跑转绿；
+加上单跑复验后 **12/14 PASS**。没有「基线 PASS → 本轮稳定 FAIL」的用例。
+
+### 14.4 过程中抓到的真问题
+
+- **P2-编译**：初版 `UiViewportConfig.h` 引用当前 ImGui 分支不存在
+  `ImGuiConfigFlags_ViewportsEnable` / `UpdatePlatformWindows` /
+  `RenderPlatformWindowsDefault`，`BUILD_RC=1`。按 P0「不换 docking 分支」纪律
+  改为能力探测 + 如实报告（`VPORT-UNSUPPORTED`），重编转绿，
+  并把「不得引用这些符号」写进专项 A 组。
+- **P2-产物**：只更新仓库里的 SDF 图集不够——运行时读 `build/bin/assets/ui/fonts/`
+  副本，导致 `UI2-FONT glyphs=1328` 与仓库 JSON `1341` 不一致的新红。
+  同步构建副本后转绿。
+- **P2-验收建模（脚本自身，两处）**：opt-in env 实际在各自 header 读，
+  脚本却只在 `ImGuiManager.cpp` 找；静态扫描把**注释里**提到的 API 名误判为
+  代码引用。两处修脚本不修代码，与 P-24 同类。
+
+### 14.5 口径与明确没做的
+
+- ⚠ **没有跑全量 `--all`、没有续跑**。`149 PASS / 47 FAIL` 仍是**改动前**那一轮的
+  唯一权威结论；本轮改了 `engine/ui/`、`assets/ui/fonts/`、`tools/`、文档，
+  `src_digest` 已变化，旧 `_progress.json` 不能与当前源码合并。14.3 只是影响面
+  定点复筛，**不是全量结论**。
+- 没有改任何 `verify_*.py` 判据、没有改 196 例 `DEFAULT`、没有调阈值，
+  没有改主题颜色（对比度 19 处低对比只报告不判红，整改需连带重算像素基线）。
+- **没做的**：多视口渲染（当前 ImGui 分支无 API，需换分支）、逐面板 Tab 拦截、
+  多页 SDF 图集（单页利用率 74.1%，闸门已留预警）、对比度整改、
+  A2/A3/A4 与构建增量性。

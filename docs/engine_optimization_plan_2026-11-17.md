@@ -518,9 +518,38 @@ P0 三项。这一轮的定位是**补抽象层，不是补功能**：引擎不�
   （`layout_drag` D1 / `content_browser` / `viewport` V3b / `mesh_params` R1 / `ui2`），
   1 条本轮自引入的 P-26（`verify_engine_p0` C/⑤ 登记表漏登）修复后单跑转绿 → 等价 12/17，
   **没有「基线 PASS → 本轮 FAIL」的用例**。
-- **没做的**：A2/A3/A4、§3.11 构建增量性、UI 架构 P2 一律未动；
+- **没做的**：A2/A3/A4、§3.11 构建增量性仍未动；UI 架构 P2 已于后续交付（见 §9）；
   **没有跑全量 `--all`、没有续跑**，`149/196` 仍是改动前那轮的唯一权威结论，
   旧 `_progress.json` 指纹已不能与当前源码合并。
+
+---
+
+## 9 · P2 阶段落地：UI 架构五项（2026-11-17 第四轮）
+
+> 主交付：`docs/ui_arch_p2_delivery_2026-11-17.md`；回归口径：
+> `docs/full_regression_report_2026-11-13.md` §14。
+> ⚠ 这里是 **UI 架构 P2**，不是本文 §4 的回归改进 P2（真候选复筛 / 结果分档 / DPI 平台 SKIP）。
+
+- **① 度量 token 化**：`engine/ui/UiMetrics.h` 收拢旧 `applyBaseMetrics()` 写死值，
+  `ImGuiTheme.cpp` 改表驱动；Default 档 13 个数字由自检钉死，
+  三档密度 opt-in（`MYVK_EDITOR_UI_DENSITY`），**默认零视觉变化**。
+- **② 字体与本地化闭环**：重生成 SDF 图集 **1328 → 1341 字形**，修掉
+  `verify_ui2`（「缺 13 字」）这条基线真红；新增秒级静态闸门
+  `tools/check_font_coverage.py`（15/15），把「词典 ⊆ 图集」从事后 GUI 断言前移到 CI。
+- **③ 多显示器 viewports**：编译实测**当前 ImGui 分支没有多视口 API**；
+  按 P0「不换 docking 分支」纪律，交付配置层 + 能力探测 + 如实报告
+  （`VPORT-UNSUPPORTED`），不硬接不存在的符号，默认零变化。
+- **④ Tab 序与焦点环**：`engine/ui/UiFocusOrder.h` 提供登记 / 排序 / 环形遍历数据层，
+  默认禁用、保持 ImGui 声明序；UI2 既有 `UI2-FOCUS` 判据一行未动。
+  逐面板 Tab 拦截顺延。
+- **⑤ 对比度 ≥4.5**：`engine/ui/UiContrast.h` 实现 WCAG 2.1 公式与全主题测量，
+  独立输出 `CONTRAST-*`（不并入 `THEME-TOTAL`）。**不改任何颜色**，
+  19 处低对比只报告（`low=19`），整改需连带重算像素基线。
+- **验收**：专项 `P2-UI-TOTAL 42/42`、字形闸门 15/15、`Game.exe --selftest theme`
+  五组全绿、`Editor --selftest=all 17/17`、CTest `8/8`、`BUILD_RC=0`、
+  `verify_ui2` 由红转绿、`verify_theme_anime` PASS；工具闸门全 PASS。
+- **没做的**：多视口渲染（需换 ImGui 分支）、逐面板焦点环、多页图集、
+  19 处低对比整改、A2/A3/A4 与构建增量性；**没有跑全量 `--all`**。
 
 ---
 
@@ -545,3 +574,9 @@ P0 三项。这一轮的定位是**补抽象层，不是补功能**：引擎不�
 | P1 影响面定点复筛（两轮） | `_regression/p1_spotcheck.log`（与重编并发，9/17）/ `_regression/p1_spotcheck2.log`（重编后，11/17） |
 | P1 回归口径与 P-26 卡片 | `docs/full_regression_report_2026-11-13.md` §13 |
 | P1 修复后 `engine_p0` 单跑 | `_regression/runs/20261117-032636-37508/verify_engine_p0.log` |
+| **UI 架构 P2 交付文档** | `docs/ui_arch_p2_delivery_2026-11-17.md` |
+| P2 专项验收 / 输出 | `tools/verify_p2_ui_arch.py` / `_regression/p2_verify.log` |
+| P2 字形覆盖闸门 | `tools/check_font_coverage.py` |
+| P2 主题自检 / 编译 | `_regression/p2_theme_selftest.log` / `build_p2_20261117b.log` / `build_p2_all_targets.log` |
+| P2 `verify_ui2` 修复前后 | `_regression/p2_ui2_after_font.log` / `p2_ui2_after_sync.log` |
+| P2 影响面定点复筛 | `_regression/p2_spotcheck.log` |

@@ -3,6 +3,7 @@
 // ============================================================
 
 #include "ui/ImGuiTheme.h"
+#include "ui/UiMetrics.h"    // P2-①：版式度量 token（默认档逐字等于旧硬编码）
 
 #include <algorithm>
 #include <cmath>
@@ -667,20 +668,23 @@ const char* kThemeNames[] = {
 // 断言要重算）。圆角与边框宽度从 ThemeMetrics 拿 —— 那两个只动窗口四个角，
 // 不动任何矩形，属于"风格"而不是"版式"。
 void applyBaseMetrics(ImGuiStyle& s, const ThemeMetrics& m) {
-    s.WindowPadding = ImVec2(10.0f, 8.0f);
-    s.FramePadding = ImVec2(9.0f, m.framePadY);
-    s.ItemSpacing = ImVec2(9.0f, 7.0f);    // 默认 8,4 → 行间透气
-    s.ItemInnerSpacing = ImVec2(7.0f, 5.0f);
-    s.CellPadding = ImVec2(7.0f, 5.0f);
-    s.IndentSpacing = 20.0f;
-    s.ScrollbarSize = 13.0f;
-    s.GrabMinSize = 11.0f;
+    // P2-①：从度量表读。Density::Default 的每个数 = 改造前原值，
+    // 由 UiMetrics.h::runMetricsSelfTest() 的 13 个锚点钉死（零视觉变化）。
+    const MetricTokens t = metricTokens(currentDensity());
+    s.WindowPadding = ImVec2(t.windowPadX, t.windowPadY);
+    s.FramePadding = ImVec2(t.framePadX, m.framePadY);
+    s.ItemSpacing = ImVec2(t.itemSpacingX, t.itemSpacingY);
+    s.ItemInnerSpacing = ImVec2(t.itemInnerSpacingX, t.itemInnerSpacingY);
+    s.CellPadding = ImVec2(t.cellPaddingX, t.cellPaddingY);
+    s.IndentSpacing = t.indentSpacing;
+    s.ScrollbarSize = t.scrollbarSize;
+    s.GrabMinSize = t.grabMinSize;
 
     s.WindowBorderSize = m.windowBorder;
     s.ChildBorderSize = m.childBorder;
     s.PopupBorderSize = m.popupBorder;
     s.FrameBorderSize = m.frameBorder;
-    s.TabBorderSize = 0.0f;
+    s.TabBorderSize = t.tabBorderSize;
 
     s.WindowRounding = m.windowRounding;
     s.ChildRounding = m.childRounding;
@@ -690,10 +694,10 @@ void applyBaseMetrics(ImGuiStyle& s, const ThemeMetrics& m) {
     s.GrabRounding = m.grabRounding;
     s.TabRounding = m.tabRounding;
 
-    s.WindowTitleAlign = ImVec2(0.02f, 0.5f);
+    s.WindowTitleAlign = ImVec2(t.windowTitleAlignX, t.windowTitleAlignY);
     s.WindowMenuButtonPosition = ImGuiDir_None;   // 面板标题左边不留折叠三角
-    s.SeparatorTextBorderSize = 1.0f;
-    s.SeparatorTextPadding = ImVec2(14.0f, 4.0f);
+    s.SeparatorTextBorderSize = t.separatorTextBorderSize;
+    s.SeparatorTextPadding = ImVec2(t.separatorTextPadX, t.separatorTextPadY);
 }
 
 int g_current = kDefaultThemeIndex;
