@@ -55,6 +55,11 @@ void printEditorHelp() {
         "  --cmd <json>        execute one JSON request\n"
         "  --readonly          deny all write commands (maxPermission=read)\n"
         "\n"
+        "Headless self-test (pure CPU: no Vulkan device, no window):\n"
+        "  --selftest[=<suite>] run one suite; no value = 'anim'\n"
+        "  --selftest=all       run all suites, print EDITOR-SELFTEST-TOTAL\n"
+        "  --list-selftests     list suites and their equivalent MYVK_* env\n"
+        "\n"
         "Info:\n"
         "  -h, --help          this help\n"
         "  --version           print version and exit\n"
@@ -93,6 +98,23 @@ EditorArgs parseEditorArgs(int argc, char** argv, uint64_t envFrames) {
         } else if (s == "--readonly") {
             // 由 EditorApp 在组装 CmdContext 时读这个 env。
             setEnvVar("MYVK_EDITOR_AGENT_READONLY", "1");
+        } else if (s == "--list-selftests") {
+            a.listSelftests = true;
+        } else if (s == "--selftest") {
+            // P-08 兼容入口：4 个动画验收脚本传的是**不带值**的
+            // `[EDITOR, "--selftest"]`，等价于 `--selftest=anim`。
+            // 也接受空格分隔的套件名，但只在下一个 token 明显不是开关时
+            // 才吃它，免得 `--selftest --frames 20` 把 --frames 当套件名。
+            a.selftest = "anim";
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                a.selftest = argv[++i];
+            }
+        } else if (s.compare(0, 11, "--selftest=") == 0) {
+            a.selftest = s.substr(11);
+            if (a.selftest.empty()) {
+                a.ok = false;
+                a.error = "--selftest= needs a suite name";
+            }
         } else if (s == "--frames") {
             std::string v;
             if (!needValue(i, "--frames", &v)) break;

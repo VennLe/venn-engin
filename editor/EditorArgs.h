@@ -6,9 +6,15 @@
 // 以前传 `--frames 20` 会照常渲染到超时且零提示，用户以为程序坏了。
 //
 // 纪律：
-//   · **env 全部保留**，argv 只是显式覆盖，211 个 verify_*.py 不改一行；
+//   · **env 全部保留**，argv 只是显式覆盖，既有 verify_*.py 不改一行；
 //   · 未知参数明确报错 + 列 --help，返回退出码 2；
 //   · 全局单例承载解析结果（EditorApp 的构造签名一个字不动）。
+//
+// ⚠ 2026-11-17 更正：上面「不改一行」当年漏了 4 个动画验收脚本 ——
+//   它们传的是 `[EDITOR, "--selftest"]`，而本文件从没接受过这个开关。
+//   P0-9 把未知参数改成报错后，这 4 例的 A 组 39 条数值自检长期空转
+//   （docs/full_regression_report_2026-11-13.md §10.3）。现在补上兼容入口，
+//   并由 CTest 的 `engine.selftest_anim` 把这条契约钉死。
 // ============================================================
 
 #include <cstdint>
@@ -25,6 +31,10 @@ struct EditorArgs {
     std::string cmd;      // --cmd <json>：单条请求
     std::string project;  // --project <dir|venn.project.json>
     std::string scene;    // --scene <path>
+    // P-08：无窗口自检入口。`--selftest` 不带值时为 "anim"（历史形态），
+    // 带值时为套件名；"all" 由 main 的注册表依次跑完 15 个套件。
+    std::string selftest;
+    bool listSelftests = false;   // --list-selftests：枚举全部套件
     bool ok = true;
     std::string error;
 

@@ -47,8 +47,10 @@
 #include "render/RenderSettingsIO.h"
 #include "ui2/Ui2SelfTest.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <string>
 
 namespace {
 
@@ -63,10 +65,137 @@ uint64_t envFrames(const char* name) {
     return 0;
 }
 
+// ------------------------------------------------------------
+// P-08：无窗口自检注册表（让 --selftest 成为一等公民入口）
+// ------------------------------------------------------------
+// 历史形态是「一个 env 变量 + 一个 if 早退」散在 main() 里，一共 15 处；
+// `Game.exe --selftest <suite>` 早就有统一分派，Editor 却没有。P0-9 把
+// 未知参数改成明确报错之后，四个动画验收脚本里那条老的 `--selftest` 被
+// argv 校验挡在门外（rc=2 早退），39 条数值自检长期空转而无人察觉
+// （见 docs/full_regression_report_2026-11-13.md §10.3）。
+//
+// 这里把入口收敛成一张表：可枚举、可单独调用、可 `all` 汇总并给出
+// 统一 TOTAL 行；**env 钩子一个都不动**，既有脚本继续照旧。
+using SelftestFn = int (*)();   // 统一返回「退出码」：0 = 通过
+
+int stCrash()       { return core::runCrashHandlerSelfTest() == 0 ? 0 : 1; }
+int stP1()          { return editor::runEngineP1SelfTest(); }
+int stP2()          { return editor::runEngineP2SelfTest(); }
+int stP3()          { return editor::runEngineP3SelfTest(); }
+int stPhysics()     { return physics::runPhysicsSelfTest() == 0 ? 0 : 1; }
+int stRenderCfg()   { return render::runSettingsSelfTest() == 0 ? 0 : 1; }
+int stAnim()        { return animation::runAnimationSelfTest() == 0 ? 0 : 1; }
+int stViewRig()     { return character::runViewRigSelfTest() == 0 ? 0 : 1; }
+int stMannequin()   { return character::runMannequinSelfTest() == 0 ? 0 : 1; }
+int stAsset()       { return assets::runAssetSelfTest() == 0 ? 0 : 1; }
+int stUi2()         { return ui2::runUi2SelfTest() == 0 ? 0 : 1; }
+int stProject()     { return project::runProjectSelfTest() == 0 ? 0 : 1; }
+int stMultiSelect() { return editor::runMultiSelectSelfTest() == 0 ? 0 : 1; }
+int stLayout()      { return editor::runLayoutSelfTest() == 0 ? 0 : 1; }
+int stCommands()    { return editor::runEngineCommandSelfTest() == 0 ? 0 : 1; }
+
+struct SelftestSuite {
+    const char* name;
+    const char* env;      // 保留的等价 env 钩子，仅供枚举展示
+    SelftestFn  run;
+};
+
+const SelftestSuite kSelftestSuites[] = {
+    {"crash",          "MYVK_CRASH_TEST",            stCrash},
+    {"p1",             "MYVK_P1_SELFTEST",           stP1},
+    {"p2",             "MYVK_P2_SELFTEST",           stP2},
+    {"p3",             "MYVK_P3_SELFTEST",           stP3},
+    {"physics",        "MYVK_PHYS_TEST",             stPhysics},
+    {"render-config",  "MYVK_RENDER_SETTINGS_TEST",  stRenderCfg},
+    {"anim",           "MYVK_ANIM_TEST",             stAnim},
+    {"viewrig",        "MYVK_VIEWRIG_TEST",          stViewRig},
+    {"mannequin",      "MYVK_MANNEQUIN_TEST",        stMannequin},
+    {"asset",          "MYVK_ASSET_TEST",            stAsset},
+    {"ui2",            "MYVK_UI2_TEST",              stUi2},
+    {"project",        "MYVK_PROJECT_TEST",          stProject},
+    {"multiselect",    "MYVK_MULTISELECT_TEST",      stMultiSelect},
+    {"layout",         "MYVK_LAYOUT_TEST",           stLayout},
+    {"commands",       "MYVK_ENGINE_CMD_TEST",       stCommands},
+};
+const size_t kSelftestSuiteCount =
+    sizeof(kSelftestSuites) / sizeof(kSelftestSuites[0]);
+
+void printSelftestSuites() {
+    std::printf("Editor headless selftest suites (%zu):\n",
+                kSelftestSuiteCount);
+    for (const auto& s : kSelftestSuites) {
+        std::printf("EDITOR-SELFTEST-SUITE %-16s %s\n", s.name, s.env);
+    }
+    std::printf("EDITOR-SELFTEST-TOTAL suites=%zu\n", kSelftestSuiteCount);
+    std::printf("Usage: Editor.exe --selftest[=<suite>]"
+                "   (default: anim; 'all' runs every suite)\n");
+}
+
+int listSelftestSuites() {
+    printSelftestSuites();
+    return 0;
+}
+
+int runSelftestSuite(const std::string& suite) {
+    if (suite == "all") {
+        int failed = 0;
+        for (const auto& s : kSelftestSuites) {
+            std::printf("== selftest: %s ==\n", s.name);
+            std::fflush(stdout);
+            const int rc = s.run();
+            std::fflush(stdout);   // 各套件自己的 *-TOTAL 行必须先生出来
+            if (rc != 0) {
+                ++failed;
+                std::printf("EDITOR-SELFTEST-FAIL %s rc=%d\n", s.name, rc);
+            }
+        }
+        std::printf("EDITOR-SELFTEST-TOTAL suites=%zu pass=%zu fail=%d\n",
+                    kSelftestSuiteCount,
+                    kSelftestSuiteCount - static_cast<size_t>(failed), failed);
+        return failed ? 1 : 0;
+    }
+    for (const auto& s : kSelftestSuites) {
+        if (suite == s.name) return s.run();
+    }
+    std::fprintf(stderr, "Editor: unknown selftest suite '%s'\n",
+                 suite.c_str());
+    printSelftestSuites();
+    return 2;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
-    // ---- P1 纯 CPU 自检钩子 ----
+    // ---- P0-9：argv 契约（必须最先解析） ----
+    // 以前这里是 `(void)argc; (void)argv;`：传 `--frames 20` 会照常渲染
+    // 到超时且零提示。现在未知参数明确报错 + 列 --help（退出码 2）。
+    // env 全部保留，argv 只是显式覆盖。
+    // ⚠ 2026-11-17：把解析从下面四个 env 早退分支之后提到最前面。
+    //    否则 `MYVK_P1_SELFTEST=1 Editor.exe --selftest=anim` 会先被 env
+    //    分支截胡，argv 名义上是「显式覆盖」实际却不生效 —— 这与 P-08
+    //    「入口契约不一致」是同一个病根。
+    const editor::EditorArgs args =
+        editor::parseEditorArgs(argc, argv, envFrames("MYVK_FRAMES"));
+    if (args.help) {
+        editor::printEditorHelp();
+        return 0;
+    }
+    if (args.version) {
+        std::printf("Venn Engine Editor %s\n", core::kVennVersion);
+        return 0;
+    }
+    if (!args.ok) {
+        std::fprintf(stderr, "Editor: %s\n\n", args.error.c_str());
+        editor::printEditorHelp();
+        return 2;
+    }
+    // ---- P-08：无窗口自检（argv 一等公民，纯 CPU、不建 Vulkan、不开窗） ----
+    // `--selftest` 不带值时默认 anim，正是四个动画验收脚本的历史形态；
+    // 带值时按注册表分派，`all` 依次跑完并输出统一 TOTAL。
+    if (args.listSelftests) return listSelftestSuites();
+    if (!args.selftest.empty()) return runSelftestSuite(args.selftest);
+
+    // ---- P1 纯 CPU 自检钩子（env 形态，保留给既有脚本 / CTest） ----
     // ⚠ 必须早于 installCrashHandler()：自检自己会 install/uninstall，
     //    装在外面的处理器会被它当作"前一个"还原掉，顺序反了就丢钩子。
     //    这条路径不建 Vulkan、不开窗，CTest 直接跑（见 CMakeLists 末尾）。
@@ -86,26 +215,6 @@ int main(int argc, char** argv) {
     // LiveLink / 动画画布 / 增量重导入。CTest 的 `engine.p3_selftest`。
     if (std::getenv("MYVK_P3_SELFTEST") != nullptr) {
         return editor::runEngineP3SelfTest();
-    }
-
-    // ---- P0-9：argv 契约 ----
-    // 以前这里是 `(void)argc; (void)argv;`：传 `--frames 20` 会照常渲染
-    // 到超时且零提示。现在未知参数明确报错 + 列 --help（退出码 2）。
-    // env 全部保留，argv 只是显式覆盖，既有 211 个 verify_*.py 不改一行。
-    const editor::EditorArgs args =
-        editor::parseEditorArgs(argc, argv, envFrames("MYVK_FRAMES"));
-    if (args.help) {
-        editor::printEditorHelp();
-        return 0;
-    }
-    if (args.version) {
-        std::printf("Venn Engine Editor %s\n", core::kVennVersion);
-        return 0;
-    }
-    if (!args.ok) {
-        std::fprintf(stderr, "Editor: %s\n\n", args.error.c_str());
-        editor::printEditorHelp();
-        return 2;
     }
 
     try {

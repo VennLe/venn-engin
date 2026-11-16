@@ -1358,14 +1358,21 @@ if(BUILD_TESTING AND NOT VENN_SHIPPING AND TARGET VennEditor)
         "engine.p1_selftest|MYVK_P1_SELFTEST=1|P1-TOTAL"
         "engine.p2_selftest|MYVK_P2_SELFTEST=1|P2-TOTAL"
         "engine.p3_selftest|MYVK_P3_SELFTEST=1|P3-TOTAL"
+        # P-08 契约锁：这四个动画验收脚本传的是 [EDITOR, "--selftest"]。
+        # argv 校验曾经把这个开关判成未知参数，让 39 条数值自检空转数月
+        # 而没有任何一条 CI 报错。现在用 CTest 把「必须真的输出
+        # ANIM-TOTAL ... fail=0」钉死，下次再断会立刻红。
+        "engine.selftest_anim|--selftest|ANIM-TOTAL pass=[0-9]+ fail=0"
+        "engine.selftest_list|--list-selftests|EDITOR-SELFTEST-TOTAL suites=15"
     )
     foreach(_case IN LISTS VENN_CTEST_CASES)
         string(REPLACE "|" ";" _parts "${_case}")
         list(GET _parts 0 _name)
         list(GET _parts 1 _arg)
         list(GET _parts 2 _expect)
-        if(_arg STREQUAL "--version")
-            add_test(NAME ${_name} COMMAND $<TARGET_FILE:VennEditor> --version)
+        if(_arg MATCHES "^--")
+            # argv 形态：--version / --selftest / --list-selftests
+            add_test(NAME ${_name} COMMAND $<TARGET_FILE:VennEditor> ${_arg})
             set_tests_properties(${_name} PROPERTIES
                 PASS_REGULAR_EXPRESSION "${_expect}")
         else()

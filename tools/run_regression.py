@@ -85,6 +85,41 @@ PROGRESS_PATH = (os.environ.get("MYVK_PROGRESS_PATH")
 BIN_DIR = os.path.join(ROOT, "build", "bin")
 TOOLS_DIR = os.path.join(ROOT, "tools")
 
+# ------------------------------------------------------------
+# P-14：逐例日志按「执行段」归档
+# ------------------------------------------------------------
+# 旧行为是每轮直接覆写 `<用例名>.log`。一次单跑复筛就会把全量轮那条
+# 原始 FAIL 冲掉（见 full_regression_report §10.4），事后只能从 stdout
+# 的 --tail 尾部拼回证据。现在每轮写两份：
+#   · latest  —— 旧路径，保持 round5_analyze.py 等外部工具的读法不变；
+#   · archived —— LOG_DIR/runs/<runId>/<用例名>.log，永不覆盖，是事实源。
+RUN_ID = "%s-%d" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid())
+
+
+def case_log_paths(name, run_id=None):
+    """返回 (latest_path, archived_path)。"""
+    rid = run_id or RUN_ID
+    return (os.path.join(LOG_DIR, name + ".log"),
+            os.path.join(LOG_DIR, "runs", rid, name + ".log"))
+
+
+def probe_dependencies():
+    """P-01：开跑前检查当前解释器是否具备截图/数值用例的依赖。
+
+    runner 用 `PY = sys.executable` 拉起每一个 verify_*.py；用裸 `python`
+    （WorkBuddy 内置 3.13，无 PIL/numpy）会让 160 例整批假红，且红得
+    和真实功能失败一模一样。与其事后分辨，不如在第 0 秒就拦住。
+    返回 (found, missing)，纯函数、可单测。
+    """
+    found, missing = [], []
+    for mod in ("PIL", "numpy"):
+        try:
+            m = __import__(mod)
+            found.append("%s %s" % (mod, getattr(m, "__version__", "?")))
+        except Exception as e:                       # noqa: BLE001 - 探针要吞掉一切
+            missing.append("%s (%s: %s)" % (mod, type(e).__name__, e))
+    return found, missing
+
 DEFAULT = [
     "verify_frustum_cull", "verify_bvh", "verify_lod", "verify_ibl",
     "verify_csm", "verify_local_shadow", "verify_shadow_hardening",
@@ -4370,6 +4405,20 @@ def run_runner_self_test():
     finally:
         PROGRESS_PATH = saved
 
+    print("-- P-01 / P-14：环境探针与日志归档 --")
+    f_dep, m_dep = probe_dependencies()
+    ck(not m_dep and len(f_dep) == 2,
+       "依赖探针：PIL / numpy 齐备（缺依赖应在第 0 秒被拦下）")
+    latest, archived = case_log_paths("verify_probe_case", "unit-segment")
+    ck(latest.endswith("verify_probe_case.log") and
+       archived.replace("\\", "/").endswith(
+           "runs/unit-segment/verify_probe_case.log") and
+       latest != archived,
+       "日志归档：latest 与按段归档路径分离，文件名保留用例名")
+    ck(case_log_paths("verify_a", "s1")[1] !=
+       case_log_paths("verify_a", "s2")[1],
+       "不同执行段的归档路径互不覆盖（复筛不再冲掉全量轮证据）")
+
     print("结果: %s" % ("PASS" if fails == 0 else "FAIL"))
     print("P13-RUNNER-TOTAL pass=%d fail=%d" % (checks - fails, fails))
     return 1 if fails else 0
@@ -4414,6 +4463,26 @@ def main():
 
     if args.self_test:
         return run_runner_self_test()
+
+    # ---- P-01：运行环境探针（在任何一个用例被拉起之前） ----
+    # --self-test / --explain / --plan 都是纯 CPU 干跑，不拉 GUI 用例，
+    # 不该被依赖缺失拦住；其余一律先探再跑。
+    if not (args.explain or args.plan):
+        found, missing = probe_dependencies()
+        print("== 运行环境探针 ==", flush=True)
+        print("  interpreter : %s" % sys.executable, flush=True)
+        print("  python      : %s" % sys.version.split()[0], flush=True)
+        for line in found:
+            print("  dep         : %s" % line, flush=True)
+        if missing:
+            for line in missing:
+                print("  MISSING     : %s" % line, flush=True)
+            ap.error(
+                "当前解释器缺少截图/数值用例依赖，继续跑会得到整批假红（P-01 / §3 的 "
+                "160 例假红即由此而来）。请改用带 PIL + numpy 的解释器全路径启动本脚本；"
+                "同一轮全程必须用同一个解释器。纯干跑可用 --plan / --explain / --self-test。")
+        print("  → 依赖齐备，开始回归\n", flush=True)
+
     if args.batch and args.resume_from:
         ap.error("--batch 与 --resume-from 不能同时使用（分片轮没有单一断点）")
     if args.timeout < 0 or args.heartbeat < 0:
@@ -4449,7 +4518,14 @@ def main():
 
     # ---- 变更影响分析 ----
     imp = impact_analysis(old_snap, cur_snap, narrow=args.narrow)
-    show = use_cache and not explicit
+    # P-12：`--all` 时影响分析在语义上不适用（真正决定跳不跳的 cached_ok
+    # 本来就带 `not args.all` 守卫），照旧打印「关联用例 0 个」会让人误读成
+    # 「这轮什么都没跑」。改成一行明确声明。
+    show = use_cache and not explicit and not args.all
+    if args.all and not args.explain:
+        print("== 变更影响分析 ==")
+        print("  --all 已指定：忽略影响分析与缓存，强制全量 %d 例"
+              % len(names), flush=True)
 
     if show or args.explain:
         print("== 变更影响分析 ==")
@@ -4578,6 +4654,9 @@ def main():
                     if args.resume_from else {}),
     }
 
+    print("本轮日志归档：%s（latest 副本仍写 %s/<用例名>.log）"
+          % (os.path.join(LOG_DIR, "runs", RUN_ID), LOG_DIR), flush=True)
+
     rows, skipped, ran = [], [], 0
     carried = {r[0]: r for r in carried_rows}
     timeout_skip_set = set(timeout_skips)
@@ -4637,8 +4716,12 @@ def main():
         # 问题（比如"手柄目标是碰撞体"挂了，但尾部看到的已经是几行之后的连锁
         # 失败，看不到它前一刻的起点断言）。日志留在 _venn_verify/_regression/。
         os.makedirs(LOG_DIR, exist_ok=True)
-        log_path = os.path.join(LOG_DIR, n + ".log")
+        log_path, archived_path = case_log_paths(n)
+        os.makedirs(os.path.dirname(archived_path), exist_ok=True)
         with open(log_path, "w", encoding="utf-8") as fh:
+            fh.write(out)
+        # P-14：同一份输出再写一份不可覆盖的归档，复筛不再冲掉全量轮证据。
+        with open(archived_path, "w", encoding="utf-8") as fh:
             fh.write(out)
         print("%-26s %-4s rc=%-3d %5.1fs%s"
               % (n, mark, rc, secs,
@@ -4650,11 +4733,13 @@ def main():
             print("      * 上限 %.0fs 已触发；可用 --resume-from %s 续跑，"
                   "或 --timeout-for %s=<秒数> 放宽" % (limit, n, n), flush=True)
             print("      * 完整日志: %s" % log_path, flush=True)
+            print("      * 归档副本: %s" % archived_path, flush=True)
         elif mark == "FAIL":
             tail = out.splitlines()[-args.tail:]
             for line in tail:
                 print("      | " + line)
             print("      * 完整日志: %s" % log_path)
+            print("      * 归档副本: %s" % archived_path)
         # 每例立刻落盘：哪怕下一例把整轮挂死，已完成部分也不会丢。
         if write_progress:
             cur_progress["results"][n] = {

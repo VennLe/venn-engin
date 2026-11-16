@@ -679,12 +679,25 @@ void testDocument(const SdfFont& f) {
         report("uidoc_reject_missing_rect", r3 ? "accepted" : "rejected",
                "rejected", 0, !r3);
 
+        // ---- 负向样本必须是类型表里**确实不存在**的名字 ----
+        // 历史坑：这里原本写死 "slider"，后来 UiWidgetType::Slider 成为合法
+        // 控件，于是「验证拒绝未知类型」悄悄退化成「验证接受合法类型」，自检
+        // 固定红 1 条却长期无人察觉 —— 因为 MYVK_UI2_TEST 从没进过 CTest。
+        // 2026-11-17 给 Editor 加统一 `--selftest=all` 汇总入口后，第一次
+        // 跑就报出 14/15 suites，才把它照出来。
+        // 现在换成保留前缀哨兵名（`__venn_` 约定永不作为控件名），并把
+        // 「哨兵本身确实未知」一起并进这条断言：将来新增任何控件类型都不会
+        // 再把负向样本击穿。条目数保持不变，verify_ui2.py 的行数校验不受影响。
+        const std::string unknownType = "__venn_unknown_widget__";
+        UiWidgetType probe{};
+        const bool sentinelUnknown = !typeFromName(unknownType, probe);
         UiDocument bad4;
         const bool r4 = parseUiDocument(
-            R"({"widgets":[{"id":"a","type":"slider","rect":[0,0,10,10]}]})",
+            "{\"widgets\":[{\"id\":\"a\",\"type\":\"" + unknownType +
+                "\",\"rect\":[0,0,10,10]}]}",
             "type", bad4);
         report("uidoc_reject_unknown_type", r4 ? "accepted" : "rejected",
-               "rejected", 0, !r4);
+               "rejected", 0, sentinelUnknown && !r4);
 
         UiDocument bad5;
         const bool r5 = parseUiDocument(
