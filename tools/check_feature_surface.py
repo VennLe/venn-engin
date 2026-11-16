@@ -650,6 +650,17 @@ ALLOW_EXACT = {
     # 行为。p3.scope / *.info 命令的说明串与 EngineP3SelfTest.h 的注释
     # 也会让这个 env 名被扫到，所以按名称整条豁免（与 P2 同一口径）。
     "MYVK_P3_SELFTEST",
+
+    # ---------------- P-17 修复配套（2026-11-14）-------------------------
+    # `MYVK_PROGRESS_PATH` 是 tools/run_regression.py 的**纯测试路径覆盖**：
+    # 让 `--self-test` 的真子进程把断点进度文件指向临时目录，从造出「没有
+    # progress 时 --resume-from 只跑断点之后」这个场景，同时不碰真实进度。
+    # 引擎根本不读它；正常使用的路径固定为 `_venn_verify/_regression/
+    # _progress.json`。与 `MYVK_RENDER_SETTINGS`（路径覆盖）同一口径。
+    # ⚠ 2026-11-16 全量回归实测：漏登记这一条会让 `verify_engine_p1/p2/p3`
+    #    的 C/⑤、B/⑨「特性闸门 PASS」各红 1 条 —— 是这次修 P-17 自己带出来的
+    #    回归，不是引擎功能问题。登记后三例单跑复筛通过。
+    "MYVK_PROGRESS_PATH",
 }
 # ③ 诊断 dump（`*_DBG`）。`*_DUMP` 同义：只打日志、不改行为，
 #    与 `MYVK_PHYS_DUMP=<N>`（每 N 帧一行 `PHYS-BODY`）是同一类。
