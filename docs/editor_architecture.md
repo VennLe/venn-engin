@@ -652,7 +652,7 @@ CI / 回归前跑一次。**这是"以后新功能也会想着 UI"的机器保�
 | 架构层 | 现在的承接物 | 状态 |
 |---|---|---|
 | L0 注册表 | `engine/render/FeatureRegistry.*`（29 组 / 110 参数，`bindParam(id,&成员,kind)`） | ✅ E01 |
-| L1 设置层级 | **仍是单层**：`editor/EditorLayoutIO.*` 只做"布局 + 扁平偏好表"落盘（`config/editor_layout.json` / `config/editor_prefs.json`）。5 层覆盖链**未做** | ⚠ E03 |
+| L1 设置层级 | **2026-11-17 P1 已补五层链**：`editor/SettingsRegistry.h`（Default/Project/User/Workspace/CommandLine + 单一 profile 目录），`--profile` / `--set` / `--size` 进 argv；四套旧文件仍是各自 schema，按路径重定向且**默认 opt-in**。`EditorLayoutIO.*` 仍是布局 + 扁平偏好表的落盘实现。详见 `docs/ui_arch_p1_delivery_2026-11-17.md` §2.2 | ✅ E03（P1 补） |
 | L2 UI 生成 | `editor/FeatureUIGen.*`（`ParamDesc` → 控件，控件 ID = `###<featureId>.<paramId>`） | ✅ E02 |
 | L3 面板/工作区 | `editor/PanelRegistry.*`（加一行 = 菜单/快捷键/图标/落盘四路派生）+ `editor/Workspace.*`（六套工作区）+ `editor/SplitLayout.*`（可视化/双击折叠/最大化/比例预设/最小宽度） | ✅ E04~E06 / E08 |
 | L4 交互 | `editor/ConsolePanel.*`（E16，命令行 `set/get/reset/params/preset/stat`）；命令面板 / 设置撤销 / 通知进度仍未做 | 🟡 部分 |

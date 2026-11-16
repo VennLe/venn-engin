@@ -2399,6 +2399,25 @@ void ContentBrowser::drawList() {
 
     if (m_entries.empty()) {
         ImGui::TextDisabled(m_filter.empty() ? TRL("(empty folder)") : TRL("(no match)"));
+    } else if (std::getenv("MYVK_EDITOR_VIRTUALIZE")) {
+        // P1-③：长列表虚拟化（opt-in）。列表视图是等高行，正好适合
+        // ImGuiListClipper；默认关闭时仍逐项全量绘，CB-RECT / 拖放命中
+        // 的既有几何与 196 例基线完全一致。
+        static unsigned g_clipLogFrame = 0;
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(m_entries.size()));
+        int drawn = 0;
+        while (clipper.Step()) {
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                drawListRow(m_entries[static_cast<size_t>(i)], rowH);
+                ++drawn;
+            }
+        }
+        if (g_clipLogFrame != ImGui::GetFrameCount()) {
+            g_clipLogFrame = ImGui::GetFrameCount();
+            VK_LOG_INFO("NAV-CLIPPER list=content items=%zu drawn=%d",
+                        m_entries.size(), drawn);
+        }
     } else {
         for (const DirEntry& e : m_entries) drawListRow(e, rowH);
     }

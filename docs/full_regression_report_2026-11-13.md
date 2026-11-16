@@ -1214,3 +1214,88 @@ VP-RECT       =(310,139)-(1243,778)
   旧 `_progress.json` 不能与当前源码合并。本节 8/9 只是 P0 影响面的定点复筛，
   **不是全量结论，也不能替换 §10 的 149/196**。
 - 没有改任何 `verify_*.py` 判据、没有改 196 例 `DEFAULT` 清单、没有改渲染/动画算法。
+
+---
+
+## 13 · P1 阶段落地：UI 架构三项（2026-11-17 第三轮）
+
+> 交付主文档：`docs/ui_arch_p1_delivery_2026-11-17.md`。本节只记**回归口径与影响面结论**。
+
+### 13.1 范围澄清（同名分期）
+
+本轮是上一轮「UI 设计与面板布局改进余地」分析里的 **UI 架构 P1**（组件元数据 SSOT /
+设置五层 / 密度与导航），**不是** `engine_optimization_plan_2026-11-17.md` §4 的
+「回归改进 P1（A2/A3/A4）」，也不是成熟度 §4 的 P3 或动画平台 P0~P3。
+A2/A3/A4 仍只是方案，未实施。
+
+### 13.2 交付与验收
+
+| 验证 | 结果 |
+| --- | --- |
+| `tools/verify_p1_ui_arch.py` 专项（7 组 A~G） | **`P1-UI-TOTAL pass=34 fail=0`** |
+| `tools/check_component_schema.py` 静态闸门 | **29 项全绿** |
+| 纯 CPU 自检 | `SCHEMA-TOTAL 21/0`、`SETTINGS-TOTAL 11/0`、`--selftest=all` **17/17**（P0 的 15 套件 + `componentschema` / `settings`） |
+| CTest | `100% tests passed out of 8`（`engine.selftest_list` 断言同步到 `suites=17`） |
+| 编译 | `BUILD_RC=0`（改 `CMakeLists.txt` 触发 416 步全量重编，§3.11 的坑被完整复现一次） |
+| 工具三件套 | `--self-test 38/38` / `check_regression_map.py` PASS / `check_feature_surface.py` PASS（50 特性、0 裸 env） |
+| 默认不变 | 不开 opt-in 时零 `NAV-*` / `SETTINGS-*` 日志、命令面板无 `agent.*`、默认布局文件无新增段 |
+
+### 13.3 影响面定点复筛：17 例
+
+命令：`run_regression.py --no-cache --timeout 300 --tail 8 <17 个显式用例名>`
+（显式点名不写 `_progress.json`）。第一轮 `TgwQMt` 与 CMake 全量重编并发，得 9/17，
+日志出现 `PermissionError: [WinError 32]`、`未找到窗口`；**重编完成后**第二轮 `pnKYw3`
+重跑，得 **11/17 PASS / 6 FAIL**。第一轮多出来的 `command_palette` /
+`material_chips` / `gamestart_edit` 三条红在第二轮全部转绿，坐实是并发占用所致，不是 P1 回归。
+
+| # | 用例 | 第二轮 | 定性 |
+| --- | --- | --- | --- |
+| 1 | `inspector` | PASS 9.8s | |
+| 2 | `inspector_tabs` | PASS 68.4s | 大量 `INS-*` 锚点，表改造未扰动 |
+| 3 | `command_palette` | PASS 13.8s | 默认零投影，SSR 榜首断言不受影响 |
+| 4 | `layout_drag` | **FAIL** rc=1 55.8s | `D1 拖到格子中部产生了 LAYOUT-MERGE`，与 §10.6 #131 **逐字一致**；P0 复筛曾 PASS ⇒ 既有抖动红 |
+| 5 | `layout_slots` | PASS 4.3s | |
+| 6 | `editor_defaults` | PASS 5.0s | |
+| 7 | `content_browser` | **FAIL** rc=1 51.6s | `verify_asset_drag (Hierarchy)`，§9.3 / #62 既有红（R1 家族） |
+| 8 | `engine_p0` | **FAIL** rc=1 6.0s | **本轮自引入**，见 13.4；修复后单跑 **PASS 7.8s** |
+| 9 | `engine_p3` | PASS 5.3s | |
+| 10 | `ui_actions` | PASS 20.1s | |
+| 11 | `viewport` | **FAIL** rc=1 139.4s | `V3b` 参考 `[149.45 158.92 173.71]` vs `[198.46 208.10 215.67]`，最大通道差 **49.185**，与 §10.6 #67 逐字一致 ⇒ 基线过时 |
+| 12 | `launcher_project` | PASS 4.5s | |
+| 13 | `startup_show` | PASS 7.0s | |
+| 14 | `mesh_params` | **FAIL** rc=4 56.3s | §9.4 R1 既有红（`没有 MESH-PARAMS 日志`），P0 复筛同样红 |
+| 15 | `ui2` | **FAIL** rc=1 126.9s | 2 项：`词典非 ASCII 缺 13 字`（§11.5 既有）、`TAA 开/关下 UI 区域逐位一致`（归档 3 轮里 2 FAIL / 1 PASS，且 `011129` 轮 PASS 在本轮改动之前 ⇒ 既有抖动） |
+| 16 | `material_chips` | PASS 22.6s | |
+| 17 | `gamestart_edit` | PASS 14.5s | |
+
+**净结论**：6 条红里 **5 条是 196 例基线里已存在的红**（数值逐字可对齐），
+**1 条是本轮自引入且已当场修掉**。修复后等价于 12/17 PASS。
+没有出现「基线原本 PASS、本轮变 FAIL」的用例。
+
+### 13.4 新增卡片 P-26 · S2 中 · 专项验收脚本未登记进 `VK-AGENT` 协议家族白名单
+
+- **现象**：`verify_engine_p0` `PASS=53 FAIL=1 TOTAL=54`，唯一红是
+  `C/⑤ VK-AGENT 前缀与既有锚点零冲突  ['verify_p1_ui_arch.py']`。
+- **根因**：C/⑤ 扫描 `tools/verify_*.py` 里含字面量 `"VK-AGENT "` 的脚本，白名单
+  只登记 `verify_engine_p0~p3.py`。P0 的专项脚本放在**工程外**
+  （`E:/code/cpp/_venn_verify/_regression/verify_p0_landed.py`），从未触发；本轮为
+  可复现性把 P1 专项脚本**收进仓库 `tools/`**，正好命中这条登记表。
+- **修法**：仅在白名单 tuple 增加一行 `verify_p1_ui_arch.py` 并订正注释；
+  判据表达式 `not collisions`、阈值、196 例 `DEFAULT` 一律未动。脚本内注释原文即
+  「每加一个 Pn 验收脚本都要在这里同步登记」，属于**设计好的维护动作**，不是放宽判据。
+- **验证**：单跑 `verify_engine_p0` `PASS rc=0 7.8s`；四个静态闸门复核全 PASS。
+- **取舍**：专项脚本入库比放工程外多一条登记成本，但换来可版本化、可进 CI 的复现能力，
+  保留入库方案。
+
+### 13.5 口径与明确没做的
+
+- ⚠ **没有跑全量 `--all`、没有续跑**。`149 PASS / 47 FAIL` 仍是**改动前**那一轮的唯一
+  权威结论；本轮改了 `editor/`、`engine/ecs/`、`engine/ui/`、`tools/`、`CMakeLists.txt`，
+  `src_digest` 已变化，旧 `_progress.json` 不能与当前源码合并。13.3 只是 P1 影响面的
+  定点复筛，**不是全量结论，也不能替换 §10**。
+- 没有改任何 `verify_*.py` **判据**（唯一改动是 13.4 的登记表 +1 行）、没有改 196 例
+  `DEFAULT` 清单、没有调任何阈值、没有改渲染/动画算法。
+- `_venn_verify/e14/*.png` 6 张是 `verify_viewport.py` 的**运行时产物**，本轮被复筛
+  覆写，已 `git checkout --` 还原，不混进提交（延续 §10.2 的纪律）。
+- P2（设计系统 token 化、字体与本地化闭环、多显示器）与 A2/A3/A4 回归改进路线均未动；
+  `component.set` 字段表目前仅 6 行，Hierarchy 树虚拟化顺延。

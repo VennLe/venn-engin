@@ -25,6 +25,7 @@
 #include "assets/Texture.h"
 #include "core/Logger.h"
 #include "ecs/Components.h"
+#include "ecs/ComponentSchema.h"  // P1-①：分区/组件/字段元数据表
 #include "physics/CollisionWorld.h"
 #include "render/FeatureRegistry.h"
 #include "render/ShaderKeywords.h"
@@ -103,74 +104,12 @@ bool containsCI(const char* hay, const char* needle) {
     return h.find(n) != std::string::npos;
 }
 
-// E11 组件搜索的**字段关键词表**：分区名之外，命中这些词也保留该分区
-// （否则"搜 rough 想找粗糙度"这种最常见的用法会因为分区叫 Material 而落空）。
+// E11 组件搜索的字段关键词表 —— P1-①（2026-11-17）已迁到
+// engine/ecs/ComponentSchema.h 的 VENN_SECTION_SCHEMA（20 行逐字平移）。
+// 这里只剩一层薄转发：分区表的关键词是唯一来源，Inspector 不再持有
+// 第二份手写清单。新增分区 = 在那张表加一行，本函数不用改。
 const char* sectionKeywords(const char* name) {
-    struct KV { const char* k; const char* v; };
-    static const KV kTable[] = {
-        {"Transform", "position rotation scale translate move lock"},
-        {"Visibility", "visible shadow cast hide show"},
-        {"Locked", "lock locked"},
-        {"Mesh", "mesh geometry primitive vertex size radius segments rings cube sphere"},
-        {"Material", "material base color albedo metallic roughness emissive normal ao "
-                     "alpha shading model texture opacity tint"},
-        {"Collision", "collision collider convex hull capsule solid physics"},
-        {"Decal", "decal fade opacity tint project"},
-        {"Reflection Probe", "probe reflection capture cube mirror boxproject "
-                             "blend environment"},
-        {"Light", "light intensity range color spot point area ies shadow"},
-        {"Script", "script vks enabled timescale path"},
-        // G14-7 音频源。与粒子那条同一条纪律：**每一个字段**都要列
-        //（少一个词，用户搜 "rolloff" 就会看到 "no component matches"）。
-        {"Audio Source",
-         "audio source sound sfx music voice clip volume pitch loop spatial "
-         "3d distance min max rolloff attenuation falloff bus streaming "
-         "play on awake listener"},
-        {"Camera", "camera fov target distance yaw pitch"},
-        // M2（G07~G09）：组件级关键词必须把**每一个字段**都列进来，
-        // 否则用户搜 "step" / "trigger" 会看到"no component matches"
-        //（与下面粒子发射器那条注释同一条教训）。
-        {"Camera Component",
-         "camera component fov priority enabled follow target offset arm length "
-         "min distance collide world shake amplitude frequency trauma"},
-        {"Character Controller",
-         "character controller capsule radius half height step height slope "
-         "limit ground snap distance gravity scale max speed sprint "
-         "acceleration air control turn speed push strength walk run jump "
-         "player pawn kinematic"},
-        {"Trigger",
-         "trigger volume enter stay exit overlap layer mask report events "
-         "sensor"},
-        {"Physics Material",
-         "physics material override friction static dynamic restitution "
-         "bounce density surface"},
-        {"Directional Light", "sun direction ambient sky"},
-        // 出生点（2026-10-24）：面板上所有字段都要能搜到。
-        {"Player Start",
-         "player start gamestart spawn spawnpoint respawn view mode first "
-         "third person camera spawn on run enabled yaw heading orientation "
-         "birth initial"},
-        {"Scene", "scene entities stats statistics count"},
-        // 粒子发射器（R6-1）。这里必须把**每一个模块名和每一个字段**都
-        // 列进来：面板给搜索做了一次"两级过滤"——组件级关键词决定整段
-        // 要不要出现，模块级关键词决定段里哪些模块要出现。组件级漏一个
-        // 词，用户搜 "turbulence" 就会看到"no component matches"。
-        // 关键词取自 Unity Shuriken 的面板用词 + 本引擎自己的叫法。
-        {"Particle Emitter",
-         "particle emitter fx rate burst bursts emission playback duration "
-         "looping prewarm delay lifetime speed gravity simulation space local "
-         "world shape box sphere hemisphere cone circle edge emit from volume "
-         "shell thickness radius extents arc rotation spread angle "
-         "velocity orbital radial speed modifier limit dampen force noise "
-         "turbulence octaves frequency scroll damping colour color gradient "
-         "ramp alpha opacity size render billboard stretched horizontal "
-         "vertical sort blend additive emissive material soft particles "
-         "distance drag start enabled capacity pool"},
-    };
-    for (const KV& kv : kTable) {
-        if (std::strcmp(kv.k, name) == 0) return kv.v;
-    }
-    return "";
+    return vcs::sectionKeywords(name);
 }
 
 // 粒子面板里**单个模块**的搜索关键词。key 用 fxModuleKey() 的短名。
@@ -219,20 +158,30 @@ enum PodKind {
     PK_ParticleEmitter,
 };
 
+// 「哪些分区支持按字节快照」由 ComponentSchema 的分区表决定；
+// 具体类型是否挂在实体上仍由 World 判定（元数据表不认识运行时世界）。
+// ⚠ "Directional Light" 分区在旧实现里不参与 Copy/Paste，这里保持 PK_None，
+//    避免把「支持 Reset」悄悄扩到一个 196 例基线没覆盖的新分区。
 PodKind podKindOf(const char* name, ecs::World& w, ecs::Entity e) {
-    if (std::strcmp(name, "Transform") == 0)
-        return w.has<ecs::TransformComponent>(e) ? PK_Transform : PK_None;
-    if (std::strcmp(name, "Visibility") == 0)
-        return w.has<ecs::VisibilityComponent>(e) ? PK_Visibility : PK_None;
-    if (std::strcmp(name, "Particle Emitter") == 0)
-        return w.has<ecs::ParticleEmitterComponent>(e) ? PK_ParticleEmitter
-                                                       : PK_None;
-    if (std::strcmp(name, "Light") == 0) {
-        if (w.has<ecs::DirectionalLightComponent>(e)) return PK_DirectionalLight;
-        if (w.has<ecs::PointLightComponent>(e)) return PK_PointLight;
-        return PK_None;   // 聚光灯含 std::string，不能按字节复制
+    switch (vcs::sectionPod(name)) {
+        case VCS_POD_TRANSFORM:
+            return w.has<ecs::TransformComponent>(e) ? PK_Transform : PK_None;
+        case VCS_POD_VISIBILITY:
+            return w.has<ecs::VisibilityComponent>(e) ? PK_Visibility : PK_None;
+        case VCS_POD_PARTICLE:
+            return w.has<ecs::ParticleEmitterComponent>(e)
+                       ? PK_ParticleEmitter : PK_None;
+        case VCS_POD_POINT_LIGHT:
+            // "Light" 分区同时覆盖方向光 / 点光 / 聚光；聚光含 std::string，
+            // 必须返回 PK_None（旧实现逐字保留）。
+            if (w.has<ecs::DirectionalLightComponent>(e))
+                return PK_DirectionalLight;
+            if (w.has<ecs::PointLightComponent>(e)) return PK_PointLight;
+            return PK_None;
+        case VCS_POD_DIR_LIGHT:
+        default:
+            return PK_None;
     }
-    return PK_None;
 }
 
 void* podPtr(PodKind k, ecs::World& w, ecs::Entity e) {
@@ -4495,6 +4444,29 @@ void InspectorPanel::drawNoMatchHint() {
 
 // INSP-SECTIONS 日志（去抖）：当前处于展开状态的分区清单。
 // 供 tools/verify_inspector.py 断言"折叠状态跨实体保持"。
+// ------------------------------------------------------------ P1-③ 折叠持久化
+// 真值源仍是 sectionHeader() 每帧同步回来的 m_sectionOpen；这里只做
+// 导入/导出，不碰 ImGui 的 ###k ID 机制，也不改 defaultOpen 语义。
+void InspectorPanel::exportSectionState(
+    std::vector<std::pair<std::string, bool>>& out) const {
+    out.clear();
+    for (const auto& kv : m_sectionOpen) out.emplace_back(kv.first, kv.second);
+    std::sort(out.begin(), out.end());
+}
+
+void InspectorPanel::importSectionState(
+    const std::vector<std::pair<std::string, bool>>& in) {
+    int applied = 0;
+    for (const auto& kv : in) {
+        if (kv.first.empty()) continue;
+        m_sectionOpen[kv.first] = kv.second;
+        ++applied;
+    }
+    if (std::getenv("MYVK_EDITOR_INSP_PERSIST") && applied > 0) {
+        VK_LOG_INFO("NAV-FOLD load=%d keys=%zu", applied, m_sectionOpen.size());
+    }
+}
+
 void InspectorPanel::logSectionState() {
     std::string sig;
     for (const auto& kv : m_sectionOpen) {
@@ -4574,25 +4546,30 @@ bool InspectorPanel::resetSection(const char* name, ecs::Entity e) {
         return true;
     };
 
-    if (std::strcmp(name, "Transform") == 0) {
-        return apply(w.get<ecs::TransformComponent>(e), ecs::TransformComponent{});
+    // P1-①：分派依据由分区表的 POD 列给出，不再手写第二份 if-else 清单；
+    // 赋值仍是类型化行为实现（各组件构造默认不同，进不了元数据表）。
+    switch (vcs::sectionPod(name)) {
+        case VCS_POD_TRANSFORM:
+            return apply(w.get<ecs::TransformComponent>(e),
+                         ecs::TransformComponent{});
+        case VCS_POD_VISIBILITY:
+            return apply(w.get<ecs::VisibilityComponent>(e),
+                         ecs::VisibilityComponent{});
+        case VCS_POD_PARTICLE:
+            return apply(w.get<ecs::ParticleEmitterComponent>(e),
+                         ecs::ParticleEmitterComponent{});
+        case VCS_POD_POINT_LIGHT: {
+            if (auto* dl = w.get<ecs::DirectionalLightComponent>(e))
+                return apply(dl, ecs::DirectionalLightComponent{});
+            if (auto* pl = w.get<ecs::PointLightComponent>(e))
+                return apply(pl, ecs::PointLightComponent{});
+            if (auto* sl = w.get<ecs::SpotLightComponent>(e))
+                return apply(sl, ecs::SpotLightComponent{});
+            return false;
+        }
+        default:
+            return false;
     }
-    if (std::strcmp(name, "Visibility") == 0) {
-        return apply(w.get<ecs::VisibilityComponent>(e), ecs::VisibilityComponent{});
-    }
-    if (std::strcmp(name, "Particle Emitter") == 0) {
-        return apply(w.get<ecs::ParticleEmitterComponent>(e),
-                     ecs::ParticleEmitterComponent{});
-    }
-    if (std::strcmp(name, "Light") == 0) {
-        if (auto* dl = w.get<ecs::DirectionalLightComponent>(e))
-            return apply(dl, ecs::DirectionalLightComponent{});
-        if (auto* pl = w.get<ecs::PointLightComponent>(e))
-            return apply(pl, ecs::PointLightComponent{});
-        if (auto* sl = w.get<ecs::SpotLightComponent>(e))
-            return apply(sl, ecs::SpotLightComponent{});
-    }
-    return false;
 }
 
 // ---- E11 自检（Console `insp.selftest`）----

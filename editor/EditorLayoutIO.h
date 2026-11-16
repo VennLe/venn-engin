@@ -90,12 +90,23 @@ struct LayoutState {
     // **编辑器状态**：换台机器打开同一个工程，看见的应该是各自的最近列表。
     std::vector<std::string> recent;
 
+    // ---- P1-③（2026-11-17）：密度与导航的可选持久化状态 ----
+    // opt-in：只有 MYVK_EDITOR_INSP_PERSIST=1 时才读写这两段。
+    // 不开启时文件形状与 v3 逐字节一致（老脚本手写夹具不受影响）。
+    // sectionOpen 按 key 排序落盘，mruCommands 是命令面板最近使用 id。
+    std::vector<std::pair<std::string, bool>> sectionOpen;
+    std::vector<std::string> mruCommands;
+
     // 文件里至少出现过一项有效内容（避免"空文件被当成一次合法加载"）
     bool valid = false;
 };
 
 // 是否处于自动化运行（读了就破坏确定性）
 bool editorLayoutAutomationRun();
+
+// P1-③：折叠状态 / 命令 MRU 落盘是否开启（MYVK_EDITOR_INSP_PERSIST=1）。
+// 默认 false —— 布局文件形状与 v3 逐字节一致。
+bool inspectorStatePersistEnabled();
 
 // 布局文件绝对/相对路径（可用 MYVK_EDITOR_LAYOUT 覆盖）
 std::string editorLayoutPath();

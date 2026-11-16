@@ -92,6 +92,11 @@ public:
     const std::vector<std::string>& recent() const { return m_recent; }
     void noteExecuted(const std::string& id);
     void clearRecent() { m_recent.clear(); }
+    // P1-③：从 LayoutState::mruCommands 恢复 MRU（只在 opt-in 时调用）。
+    void importRecent(const std::vector<std::string>& ids) {
+        m_recent = ids;
+        if (m_recent.size() > kMaxRecent) m_recent.resize(kMaxRecent);
+    }
 
     // 按 chord 精确匹配（"Ctrl+S"）。给 E23 的快捷键表用。
     const CommandDesc* findByShortcut(const char* chord) const;
@@ -123,5 +128,16 @@ float fuzzySimilarity(const char* a, const char* b);
 //   MYVK_EDITOR_CMDPAL=<query>  打开面板并预填查询串（存在即开）
 //   MYVK_EDITOR_CMDPAL_EXEC=1   打开后自动执行榜首（只执行一次）
 bool drawCommandPalette(CommandRegistry& reg, bool* open);
+
+// ---------------------------------------------------------------- P1-③ 桥接
+// 命令面板原本只查 E18 的 CommandRegistry（约 50 条），而 P0 的能力契约层
+// 有 270+ 条 EngineCommand。下列入口在 MYVK_EDITOR_CMDPAL_ALL=1 时把契约层
+// 只读投影进面板，让「一个动作登记一次、全局可发现」真正闭环。
+// opt-in 默认关闭；不打开时下面两个函数都是零副作用的 no-op。
+class EditorContext;
+class EditorApp;
+void setUiCommandContext(EditorContext* ctx, EditorApp* app,
+                         CommandRegistry* uiCommands);
+int projectEngineCommands(CommandRegistry& reg);
 
 }  // namespace editor

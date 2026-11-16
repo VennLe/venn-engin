@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace ui {
@@ -110,6 +111,15 @@ void ImGuiManager::init(GLFWwindow* window, rhi::Instance& instance,
     if (std::getenv("MYVK_NO_WINDOW_SAVE") || std::getenv("MYVK_FRAMES")) {
         io.IniFilename = nullptr;
         VK_LOG_INFO("ImGui settings persistence disabled (automation run)");
+    } else if (const char* redirected = std::getenv("MYVK_IMGUI_INI")) {
+        // P1-②：单一 profile。路径来自 editor/SettingsRegistry 注入的 env，
+        // engine 层不反向依赖 editor；未激活 profile 时这个 env 不存在，
+        // ImGui 仍用默认的 cwd/imgui.ini，逐位不变。
+        static std::string iniPath;
+        iniPath = redirected;
+        io.IniFilename = iniPath.c_str();
+        VK_LOG_INFO("ImGui settings persistence redirected to '%s'",
+                    iniPath.c_str());
     }
 
     // 主题（含尺寸度量）—— 具体调色板在 ui/ImGuiTheme.cpp，这里只负责

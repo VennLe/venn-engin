@@ -3,10 +3,13 @@
 // ============================================================
 
 #include "EditorArgs.h"
+#include "SettingsRegistry.h"   // P1-②：五层设置覆盖链
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <string>
 
 #if defined(_WIN32)
 #include <cstdlib>   // _putenv_s
@@ -75,6 +78,12 @@ void printEditorHelp() {
         "  --project <path>    project root or venn.project.json\n"
         "  --scene <path>      open this scene instead of the default\n"
         "  --frames <N>        quit after N frames (smoke tests)\n"
+        "\n"
+        "Settings / profile (P1; opt-in, default keeps the old CWD paths):\n"
+        "  --profile <dir>     one reproducible session: layout.json / prefs.json\n"
+        "                     / window.ini / imgui.ini + settings.json layers\n"
+        "  --set <key>=<val>   command-line layer override (repeatable)\n"
+        "  --size <WxH>        force startup window size\n"
         "\n"
         "Display / HiDPI (opt-in; default keeps the 100%% pixel baseline):\n"
         "  --dpi-aware         declare per-monitor DPI aware v2, then take\n"
@@ -150,6 +159,42 @@ EditorArgs parseEditorArgs(int argc, char** argv, uint64_t envFrames) {
                 a.ok = false;
                 a.error = "--dpi-scale expects a number, got '" + v + "'";
             }
+        } else if (s == "--profile") {
+            std::string v;
+            if (!needValue(i, "--profile", &v)) break;
+            if (v.empty()) {
+                a.ok = false;
+                a.error = "--profile needs a non-empty directory";
+            } else {
+                a.profile = v;
+            }
+        } else if (s == "--set") {
+            std::string v;
+            if (!needValue(i, "--set", &v)) break;
+            const std::size_t eq = v.find('=');
+            if (eq == std::string::npos || eq == 0 || eq + 1 == v.size()) {
+                a.ok = false;
+                a.error = "--set expects key=value, got '" + v + "'";
+            } else {
+                a.cliSettings.emplace_back(v.substr(0, eq), v.substr(eq + 1));
+            }
+        } else if (s == "--size") {
+            std::string v;
+            if (!needValue(i, "--size", &v)) break;
+            const std::size_t x = v.find_first_of("xX");
+            try {
+                if (x == std::string::npos) throw std::exception();
+                a.forceW = std::stoi(v.substr(0, x));
+                a.forceH = std::stoi(v.substr(x + 1));
+                if (a.forceW < 320 || a.forceH < 240 ||
+                    a.forceW > 8192 || a.forceH > 8192) {
+                    a.ok = false;
+                    a.error = "--size expects 320x240 .. 8192x8192, got '" + v + "'";
+                }
+            } catch (...) {
+                a.ok = false;
+                a.error = "--size expects WxH (e.g. 1600x900), got '" + v + "'";
+            }
         } else if (s == "--list-selftests") {
             a.listSelftests = true;
         } else if (s == "--selftest") {
@@ -195,6 +240,27 @@ EditorArgs parseEditorArgs(int argc, char** argv, uint64_t envFrames) {
             a.ok = false;
             a.error = "unknown argument '" + s + "'";
         }
+    }
+
+    // ---- P1-②：设置注册表激活（opt-in） ----
+    // 没给 --profile / MYVK_EDITOR_PROFILE 时整层关闭，四套旧状态文件照旧
+    // 走各自的 CWD 相对路径；--set / --size 仍可作为纯命令行层生效。
+    const char* envProfile = std::getenv("MYVK_EDITOR_PROFILE");
+    const std::string profile = a.profile.empty() && envProfile
+        ? std::string(envProfile) : a.profile;
+    SettingsRegistry& sr = SettingsRegistry::get();
+    if (!profile.empty()) {
+        std::string err;
+        sr.activate(profile, &err);
+        sr.redirectStatePaths();
+    }
+    for (const auto& kv : a.cliSettings)
+        sr.set(SettingsLayer::CommandLine, kv.first, kv.second);
+    if (a.forceW > 0 && a.forceH > 0) {
+        sr.set(SettingsLayer::CommandLine, "window.width",
+               std::to_string(a.forceW));
+        sr.set(SettingsLayer::CommandLine, "window.height",
+               std::to_string(a.forceH));
     }
 
     // --batch / --cmd 隐含开启批处理输出，但**不**起 stdin 线程：

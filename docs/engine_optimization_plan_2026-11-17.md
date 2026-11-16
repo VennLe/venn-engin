@@ -6,6 +6,12 @@
 > 逐例日志 `round4_logs/` 与 `_regression/*.log`。
 > 基线结论：**149 PASS / 47 FAIL / 0 SKIP / 0 TIMEOUT，149/196 = 76.0%**。
 
+> ⚠ **同名分期澄清（2026-11-17）**：本文 §4 的「P0/P1/P2」是**回归改进路线**；
+> §7 的「P0 三项」及后续 `docs/ui_arch_p1_delivery_2026-11-17.md` 的「P1」是
+> **UI 架构路线**（控件几何契约 / 可变布局树 / DPI → 组件元数据 SSOT / 设置五层 /
+> 密度与导航）。两套分期互不覆盖，本文 §4 的 P1 状态不因 UI P1 交付而改变。
+> UI P1 把 `--selftest=all` 的套件数从 15 提到 17，§7.5 的 15/15 是当时结论。
+
 ---
 
 ## 0 · 执行摘要：76% 不是质量分
@@ -486,6 +492,38 @@ P0 三项。这一轮的定位是**补抽象层，不是补功能**：引擎不�
 
 ---
 
+## 8 · P1 阶段落地：UI 架构三项（2026-11-17 第三轮）
+
+> 主交付：`docs/ui_arch_p1_delivery_2026-11-17.md`；回归口径与逐例定性：
+> `docs/full_regression_report_2026-11-13.md` §13。本节只做指针，避免两份文档结论漂移。
+> ⚠ 这里是**UI 架构 P1**，不是本文 §4 的**回归改进 P1（A2/A3/A4）**；后者仍未实施。
+
+- **P1-① 组件/字段元数据表 SSOT**：新增 `engine/ecs/ComponentSchema.h`
+  （47 组件 / 20 分区 / 6 个 `component.set` 可写字段），`AgentCommands.cpp` 的
+  `hasComponent/addComponent/component.set` 与 `InspectorPanel.cpp` 的
+  `sectionKeywords/podKindOf/resetSection` 全部改为表派生；新增
+  `tools/check_component_schema.py` 静态闸门（29 项，秒级、不跑 GUI）。
+  诚实边界：新增组件的 4 处**行为实现**（struct / 绘制函数体 / 序列化 / i18n）仍需手写。
+- **P1-② Settings Registry**：新增 `editor/SettingsRegistry.h`，
+  `Default → Project → User → Workspace → CommandLine` 五层覆盖；
+  `--profile <dir>` 把 `layout.json / prefs.json / window.ini / imgui.ini` 收进单一目录，
+  `--set k=v` / `--size WxH` 进命令行层。**默认 opt-in**，没有 profile 时旧 CWD 路径逐位不变。
+- **P1-③ 密度与导航**：折叠状态持久化（`MYVK_EDITOR_INSP_PERSIST`）、
+  命令面板投影 49 条 `agent.*`（`MYVK_EDITOR_CMDPAL_ALL`）、
+  命令命中列表与 ContentBrowser 列表视图接 `ImGuiListClipper`（`MYVK_EDITOR_VIRTUALIZE`）。
+  三项均 opt-in；Hierarchy 递归树虚拟化顺延（会改变 `HIER-ROW <i>` 行号语义）。
+- **验收**：专项 `P1-UI-TOTAL 34/34`、静态闸门 29 项、纯 CPU 自检
+  `SCHEMA 21/0` / `SETTINGS 11/0` / `--selftest=all 17/17`、CTest `8/8`、`BUILD_RC=0`。
+  影响面 17 例定点复筛 **11/17 PASS**：5 条与 196 例基线逐字一致的既有红
+  （`layout_drag` D1 / `content_browser` / `viewport` V3b / `mesh_params` R1 / `ui2`），
+  1 条本轮自引入的 P-26（`verify_engine_p0` C/⑤ 登记表漏登）修复后单跑转绿 → 等价 12/17，
+  **没有「基线 PASS → 本轮 FAIL」的用例**。
+- **没做的**：A2/A3/A4、§3.11 构建增量性、UI 架构 P2 一律未动；
+  **没有跑全量 `--all`、没有续跑**，`149/196` 仍是改动前那轮的唯一权威结论，
+  旧 `_progress.json` 指纹已不能与当前源码合并。
+
+---
+
 ## 附 · 证据索引
 
 | 用途 | 路径 |
@@ -500,3 +538,10 @@ P0 三项。这一轮的定位是**补抽象层，不是补功能**：引擎不�
 | P0 验收输出 / batch / 会话日志 | `_regression/verify_p0_run2.log` / `p0_batch_stdout.log` / `p0_session_stdout.log` |
 | P0 重编日志 | `_regression/build_p0_20261117b.log`（54 步，`BUILD_RC=0`） |
 | P0 影响面定点复筛 | `_regression/p0_spotcheck.log`、`_regression/runs/20261117-020831-9080/` |
+| **UI 架构 P1 交付文档** | `docs/ui_arch_p1_delivery_2026-11-17.md` |
+| P1 专项验收 / 输出 | `tools/verify_p1_ui_arch.py` / `_regression/verify_p1_ui_arch.log` |
+| P1 静态覆盖闸门 | `tools/check_component_schema.py` |
+| P1 重编日志 | `_regression/build_p1_20261117*.log`（末次 `...g.log`） |
+| P1 影响面定点复筛（两轮） | `_regression/p1_spotcheck.log`（与重编并发，9/17）/ `_regression/p1_spotcheck2.log`（重编后，11/17） |
+| P1 回归口径与 P-26 卡片 | `docs/full_regression_report_2026-11-13.md` §13 |
+| P1 修复后 `engine_p0` 单跑 | `_regression/runs/20261117-032636-37508/verify_engine_p0.log` |

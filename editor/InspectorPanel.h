@@ -92,6 +92,13 @@ public:
     static const char* tabId(int t);          // 持久化 & env 用的稳定名
     static int tabIndexById(const char* id);  // 找不到返回 -1
 
+    // ---- P1-③（2026-11-17）：折叠状态可选持久化 ----
+    // 只在 MYVK_EDITOR_INSP_PERSIST=1 时由 EditorApp 调用；默认零调用，
+    // 现有 INSP-SECTIONS / 9 个 INS-*-HEADER 判据的行为逐位不变。
+    // 导出按 key 排序，保证同一状态两次落盘逐字节一致。
+    void exportSectionState(std::vector<std::pair<std::string, bool>>& out) const;
+    void importSectionState(const std::vector<std::pair<std::string, bool>>& in);
+
     // ---- E11 自动化自检（由 Console `insp.selftest` 调用）----
     // 覆盖三件事：剪贴板 Copy→改值→Paste 往返一致；Reset to Default 回到
     // 构造默认；折叠状态按名持久化（面板级 map，与当前实体无关）。

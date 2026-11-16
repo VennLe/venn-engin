@@ -43,6 +43,13 @@ bool editorLayoutAutomationRun() {
            std::getenv("MYVK_NO_WINDOW_SAVE") != nullptr;
 }
 
+// P1-③：折叠状态持久化是 opt-in。默认关闭时布局文件的形状与 v3 完全相同，
+// 196 例回归和所有手写 layout 夹具都不受影响。
+bool inspectorStatePersistEnabled() {
+    const char* p = std::getenv("MYVK_EDITOR_INSP_PERSIST");
+    return p != nullptr && p[0] == '1';
+}
+
 // MYVK_EDITOR_LAYOUT 是否被**显式**指定（非空）。
 bool editorLayoutPathExplicit() {
     const char* p = std::getenv("MYVK_EDITOR_LAYOUT");
@@ -142,6 +149,23 @@ bool loadEditorLayoutFrom(const std::string& path, LayoutState& out) {
         }
     }
 
+    // P1-③：只在显式 opt-in 下读这两段，老文件没有它们就是空状态。
+    if (inspectorStatePersistEnabled()) {
+        if (j.contains("sectionOpen") && j["sectionOpen"].is_array()) {
+            for (const auto& it : j["sectionOpen"]) {
+                if (!it.is_object()) continue;
+                const std::string key = it.value("key", std::string());
+                if (key.empty()) continue;
+                s.sectionOpen.emplace_back(key, it.value("open", false));
+            }
+        }
+        if (j.contains("mruCommands") && j["mruCommands"].is_array()) {
+            for (const auto& it : j["mruCommands"]) {
+                if (it.is_string()) s.mruCommands.push_back(it.get<std::string>());
+            }
+        }
+    }
+
     // 防御：比例非法（NaN / 负 / >1）时退回默认，不让坏文件把布局搞成 0 宽
     for (int i = 0; i < kLayoutSplitNodes; ++i) {
         const float r = s.splitRatio[i];
@@ -227,6 +251,16 @@ bool saveEditorLayoutTo(const std::string& path, const LayoutState& s) {
     j["maximized"] = s.maximized;
     j["inspTab"] = s.inspTab;
     j["recent"] = s.recent;
+
+    // P1-③：opt-in 且状态非空时才追加这两段；默认路径下文件形状不变。
+    if (inspectorStatePersistEnabled() && !s.sectionOpen.empty()) {
+        json arr = json::array();
+        for (const auto& kv : s.sectionOpen)
+            arr.push_back(json{{"key", kv.first}, {"open", kv.second}});
+        j["sectionOpen"] = arr;
+    }
+    if (inspectorStatePersistEnabled() && !s.mruCommands.empty())
+        j["mruCommands"] = s.mruCommands;
 
     // v3：完整树拓扑。tree[] 为空时**不写这段**，文件与 v2 形状一致 ——
     // 老版本引擎读到新文件也不会把它当坏档。

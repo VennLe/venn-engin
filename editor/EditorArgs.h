@@ -19,6 +19,8 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace editor {
 
@@ -39,6 +41,11 @@ struct EditorArgs {
     bool dpiAware = false;         // --dpi-aware：声明 per-monitor aware v2
     float dpiScale = 1.0f;         // --dpi-scale：显式缩放（1.0 = 逐位不变）
     bool dpiScaleExplicit = false; // 显式给了就不做 GLFW 自动检测
+    // P1-② 设置层：单一 profile 目录 + 命令行覆盖 + 显式窗口尺寸。
+    // 三者默认全空 = 注册表不激活，四套旧状态文件的路径逐位不变。
+    std::string profile;
+    std::vector<std::pair<std::string, std::string>> cliSettings;
+    int forceW = 0, forceH = 0;
     bool ok = true;
     std::string error;
 

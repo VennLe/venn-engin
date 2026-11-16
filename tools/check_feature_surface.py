@@ -661,6 +661,14 @@ ALLOW_EXACT = {
     #    的 C/⑤、B/⑨「特性闸门 PASS」各红 1 条 —— 是这次修 P-17 自己带出来的
     #    回归，不是引擎功能问题。登记后三例单跑复筛通过。
     "MYVK_PROGRESS_PATH",
+    # UI 架构 P1（2026-11-17）：两个纯 CPU 自检套件的 env 别名，只出现在
+    # `--list-selftests` 的展示表里；正规入口是 `--selftest=<suite>`。
+    "MYVK_COMPONENT_SCHEMA_TEST",
+    "MYVK_SETTINGS_TEST",
+    # P1-② 单一 profile 的内部路径重定向。engine/ui 不能反向 include
+    # editor/，所以由 SettingsRegistry 注入 env；用户的入口是 `--profile`，
+    # 这个变量本身不是可配置项，不该出现在 Preferences 里。
+    "MYVK_IMGUI_INI",
 }
 # ③ 诊断 dump（`*_DBG`）。`*_DUMP` 同义：只打日志、不改行为，
 #    与 `MYVK_PHYS_DUMP=<N>`（每 N 帧一行 `PHYS-BODY`）是同一类。

@@ -2,8 +2,11 @@
 
 #include "Localization.h"
 #include "core/Logger.h"
+#include "EngineCommand.h"       // P1-③：契约层命令投影
 
 #include <imgui.h>
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -31,6 +34,72 @@ bool isWordStart(const char* hay, int i) {
 }
 
 }  // namespace
+
+// ============================================================
+// P1-③：把 EngineCommandRegistry（270+ 条）只读投影进命令面板。
+// 默认关闭；只有 MYVK_EDITOR_CMDPAL_ALL=1 时才往 E18 表里追加条目，
+// 因而 CMD-REGISTRY count / CMD-PALETTE-HIT 的默认输出逐字不变。
+// 执行走契约层的统一执行器（权限 / dry-run / 日志都复用），不另起一套。
+// ============================================================
+namespace {
+CmdContext g_uiCmdCtx;
+bool g_projectionDone = false;
+
+bool envOn(const char* key) {
+    const char* v = std::getenv(key);
+    return v != nullptr && v[0] != '\0';
+}
+}  // namespace
+
+// 统一执行器的一层薄封装：把 include 依赖收在本 TU，避免头文件互相牵连。
+static void engineRun(nlohmann::json& req, CmdContext& cx);
+
+void setUiCommandContext(EditorContext* ctx, EditorApp* app,
+                         CommandRegistry* uiCommands) {
+    g_uiCmdCtx.ctx = ctx;
+    g_uiCmdCtx.app = app;
+    g_uiCmdCtx.uiCommands = uiCommands;
+    g_uiCmdCtx.via = "ui";
+    g_uiCmdCtx.maxPermission = CmdPermission::Dangerous;
+    g_uiCmdCtx.force = true;
+}
+
+int projectEngineCommands(CommandRegistry& reg) {
+    if (!envOn("MYVK_EDITOR_CMDPAL_ALL") || g_projectionDone) return 0;
+    g_projectionDone = true;
+    EngineCommandRegistry& engine = EngineCommandRegistry::get();
+    int n = 0;
+    for (const EngineCommand& ec : engine.all()) {
+        if (ec.fromUi) continue;   // ui.* 是 E18 自己包出来的，会绕回去
+        CommandDesc d;
+        d.id = std::string("agent.") + ec.id;
+        d.label = ec.label.empty() ? ec.id : ec.label;
+        d.category = ec.category.empty() ? std::string("Agent") : ec.category;
+        d.keywords = ec.doc;
+        d.when = []() { return g_uiCmdCtx.ctx != nullptr; };
+        const std::string target = ec.id;
+        d.run = [target]() {
+            if (!g_uiCmdCtx.ctx) return;
+            nlohmann::json req;
+            req["id"] = "ui";
+            req["cmd"] = target;
+            req["params"] = nlohmann::json::object();
+            req["force"] = true;
+            CmdContext cx = g_uiCmdCtx;
+            engineRun(req, cx);
+        };
+        reg.add(std::move(d));
+        ++n;
+    }
+    core::logMessage(core::LogLevel::Info,
+                     "NAV-CMDALL total=%zu projected=%d",
+                     engine.all().size(), n);
+    return n;
+}
+
+static void engineRun(nlohmann::json& req, CmdContext& cx) {
+    EngineCommandRegistry::get().execute(req, cx);
+}
 
 int fuzzyScore(const char* needle, const char* hay) {
     if (!needle || !hay || !needle[0]) return 0;
@@ -373,6 +442,9 @@ bool drawCommandPalette(CommandRegistry& reg, bool* open) {
         // 候选只算一次（↑↓ 与列表共用同一份，避免两次 search 结果不一致）
         std::vector<const CommandDesc*> hits = reg.search(g_p.query, 200);
         const int nHits = static_cast<int>(hits.size());
+        // P1-③：长列表虚拟化也是 opt-in。默认仍按 kMaxShown=12 全量绘，
+        // 与 196 例的 CMD-PALETTE-HIT 顺序/几何完全一致。
+        const bool virtualize = envOn("MYVK_EDITOR_VIRTUALIZE");
         if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) && nHits > 0)
             g_p.sel = (g_p.sel + 1) % nHits;
         if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && nHits > 0)
@@ -388,11 +460,26 @@ bool drawCommandPalette(CommandRegistry& reg, bool* open) {
             for (const CommandDesc* c : near) drawRow(*c, false);
         } else {
             const int kMaxShown = 12;
-            const int shown = std::min<int>(static_cast<int>(hits.size()),
-                                            kMaxShown);
+            const int shown = virtualize
+                ? nHits
+                : std::min<int>(static_cast<int>(hits.size()), kMaxShown);
+            const ImGuiWindowFlags childFlags = virtualize
+                ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoScrollbar;
             ImGui::BeginChild("##hits", ImVec2(0.0f, ImGui::GetTextLineHeightWithSpacing() * 13.0f), false,
-                              ImGuiWindowFlags_NoScrollbar);
-            for (int i = 0; i < shown; ++i) drawRow(*hits[i], i == g_p.sel);
+                              childFlags);
+            if (virtualize) {
+                // ImGui 1.93 的新 API：无参构造 + Begin(n) + Step() 循环。
+                // 等高行 + 固定 13 行视口，正好是 clipper 的标准用法。
+                ImGuiListClipper clipper;
+                clipper.Begin(nHits);
+                while (clipper.Step()) {
+                    for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+                        drawRow(*hits[static_cast<size_t>(i)], i == g_p.sel);
+                }
+            } else {
+                for (int i = 0; i < shown; ++i)
+                    drawRow(*hits[static_cast<size_t>(i)], i == g_p.sel);
+            }
             ImGui::EndChild();
             if (static_cast<int>(hits.size()) > kMaxShown)
                 ImGui::TextColored(ImVec4(0.55f, 0.55f, 0.60f, 1.0f),
@@ -429,6 +516,11 @@ bool drawCommandPalette(CommandRegistry& reg, bool* open) {
                                  hits[static_cast<size_t>(i)]->label.c_str(),
                                  hits[static_cast<size_t>(i)]->category.c_str(),
                                  hits[static_cast<size_t>(i)]->shortcut.c_str());
+            }
+            if (virtualize) {
+                core::logMessage(core::LogLevel::Info,
+                                 "NAV-CLIPPER items=%d shown=%d", nHits,
+                                 virtualize ? nHits : std::min<int>(nHits, 12));
             }
             if (hits.empty()) {
                 const auto near = reg.closest(g_p.query, 3);

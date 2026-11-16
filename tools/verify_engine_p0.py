@@ -453,11 +453,11 @@ def group_c(with_smoke):
     # 新前缀不能撞上任何既有日志锚点 / 断言串
     collisions = []
     for p in verify:
-        # 同一协议家族的兄弟脚本（P1 / P2）都是解析这个前缀的，
-        # 不算冲突；每加一个 Pn 验收脚本都要在这里同步登记。
+        # 同一协议家族的兄弟脚本（P0~P3 契约脚本 + P1 UI 架构专项）都是解析
+        # 这个前缀的，不算冲突；每加一个 Pn 验收脚本都要在这里同步登记。
         if os.path.basename(p) in ("verify_engine_p0.py", "verify_engine_p1.py",
-                                   "verify_engine_p2.py",
-                                   "verify_engine_p3.py"):
+                                   "verify_engine_p2.py", "verify_engine_p3.py",
+                                   "verify_p1_ui_arch.py"):
             continue
         txt = open(p, "r", encoding="utf-8", errors="replace").read()
         if "VK-AGENT " in txt:

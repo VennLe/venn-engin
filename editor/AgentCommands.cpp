@@ -18,6 +18,7 @@
 #include "EditorApp.h"
 #include "EditorContext.h"
 #include "EditorLayoutIO.h"  // P0：命名工作区预设 IO
+#include "SettingsRegistry.h" // P1：五层设置覆盖链 + 单一 profile
 #include "assets/AssetBudget.h"
 #include "core/JobSystem.h"       // P2：job.stats 观测面
 #include "animation/LiveLink.h"   // P3：只读观测面的常量
@@ -32,6 +33,7 @@
 #include "rhi/MemoryAllocator.h"
 #include "rhi/PipelineCache.h"
 #include "ecs/Components.h"
+#include "ecs/ComponentSchema.h"  // P1-①：组件/字段元数据表（SSOT）
 #include "ecs/Entity.h"
 #include "ecs/World.h"
 #include "scene/Scene.h"
@@ -41,6 +43,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -52,67 +55,19 @@ namespace {
 using Json = nlohmann::json;
 
 // ---------------------------------------------------------------- 组件表
-// 一次定义、三处派生（has / add / list），避免「能查不能加」这类漂移。
-// 第三列 = 是否允许通过 component.add 挂上去。只放开**纯数据**组件：
-// 需要运行时/GPU 初始化或外部资产引用的（粒子、地形、水、对话播放器、
-// 蒙皮网格…）必须从既有面板走，否则加了个空壳组件却不报错，正是审计
-// 报告 §2 断层 B 说的静默失败。
-#define VENN_COMPONENT_TABLE(X)                                              \
-    X("name",                 ecs::NameComponent,                  true)   \
-    X("transform",            ecs::TransformComponent,             true)   \
-    X("hierarchy",            ecs::HierarchyComponent,             true)   \
-    X("visibility",           ecs::VisibilityComponent,            true)   \
-    X("locked",               ecs::LockedComponent,                true)   \
-    X("collision",            ecs::CollisionComponent,             true)   \
-    X("rigidBody",            ecs::RigidBodyComponent,             true)   \
-    X("trigger",              ecs::TriggerComponent,               true)   \
-    X("physicsMaterial",      ecs::PhysicsMaterialComponent,       true)   \
-    X("navAgent",             ecs::NavAgentComponent,              true)   \
-    X("characterController",  ecs::CharacterControllerComponent,  true)   \
-    X("camera",               ecs::CameraComponent,                true)   \
-    X("directionalLight",     ecs::DirectionalLightComponent,      true)   \
-    X("pointLight",           ecs::PointLightComponent,            true)   \
-    X("spotLight",            ecs::SpotLightComponent,             true)   \
-    X("animator",             ecs::AnimatorComponent,              true)   \
-    X("gameStart",            ecs::GameStartComponent,             true)   \
-    X("script",               ecs::ScriptComponent,                true)   \
-    X("scriptVars",           ecs::ScriptVarsComponent,            true)   \
-    X("gameplay",             ecs::GameplayComponent,              true)   \
-    X("springBone",           ecs::SpringBoneComponent,            true)   \
-    X("lookAt",               ecs::LookAtComponent,                true)   \
-    X("twoBoneIK",            ecs::TwoBoneIKComponent,             true)   \
-    X("mesh",                 ecs::MeshComponent,                  false)  \
-    X("material",             ecs::MaterialComponent,              false)  \
-    X("skinnedMesh",          ecs::SkinnedMeshComponent,           false)  \
-    X("morph",                ecs::MorphComponent,                 false)  \
-    X("expression",           ecs::ExpressionComponent,            false)  \
-    X("sequencer",            ecs::SequencerComponent,             false)  \
-    X("dialogue",             ecs::DialogueComponent,              false)  \
-    X("animKeyMap",           ecs::AnimKeyMapComponent,            false)  \
-    X("animationClip",        ecs::AnimationClipComponent,         false)  \
-    X("joint",                ecs::JointComponent,                 false)  \
-    X("cameraPath",           ecs::CameraPathComponent,            false)  \
-    X("decal",                ecs::DecalComponent,                 false)  \
-    X("player",               ecs::PlayerComponent,                false)  \
-    X("playerLimb",           ecs::PlayerLimbComponent,            false)  \
-    X("fxHost",               ecs::FxHostComponent,                false)  \
-    X("audioSource",          ecs::AudioSourceComponent,           false)  \
-    X("audioListener",        ecs::AudioListenerComponent,         false)  \
-    X("reflectionProbe",      ecs::ReflectionProbeComponent,       false)  \
-    X("particleEmitter",      ecs::ParticleEmitterComponent,       false)  \
-    X("terrain",              ecs::TerrainComponent,               false)  \
-    X("water",                ecs::WaterComponent,                 false)  \
-    X("boneAttachment",       ecs::BoneAttachmentComponent,        false)  \
-    X("prefabLink",           ecs::PrefabLinkComponent,            false)  \
-    X("cardDeck",             ecs::CardDeckComponent,              false)
-
+// P1-①（2026-11-17）：唯一清单已平移到 engine/ecs/ComponentSchema.h，
+// 并扩列成「组件 / 分区 / 字段」三张元数据表。这里只做 **typed 展开**：
+// has / add / list 三处派生，输出顺序与旧的 VENN_COMPONENT_TABLE 逐字一致。
+// 第三列 ADD 的口径不变：只放开纯数据组件，其它必须从既有面板走
+// （见 ComponentSchema.h 注释与审计 §2 断层 B）。
 struct ComponentKind { const char* name; bool addable; };
 
 const std::vector<ComponentKind>& componentKinds() {
     static const std::vector<ComponentKind> k = [] {
         std::vector<ComponentKind> out;
-#define X(NAME, TYPE, ADD) out.push_back({NAME, ADD});
-        VENN_COMPONENT_TABLE(X)
+#define X(NAME, TYPE, ADD, SECTION, TAB, POD, JSONKEY, ANCHOR)              \
+        out.push_back({NAME, ADD});
+        VENN_COMPONENT_SCHEMA(X)
 #undef X
         return out;
     }();
@@ -121,21 +76,22 @@ const std::vector<ComponentKind>& componentKinds() {
 
 bool hasComponent(const ecs::World& w, ecs::Entity e,
                   const std::string& n) {
-#define X(NAME, TYPE, ADD) if (n == NAME) return w.has<TYPE>(e);
-    VENN_COMPONENT_TABLE(X)
+#define X(NAME, TYPE, ADD, SECTION, TAB, POD, JSONKEY, ANCHOR)              \
+    if (n == NAME) return w.has<TYPE>(e);
+    VENN_COMPONENT_SCHEMA(X)
 #undef X
     return false;
 }
 
 bool addComponent(ecs::World& w, ecs::Entity e, const std::string& n) {
-#define X(NAME, TYPE, ADD)                                                  \
+#define X(NAME, TYPE, ADD, SECTION, TAB, POD, JSONKEY, ANCHOR)              \
     if (n == NAME) {                                                        \
         if (!ADD) return false;                                             \
         if (w.has<TYPE>(e)) return true;   /* 幂等：已有就不重复写 */       \
         w.add<TYPE>(e);                                                     \
         return true;                                                        \
     }
-    VENN_COMPONENT_TABLE(X)
+    VENN_COMPONENT_SCHEMA(X)
 #undef X
     return false;
 }
@@ -583,23 +539,34 @@ void registerAgentCoreCommands() {
             const std::string field = p["field"].get<std::string>();
             const Json& v = p["value"];
             auto& w = cx.ctx->editorScene().world();
-            // 先在快照之外做完整校验，避免「改了一半才报错」。
-            if (comp == "transform") {
-                if (field != "position" && field != "rotation" &&
-                    field != "scale")
+            // P1-①：可写字段白名单改由 ComponentSchema 的字段表派生，
+            // 不再在这里手写第二份 if-else 清单。校验分支仍按组件分开，
+            // 是为了保持既有错误码 / 错误文案逐字不变。
+            const vcs::FieldDesc* fd = vcs::findField(comp.c_str(),
+                                                      field.c_str());
+            if (!fd || !fd->undo) {
+                if (comp == "transform")
                     return CmdResult::fail(CmdErrorCode::NotSupported,
                                            "transform." + field);
+                if (comp == "name" || comp == "visibility")
+                    return CmdResult::fail(CmdErrorCode::InvalidParams,
+                        comp + "." + field + " is not a writable field");
+                return CmdResult::fail(CmdErrorCode::NotSupported,
+                    "component.set does not support '" + comp +
+                    "'; no change was applied");
+            }
+            // 先在快照之外做完整校验，避免「改了一半才报错」。
+            if (comp == "transform") {
                 float f[3];
                 if (!vec3FromJson(v, f, &err))
                     return CmdResult::fail(CmdErrorCode::InvalidParams, err);
                 (void)f;
             } else if (comp == "name") {
-                if (field != "name" || !v.is_string())
+                if (!v.is_string())
                     return CmdResult::fail(CmdErrorCode::InvalidParams,
                                            "name.name expects a string");
             } else if (comp == "visibility") {
-                if ((field != "visible" && field != "castShadow") ||
-                    !v.is_boolean())
+                if (!v.is_boolean())
                     return CmdResult::fail(CmdErrorCode::InvalidParams,
                                            "visibility expects a bool");
             } else {
@@ -1463,11 +1430,116 @@ void registerLayoutCommands() {
     }
 }
 
+// ============================================================
+// P1（2026-11-17）：元数据表 / 设置层的只读观测面
+//
+// 只新增命令，不改任何既有命令的 id、返回字段或错误码；AGENT-READY 的
+// commands= 计数自然增加，verify_engine_p3.py 的「>= 270」是下界断言。
+// ============================================================
+void registerSchemaCommands() {
+    auto& reg = EngineCommandRegistry::get();
+
+    {
+        auto c = base("component.schema", "Component",
+                      "Read-only view of the component/section/field metadata "
+                      "tables (P1 SSOT). Optional filters: component, field.");
+        c.params.push_back(param("component", "string", false,
+                                 "only this component id"));
+        c.params.push_back(param("field", "string", false,
+                                 "only this field id"));
+        c.run = [](const Json& p, CmdContext&) -> CmdResult {
+            const std::string comp = p.value("component", std::string());
+            const std::string fld = p.value("field", std::string());
+            Json comps = Json::array();
+            for (const vcs::ComponentDesc& d : vcs::components()) {
+                if (!comp.empty() && comp != d.name) continue;
+                Json j = Json{{"name", d.name}, {"addable", d.addable},
+                              {"section", d.section}, {"tab", d.tab},
+                              {"pod", d.pod}, {"jsonKey", d.jsonKey},
+                              {"anchor", d.anchor}};
+                Json fs = Json::array();
+                for (const vcs::FieldDesc& f : vcs::fields()) {
+                    if (std::strcmp(f.component, d.name) != 0) continue;
+                    if (!fld.empty() && fld != f.field) continue;
+                    fs.push_back(Json{{"field", f.field}, {"kind", f.kind},
+                                      {"lo", f.lo}, {"hi", f.hi},
+                                      {"keywords", f.keywords},
+                                      {"tooltip", f.tooltip},
+                                      {"undo", f.undo}});
+                }
+                j["fields"] = fs;
+                comps.push_back(j);
+            }
+            Json secs = Json::array();
+            if (comp.empty()) {
+                for (const vcs::SectionDesc& d : vcs::sections())
+                    secs.push_back(Json{{"section", d.section},
+                                        {"tab", d.tab}, {"pod", d.pod},
+                                        {"anchor", d.anchor}});
+            }
+            CmdResult r = CmdResult::success("component schema");
+            r.data["components"] = comps;
+            r.data["sections"] = secs;
+            r.data["componentCount"] = vcs::components().size();
+            r.data["sectionCount"] = vcs::sections().size();
+            r.data["fieldCount"] = vcs::fields().size();
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+    {
+        auto c = base("settings.list", "Settings",
+                      "Read-only view of the five-layer settings registry "
+                      "(P1). Shows the resolved value and its winning layer.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            SettingsRegistry& reg = SettingsRegistry::get();
+            Json entries = Json::array();
+            for (const auto& kv : reg.resolved()) {
+                const ResolvedSetting& v = kv.second;
+                entries.push_back(Json{{"key", kv.first},
+                                      {"value", v.value},
+                                      {"layer", settingsLayerName(v.layer)},
+                                      {"found", v.found}});
+            }
+            CmdResult r = CmdResult::success("settings layers");
+            r.data["active"] = reg.active();
+            r.data["profile"] = reg.profileDir();
+            r.data["manifestVersion"] = reg.manifestVersion();
+            r.data["entries"] = entries;
+            r.data["count"] = entries.size();
+            Json layerNames = Json::array();
+            for (const char* n : {"default", "project", "user", "workspace",
+                                  "commandLine"}) layerNames.push_back(n);
+            r.data["layers"] = layerNames;
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+    {
+        auto c = base("settings.get", "Settings",
+                      "Resolve one key through the five layers and report "
+                      "which layer supplied it.");
+        c.params.push_back(param("key", "string", true, "setting key"));
+        c.run = [](const Json& p, CmdContext&) -> CmdResult {
+            const std::string key = p["key"].get<std::string>();
+            const ResolvedSetting v = SettingsRegistry::get().resolve(key);
+            CmdResult r = CmdResult::success("setting resolved");
+            r.data["key"] = key;
+            r.data["found"] = v.found;
+            r.data["value"] = v.value;
+            r.data["layer"] = settingsLayerName(v.layer);
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+}
+
 void registerBuiltinEngineCommands() {
     registerAgentCoreCommands();
     registerAgentImportCommands();
     registerWidgetGeometryCommands();
     registerLayoutCommands();
+    registerSchemaCommands();
 }
 
 }  // namespace editor

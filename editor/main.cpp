@@ -37,6 +37,8 @@
 #include "core/CrashHandler.h"
 #include "core/Dpi.h"     // P0：逻辑/物理像素换算（默认 1.0，显式 opt-in）
 #include "core/Logger.h"
+#include "ecs/ComponentSchema.h"  // P1-①：元数据表纯 CPU 自检
+#include "SettingsRegistry.h"     // P1-②：五层设置覆盖链自检
 #include "core/Version.h"
 #include "animation/AnimationSelfTest.h"
 #include "character/MannequinSkeleton.h"
@@ -94,6 +96,8 @@ int stProject()     { return project::runProjectSelfTest() == 0 ? 0 : 1; }
 int stMultiSelect() { return editor::runMultiSelectSelfTest() == 0 ? 0 : 1; }
 int stLayout()      { return editor::runLayoutSelfTest() == 0 ? 0 : 1; }
 int stCommands()    { return editor::runEngineCommandSelfTest() == 0 ? 0 : 1; }
+int stSchema()      { return vcs::runSelfTest(); }
+int stSettings()    { return editor::SettingsRegistry::runSelfTest(); }
 
 struct SelftestSuite {
     const char* name;
@@ -117,6 +121,8 @@ const SelftestSuite kSelftestSuites[] = {
     {"multiselect",    "MYVK_MULTISELECT_TEST",      stMultiSelect},
     {"layout",         "MYVK_LAYOUT_TEST",           stLayout},
     {"commands",       "MYVK_ENGINE_CMD_TEST",       stCommands},
+    {"componentschema","MYVK_COMPONENT_SCHEMA_TEST", stSchema},
+    {"settings",       "MYVK_SETTINGS_TEST",         stSettings},
 };
 const size_t kSelftestSuiteCount =
     sizeof(kSelftestSuites) / sizeof(kSelftestSuites[0]);
@@ -189,6 +195,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Editor: %s\n\n", args.error.c_str());
         editor::printEditorHelp();
         return 2;
+    }
+    // P1-②：profile 激活只在显式 opt-in 时打一行，默认零日志。
+    if (editor::SettingsRegistry::get().active()) {
+        VK_LOG_INFO("SETTINGS-INIT profile=%s version=%d entries=%zu",
+                    editor::SettingsRegistry::get().profileDir().c_str(),
+                    editor::SettingsRegistry::get().manifestVersion(),
+                    editor::SettingsRegistry::get().entryCount());
     }
     // ---- P-08：无窗口自检（argv 一等公民，纯 CPU、不建 Vulkan、不开窗） ----
     // `--selftest` 不带值时默认 anim，正是四个动画验收脚本的历史形态；

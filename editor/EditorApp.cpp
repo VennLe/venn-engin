@@ -22,6 +22,7 @@
 #include "ui/ImGuiTheme.h"
 #include "ui/UiChrome.h"
 #include "EditorLayoutIO.h"
+#include "SettingsRegistry.h"  // P1-②：单一 profile / 五层覆盖
 #include "ConsolePanel.h"
 #include "FeatureUIGen.h"
 // E21：通知 / 进度（构造即接管 Logger 的 hook）。
@@ -215,6 +216,13 @@ constexpr float kFloatGap = 8.0f;
 // 存档与 imgui.ini 一样落在当前工作目录（`make run` 会把 cwd 设到
 // build/bin，双击 exe 时就是 exe 目录）—— 两者保持一致，别分两处。
 constexpr const char* kWindowStateFile = "editor_window.ini";
+
+// P1-②：profile 激活时窗口几何改落 <profile>/window.ini；未激活时
+// 返回原来的 CWD 相对路径，逐位不变。
+const char* windowStateFile() {
+    if (const char* p = SettingsRegistry::get().windowStateFilename()) return p;
+    return kWindowStateFile;
+}
 // 第一次启动：主显示器工作区里居中、占 70%。之后按存档恢复。
 constexpr float kStartupScreenFraction = 0.70f;
 // 兜底尺寸（理论上只在拿不到显示器信息时用到）
@@ -1572,8 +1580,17 @@ void EditorApp::onInit() {
     //   （实测踩过）。脚本随后自己 SetWindowPos，用默认 1600x900 即可。
     if (!automationRun()) {
         core::applyStartupGeometry(window(), kStartupScreenFraction,
-                                   kWindowStateFile, kFallbackWindowW,
+                                   windowStateFile(), kFallbackWindowW,
                                    kFallbackWindowH);
+    }
+    // P1-②：--size WxH 走命令行层，覆盖存档几何。只在显式给过时生效，
+    // 自动化跑（上面跳过 applyStartupGeometry）也能用它做确定性落位。
+    {
+        int fw = 0, fh = 0;
+        if (SettingsRegistry::get().forcedWindowSize(&fw, &fh)) {
+            window().setWindowSize(fw, fh);
+            VK_LOG_INFO("SETTINGS-SIZE w=%d h=%d via=commandLine", fw, fh);
+        }
     }
 
     // 注意顺序：AssetManager 里存的是 renderer().textureContext() 的**拷贝**，
@@ -2299,6 +2316,10 @@ void EditorApp::onInit() {
         CommandRegistry::get());
     VK_LOG_INFO("AGENT-READY commands=%zu uiSynced=%d",
                 EngineCommandRegistry::get().size(), uiSynced);
+    // P1-③：命令面板投影（opt-in）。必须排在 syncFromUi 之后，否则投影
+    // 出来的条目会被反过来包成 ui.agent.* 造成自引用。
+    setUiCommandContext(m_ctx.get(), this, &CommandRegistry::get());
+    projectEngineCommands(CommandRegistry::get());
     const editor::EditorArgs& agentArgs = editor::EditorArgs::get();
     if (agentArgs.agent || !agentArgs.batch.empty() ||
         !agentArgs.cmd.empty()) {
@@ -3621,7 +3642,7 @@ void EditorApp::onShutdown() {
         VK_LOG_INFO("Editor: window geometry NOT saved (automation run)");
         return;
     }
-    core::saveWindowGeometry(window(), kWindowStateFile);
+    core::saveWindowGeometry(window(), windowStateFile());
 }
 
 // ---------------------------------------------------------------- 全屏同步
@@ -5732,6 +5753,11 @@ bool EditorApp::loadEditorLayoutFromDisk(const char* pathOverride) {
     if (m_inspector) {
         const int tab = InspectorPanel::tabIndexById(s.inspTab.c_str());
         if (tab >= 0) m_inspector->setActiveTab(tab);
+        // P1-③：折叠状态与命令 MRU 只在 opt-in 时读回（默认零调用）。
+        if (inspectorStatePersistEnabled() && !s.sectionOpen.empty())
+            m_inspector->importSectionState(s.sectionOpen);
+        if (inspectorStatePersistEnabled() && !s.mruCommands.empty())
+            CommandRegistry::get().importRecent(s.mruCommands);
     }
 
     const int ws = workspaceIndexOf(s.workspace.c_str());
@@ -5817,6 +5843,14 @@ bool EditorApp::saveEditorLayoutToDisk(const char* pathOverride) {
     s.maximized = slotPanelId(m_split->maximizedSlot());
     if (m_inspector) s.inspTab = InspectorPanel::tabId(m_inspector->activeTab());
     s.recent = m_ctx->recentScenes();
+    // P1-③：折叠状态 / MRU 只在 opt-in 时写（默认不写，文件形状不变）。
+    if (m_inspector && inspectorStatePersistEnabled()) {
+        m_inspector->exportSectionState(s.sectionOpen);
+        s.mruCommands = CommandRegistry::get().recent();
+        if (!s.sectionOpen.empty() || !s.mruCommands.empty())
+            VK_LOG_INFO("NAV-FOLD save=%zu mru=%zu", s.sectionOpen.size(),
+                        s.mruCommands.size());
+    }
 
     // v3：把当前**整棵树**（含运行时切出来的新节点）一并带走。
     m_split->exportTree(s.tree);
