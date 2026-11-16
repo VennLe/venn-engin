@@ -5,8 +5,12 @@
 >
 > ⚠ **执行边界（如实记录）**：正式轮在跑到第 10 例时被用户主动取消；随后用户明确指令
 > 「继续跑剩余 187 例」，round3 续跑从断点跑到 **62/196** 后再次被用户中断。
-> **三轮都没有跑完 196 例**，完整全量回归的 PASS/FAIL 最终结论**依然不存在**；
+> **这三轮都没有跑完 196 例**，当时完整全量回归的 PASS/FAIL 最终结论不存在；
 > 未执行部分一律标注「未执行」，不做任何推断。详见 §8。
+>
+> ✅ **重要更新（2026-11-16）**：后续 round5 分三段把 **196 例全部跑完并到达 runner 收尾**，
+> 最终 **149 PASS / 47 FAIL / 0 SKIP / 0 TIMEOUT**。本文前半部分是各轮历史记录，
+> **最终事实以 §10 为准**；下面的「完整结论不存在 / 134 例留白」等表述仅对当时那一轮成立。
 >
 > **工程**：`E:\code\cpp\venn-engin` · 基线 `77fabff`（P-13 修复）。
 > 开跑前工作树仅历史遗留 `_venn_verify/_edit_springarm_box.png`；跑完后新增本报告与运行时产物 `cache/pipeline.cache`（见 P-16）。
@@ -18,6 +22,10 @@
 > ①「修复 P-13」→ runner 落地单例超时 / 心跳 / 断点续跑 / 分片 / `--self-test`（见 P-13 卡片），未重启回归；
 > ②「继续跑剩余 187 例」→ round3 从 `verify_water` 断点续跑，实跑 53 例至 62/196 后被中断（见 §8）；
 > ③「继续未完成的任务」→ 收口本报告，**未重启、未续跑**任何回归（见 §7 纪律段）。
+>
+> **再后续（2026-11-14 ~ 11-16）**：先修 P-17、完成 12 例单跑复筛（§9），
+> 然后按用户「继续续跑剩余的134例」分三段跑完 196 例（§10）。
+> 两次 turn 中断都由 `_progress.json` 断点接住，没有重跑任何已有结论。
 
 ---
 
@@ -37,6 +45,7 @@
 正式轮改用带依赖的解释器，但**只完成 9/196 例即被用户取消**（第 10 例上无进展近 2 小时，见 P-13）。
 round3 是 P-13 修复后的**断点续跑**：合并正式轮前 9 例真实结论，从 `verify_water` 真跑 53 例至 **62/196** 后再次被用户中断。
 **没有任何一轮跑完 196 例**，完整结论不存在；134 例明确留白。
+（2026-11-16 补：这三轮的留白已由 round5 全部补齐，见 §10 / 下表末行。）
 
 ### 结果总览
 
@@ -45,6 +54,7 @@ round3 是 P-13 修复后的**断点续跑**：合并正式轮前 9 例真实结
 | 诊断轮 | 裸 `python` = WorkBuddy 内置 3.13.12（无 PIL/numpy） | **26/196 通过**，170 FAIL，`REGRESSION_RC=1`，17m19s | 混合轮：26 个 PASS 可采信；170 FAIL 中 160 为环境假红、10 例为候选真问题 |
 | 正式轮 | `.../python/envs/default/Scripts/python.exe`（3.13.14 / PIL 12.3.0 / numpy 2.5.4） | **9/196**：8 PASS / 1 FAIL / 0 SKIP，无总结行、无 `REGRESSION_RC` | 用户取消；**未完成**，见 §4 |
 | round3 续跑 | 同上（正确解释器）+ P-13 runner | **62/196**：50 PASS / 12 FAIL / 0 SKIP / **0 TIMEOUT**，75 条心跳；第 63 例刚启动即被中断 | 用户中断；**未完成**，见 §8。断点完整，`--resume-from verify_bottom_bar` 可续跑 134 例 |
+| **round5 全量（最终）** | 同上 + P-13/P-17 runner，分三段断点续跑 | **196/196**：**149 PASS / 47 FAIL / 0 SKIP / 0 TIMEOUT**，runner 正常收尾 | ✅ **完整结论已存在**，见 §10；两次中断均从断点接住，无重跑 |
 
 ---
 
@@ -554,7 +564,7 @@ runner 缺少单用例超时与进度心跳，是导致本次长时间挂起并�
 | P1 | GUI 用例场景隔离（禁止「最近场景」） | P-20 | 消除 156 实体基线污染 |
 | P1 | 环境事实收敛为可校验的单一来源 | P-02 | 文档 + 小工具 |
 | P1 | `make.cmd` 平台适配 / 工具缺失时输出 SKIP | P-09 | Shipping 链路从未被测 |
-| P1 | **续跑剩余 134 例并复核 10 个候选真问题** | P-05 | 断点已就绪，需用户明确指令 |
+| ~~P1~~ | ~~续跑剩余 134 例并复核 10 个候选真问题~~ → **✅ 已完成（2026-11-16）**：196 例全部跑完，149 PASS / 47 FAIL，见 §10 | P-05 / P-08 | 10 个候选已有真日志；P-08 由 5 例坐实，升为最高优先级 |
 | P2 | 外部贴图前置治理 / SKIP 清单 | P-06 | 前三轮 SKIP 均为 0，4 个前置用例仍未执行 |
 | P2 | 未登记文件清单导出 + TRIGGERS 补齐 | P-04 | 让增量回归重新有效 |
 | P2 | `gait_rig_mixamo` 白名单与实现同步 | §3 | 判据与实现脱节 |
@@ -614,6 +624,10 @@ PYX="/c/Users/v_lweiili/.workbuddy/binaries/python/envs/default/Scripts/python.e
 ---
 
 ## 7 · 未完成项与续跑方式
+
+> **2026-11-16 结案说明**：本节记录的是「当时」的未完成状态，保留原样作为历史。
+> 后续 round5 已把 196 例全部跑完并到达 runner 收尾（149 PASS / 47 FAIL），
+> **不再存在「134 例未执行」**；最终结论见 §10，路线图状态见 §10.7。
 
 **本次没有跑完完整全量回归**，这一点必须说清楚：
 
@@ -768,6 +782,7 @@ PYX="/c/Users/v_lweiili/.workbuddy/binaries/python/envs/default/Scripts/python.e
 - runner **未到收尾**：泄漏总扫描、`N/M 通过` 汇总、`REGRESSION_RC` 都没有；
 - P-17 未修、P-01 / P-14 未修、§3 的 10 个候选真问题未复核；
   （追加：**P-17 已于 2026-11-14 修复**；12 个 FAIL 已于同日单跑复筛，见 §9；P-01 / P-14 仍未修）
+  （追加 2026-11-16：剩余 134 例已由 round5 跑完，完整结论见 §10；P-01 / P-14 仍未修）
 - 本轮没有修改任何引擎源码、没有重跑任何已有结论的用例。
 
 ---
@@ -881,3 +896,147 @@ VP-RECT       =(310,139)-(1243,778)
 - `verify_joints` 的 D 段、`verify_particles` 的 Expand/Collapse/× 三处点击、`verify_content_browser`
   的 Hierarchy 拖拽，**只到「点击未生效」这一层**，没有继续挖到具体是锚点坐标、焦点还是控件命中盒。
 - `menu_wiring` 的 F1（Project Settings 画质面板 `None`）没有解释。
+
+---
+
+## 10 · 完整 196 例全量回归：最终结论（2026-11-14 启动 → 11-16 收口）
+
+> **授权**：用户 2026-11-14「继续续跑剩余的134例」；中途两次 turn 中断后
+> 分别以「继续未完成的任务」明确续跑。
+> **这一节推翻了本文开头的「完整结论不存在」** —— 现在 196 例**全部有结论**，
+> 前面的 §1/§7/§8 保留为各轮的历史记录，最终事实以本节为准。
+
+### 10.1 运行事实
+
+| 项 | 值 |
+| --- | --- |
+| 清单 | **196**（`DEFAULT`） |
+| 最终结论 | **149 PASS / 47 FAIL / 0 SKIP / 0 TIMEOUT / 0「脚本不存在」** |
+| 通过率 | **149/196 = 76.0%** |
+| runner 收尾 | `进度已落盘：_progress.json（196/196 例有结论）` → `149/196 通过` + 47 例失败名单；**到了收尾阶段**（前三轮都没有）。stdout 经 `tee` 转发，runner 自身的 `return 1` 被管道掩码，日志中没有 `REGRESSION_RC=` 行 |
+| 横切检查 | 无 `== 横切检查` 段 ⇒ 本轮日志里没有 `vkDestroyDevice` 泄漏报告 |
+| 断点 | `_progress.json` 196 条、`src_digest=794352cce3257648` 全程未变、无 `.tmp` 残留 |
+| 超时 | **0 次**；最长 `verify_launcher_create` 267.1s，远低于 900s 上限；`verify_water` 本轮沿用 round3 PASS 42.08s |
+| 分段 | ① 11-14 08:45 从 `verify_bottom_bar` 跑到 #79（turn 中断）→ ② 16:20 从 `verify_vertex_format` 跑到 #150（turn 中断）→ ③ 11-16 23:58 从 `verify_audio` 跑到 #196（**收尾完成**） |
+| 日志 | `E:/code/cpp/_venn_verify/_regression/round5_stdout_2026-11-14.log`（三段用 `tee -a` 追加，含分隔符）；逐例日志同目录 `<用例名>.log`；结论表 `round5_summary.md`；观察 `round5_observations.md` |
+| 命令 | `"$PYX" -u tools/run_regression.py --all --no-cache --resume-from <断点> --timeout 900 --heartbeat 30 --tail 12` |
+
+> 三段中「断点前结论沿用」的行会重复打印，但**没有一例被重跑**：`active` 由
+> P-17 修复后的主循环严格执行（62 → 79 → 150 → 196 条递增，指纹一致）。
+> 这正是 P-13 + P-17 的价值：两次中断、跨 2 天，没有浪费任何一条既有结论。
+>
+> **工作区卫生**：本轮重写了 6 张被 git 跟踪的 `_venn_verify/e14/vp_*.png` 基线截图
+> （`vp_alloff / vp_display_menu / vp_nohud_a / vp_nohud_b / vp_overlays / vp_prefs_reload`）。
+> 新截图已另存 `round5_artifacts/` 保全，再用 `git checkout --` 把 6 个文件恢复到已提交版本，
+> **不把运行时产物混进提交**。这与 §9.3 `verify_viewport` 的 V3b 基线漂移是同一现象，
+> 也再次印证 P-10 / P-14：截图类用例应当写到按轮次归档的目录里。
+
+### 10.2 47 例 FAIL 分组
+
+| 组 | 例数 | 用例 | 性质 |
+| --- | --- | --- | --- |
+| **A** round3 的 12 例（§9 已单跑复筛） | 12 | shadow_hardening, toon_shading, render_queue, add_menu, mesh_params, menu_wiring, joints, primitive_roundtrip, camfx, taa, particles, content_browser | 6 判据 + 5 UI 自动化 + 1 场景未隔离，**12/12 稳定复现** |
+| **B** 动画自检契约（**P-08 实锤**） | 5 | `p0_authoring`, `p1_animgraph`, `p2_animation`, `p3_scale`, `anim_runtime` | A 组自检**一条都没跑**（见 10.3） |
+| **C** 我修 P-17 自己引入的回归 | 3 | `engine_p1`, `engine_p2`, `engine_p3` | 裸 env `MYVK_PROGRESS_PATH` 未登记 ⇒ 特性闸门红 1 条；**已修且 3/3 复筛 PASS**（见 10.4） |
+| **D** 脚本自身崩溃 / 环境缺失 | 3 | `multi_terrain`, `terrain_editor`, `shipping` | 见 10.5 |
+| **E** UI 自动化命中 / 锚点（R1 家族） | 11 | `viewport`, `camera_move`, `character_import`, `save_panel`, `settings_layers`, `ui2`, `ui_editor`, `script_editor`, `material_import`, `multiselect`, `layout_drag` | 与 §9.4 R1 同类：锚点在面板外 / 点击未生效 / 判据耦合场景状态 |
+| **F** 判据、基线、资源与数值 | 13 | `morph`, `anim_layers`, `save_slots`, `expression`, `ui_actions`, `capsule_shape`, `package`, `skin_capacity`, `launcher_display`, `autorig`, `procanim`, `char_preview`, `brush_ring` | 见 10.6 |
+
+合计 12+5+3+3+11+13 = **47**。
+
+### 10.3 P-08 被完整轮证实：39 条动画自检长期空转
+
+四份动画验收脚本的 A 组在同一个位置全红，证据逐字一致：
+
+```
+[FAIL] A/ANIM-TOTAL fail=0        没找到 ANIM-TOTAL
+[FAIL] A/p0_* 自检全 PASS          0 条，失败=[]
+[FAIL] A/点名 p0_empty_path_bitwise  result=PASS      ← 点名断言查不到自检输出行
+[FAIL] A/① P3 自检条目数 >= 35     0 条
+[FAIL] A/③ ANIM-TOTAL fail=0 且总数 >= 615  no_total
+```
+
+`tools/verify_p0_authoring.py:269` 调用 `[EDITOR_EXE, "--selftest"]` + `MYVK_ANIM_TEST` env，
+但 P0 引入严格 argv 校验后 `--selftest` 成了未知参数（`EditorArgs.cpp` 无该分支，
+`main.cpp:105` 先 `return 2`，`MYVK_ANIM_TEST` 在 `:135` 之后才处理）→ 自检进程
+**根本没跑**，A 组拿不到任何输出，被 B/C 组的 PASS 掩盖至今。
+`verify_anim_runtime` 的 `ANIM-TOTAL pass=615 fail=0` + `缺少断言: gait_rig_mixamo`
+则是同一条链上的白名单/断言脱节（§5 的 P2 项）。
+
+**这是本轮最有价值的发现**：完整轮之前，这 5 例从未被跑到，所以 §3 只能把它列为
+「候选真问题」；现在有 5 份真实日志坐实，修 `--selftest` 兼容别名应排到路线图最前。
+
+### 10.4 自引入回归：已修并复筛
+
+- `verify_engine_p1/p2/p3` 各自 `PASS=45/45/48 FAIL=1`，唯一红项都是
+  「特性闸门 `check_feature_surface` 结果 PASS」：
+  `D 裸 env 未登记: MYVK_PROGRESS_PATH  tools/run_regression.py`。
+- 根因是**我在 P-17 修复里**给 `PROGRESS_PATH` 加了 `MYVK_PROGRESS_PATH` 覆盖，
+  却没在 `tools/check_feature_surface.py` 的 `ALLOW_EXACT` 白名单登记。
+- 处理：按「路径覆盖 / 纯测试钩子」口径补登记并写明理由；
+  `check_feature_surface.py` → **结果: PASS（50 个特性全部有 UI 面；无裸 env 漏网）**；
+  `run_regression.py --self-test` 35/35、`check_regression_map.py` PASS；
+  三例单跑复筛 `verify_engine_p1/p2/p3` → **3/3 通过**（`round5_postfix_3cases.log`）。
+- **口径说明**：全量轮的权威数字仍是 **149/196**；把这三例按复筛后计入是
+  **152/196**，两者都如实记录，不混为一谈。
+- ⚠ P-14 再现：这三例的 `<用例名>.log` 已被复筛覆盖，原始 FAIL 证据只保存在
+  `round5_stdout_2026-11-14.log` 的 `--tail 12` 尾部。
+
+### 10.5 D 组：脚本自身崩溃（不是引擎功能回归）
+
+| 用例 | 证据 |
+| --- | --- |
+| `multi_terrain` | `verify_multi_terrain.py:77 next(e for e in scene["entities"] if "terrain" in e)` → `StopIteration`；`PROBE terrains=6`（模板场景里已无名字带 terrain 的实体） |
+| `terrain_editor` | `PIL ImageFile._save` → `ValueError: cannot write empty image`（截图区域为空） |
+| `shipping` | `subprocess.CreateProcess → FileNotFoundError [WinError 2]`，traceback 落在 **WorkBuddy 内置 3.13.12**，对应 §3 的 **P-09**（`make.cmd` 平台适配 / 工具缺失应输出 SKIP） |
+
+### 10.6 其余新 FAIL 的关键数值（供逐条改进）
+
+| 用例 | 关键证据 |
+| --- | --- |
+| `viewport` (#67) | `V3b 天空/色调逐位不变` 参考 `[149.45 158.92 173.71]` vs `[198.46 208.10 215.67]`，最大通道差 **49.185**（要求 <1.0）；V7d2~V8 其余 8 条全 PASS → 基线过时 |
+| `camera_move` (#103) | 12 项红，含 `B2b 锚点横向都在面板内（没被裁掉）`、`B7a 能把 Bake 按钮滚进可视区` → **§9.4 R1 再次独立复现** |
+| `save_slots` (#92) | `B4b/B6 sceneHash 8ad8… vs 87f8…`，`applied=2 extra=16 drift=0` → 与 P-20「启动恢复上次场景」同源 |
+| `settings_layers` (#145) | `H1 build/bin/config 下没有测试残留的 render*.json` got `['render.json']` → **P-10 历史残留** |
+| `capsule_shape` (#128) | `A5 直段 36 行（至少 138）`、`A2 中点行宽=80/88` → 轮廓判据与几何不符 |
+| `package` (#133) | `B13` 6 个地形/材质/贴图资源没有打进包（其余 G1~G4、J10~J15 全 PASS） |
+| `launcher_display` (#163) | HiRes 客户区 **3840×2088**，期望 1920×1080（正好 2×，疑似 DPI 缩放）；三张截图尺寸不一致 |
+| `morph` (#81) | `E1 VFMT 行` FAIL，`loaded=1 fbxFallback=1`（28 项里只红这 1 项） |
+| `skin_capacity` (#138) | `ANIM-SKIN-CAP caps=[]`、`from=None need=None`，但 `B/C` 两条（jointBase 不重叠、无 OVERFLOW）PASS；与 P3 蒙皮扩容相关，需单独复核 |
+| `anim_layers` (#84) | `④ Allow=spine2 上半身动了 0.00%` / 下半身没动，其余 9 条 PASS |
+| `expression` (#107) | `C4 自动眨眼 count=1`（2 秒内要求 ≥3）；40/41 PASS，疑似计时抖动 |
+| `char_preview` (#176) | `P7 起跳 v0=4.42 / 0.70m`，期望 1.00m；12/13 PASS |
+| `procanim` (#169) | `A4 走：脚的前向位移 0.079m`（要求 0.4~1.3m）；21 通过 / 5 失败 |
+| `brush_ring` (#180) | `A 圆环画出来了 0 px` |
+| `material_import` (#183) | `没有 INS-MATSRC-INIT` |
+| `multiselect` (#185) | 12 项：Ctrl+点 / Shift+点 / 批量拖拽 / 一次撤销 全部没生效 |
+| `ui_actions` (#110) | rc=6，`[A] 退出码 0` / `[A] fail=0` 两条包装层断言红，E 组真鼠标 5 条全 PASS |
+| `ui_editor` (#148) | 53/56 PASS，`D1 打开坏文件` 等 3 项红 |
+| `script_editor` (#157) | Reset 相关 6 项（`vars_after=None`、`red=0.00%`、`kv_lines=0`），15 PASS |
+| `autorig` (#168) | `R1 自动绑骨跑通` FAIL（`R0 剥骨架` PASS） |
+| `ui2` (#147) | 11 项未通过（需看逐例日志） |
+| `save_panel` (#139) | 7 项：`B1 点 Save → SAVEPANEL op=save ok=1` 等 |
+| `layout_drag` (#131) | `D1 拖到格子中部产生了 LAYOUT-MERGE`（E4~F7 其余全 PASS） |
+| `character_import` (#74) | 唯一红项「点完之后 Animator 段出现」；G3 存盘重开链全 PASS |
+| `joints` (#35, §9 已复筛) | 见 §9.3 |
+
+### 10.7 路线图（§5）收口状态
+
+| §5 事项 | 状态 |
+| --- | --- |
+| P-13 单用例超时 / 心跳 / 断点 | ✅ 三次中断、跨 2 天，196 条结论一条没丢 |
+| P-17 主循环按 active 续跑 | ✅ 三段续跑分别合并 62 / 79 / 150 条，无重跑 |
+| 12 例单跑复筛 | ✅ §9 |
+| **续跑剩余 134 例 + 复核 §3 的 10 个候选** | ✅ **本轮完成**；10 个候选中至少 `anim_runtime / shipping / settings_layers / p0~p3 / skin_capacity` 已拿到真日志 |
+| **P-08 恢复 `--selftest` 别名** | ⬆ **升为最高优先级**：5 例实测坐实 39 条自检空转 |
+| P-01 依赖探针 / P-14 日志按轮归档 | ❌ 仍未修（本轮再次出现日志覆盖，见 10.4） |
+| P-09 / P-10 / P-15 / P-18~P-21 | ❌ 判据与脚本侧治理仍未动，现已全部有实测证据 |
+
+### 10.8 明确没做的
+
+- 没有改任何引擎源码、`verify_*.py` 判据或 `DEFAULT` 清单；本轮唯一代码改动是
+  **补登记 `MYVK_PROGRESS_PATH`**（`tools/check_feature_surface.py`，属 `tools/`，
+  不在 `WATCH_ROOTS`，`src_digest` 未变）。
+- 47 例 FAIL **没有逐例单跑复筛**（只有 §9 的 12 例和 10.4 的 3 例复筛过）；
+  本节给的是「全量轮一次实测 + 日志证据」，不是「已定性」。
+- 没有重跑整轮；`149/196` 是这一轮的唯一权威结论。
