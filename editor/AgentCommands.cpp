@@ -17,13 +17,16 @@
 #include "ConsolePanel.h"
 #include "EditorApp.h"
 #include "EditorContext.h"
+#include "EditorLayoutIO.h"  // P0：命名工作区预设 IO
 #include "assets/AssetBudget.h"
 #include "core/JobSystem.h"       // P2：job.stats 观测面
 #include "animation/LiveLink.h"   // P3：只读观测面的常量
 #include "render/SkinningLod.h"   // P3：只读观测面的常量
 
 #include "core/CrashHandler.h"
+#include "core/Dpi.h"        // P0：逻辑/物理像素换算
 #include "core/Logger.h"
+#include "ui/DebugRects.h"   // P0：控件几何契约（widget.* 查询面）
 #include "core/Version.h"
 #include "rhi/DeviceLoss.h"
 #include "rhi/MemoryAllocator.h"
@@ -40,6 +43,8 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+
+#include <imgui.h>
 
 namespace editor {
 namespace {
@@ -1178,9 +1183,291 @@ void registerAgentCoreCommands() {
     }
 }
 
+// ============================================================
+// P0（2026-11-17）：控件几何查询面 —— A2「坐标盲点」的根治
+// ============================================================
+// 为什么叫 widget.* 而不是方案里草拟的 ui.rect：EditorApp 里已经有一条
+// **ui2 控制台命令** `ui.rect <x> <y> ...`（在 HUD 上画调试矩形）。
+// 两者通道不同、语义完全不同，同名只会让后来人以为是一回事。
+//
+// 这一组全是 Read：不改场景、不写盘、不进撤销栈。ensureVisible 只排队一个
+// 「下一帧滚动」的请求，真正的 SetScrollFromPosY 由 logRect 在目标控件被
+// 绘制时就地执行 —— Agent 命令可能来自 stdin 线程，绝不能在那里碰 ImGui。
+void registerWidgetGeometryCommands() {
+    auto& reg = EngineCommandRegistry::get();
+
+    // ------------------------------------------------ ui.dpi
+    {
+        auto c = base("ui.dpi", "UI",
+                      "Current DPI scale and the logical<->physical pixel "
+                      "convention used by widget rects. Read-only. Default "
+                      "scale is 1.0 (legacy 100% pixel baseline); HiDPI is "
+                      "opt-in via --dpi-aware / --dpi-scale.");
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            const float s = core::dpiScale();
+            CmdResult r = CmdResult::success("dpi convention");
+            r.data["scale"] = s;
+            r.data["autoDetect"] = core::dpiAutoDetect();
+            r.data["baseFontPx"] = 18.0f;
+            r.data["fontAtlasPx"] = 18.0f * s;
+            r.data["logicalToPhysical"] = "physical = logical * scale";
+            r.data["physicalToLogical"] = "logical = physical / scale";
+            r.data["baseline"] = (s == 1.0f)
+                ? "legacy 100% baseline: regression pixel coords unchanged"
+                : "HiDPI: widget rects are LOGICAL pixels; multiply by scale "
+                  "before ClientToScreen";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ widget.list
+    {
+        auto c = base("widget.list", "UI",
+                      "Enumerate every registered ImGui widget anchor with its "
+                      "clip-aware visibility. Read-only; stale entries are "
+                      "marked with their last frame number.");
+        c.params.push_back(param("prefix", "string", false,
+                                 "only return ids starting with this prefix"));
+        c.run = [](const Json& p, CmdContext&) -> CmdResult {
+            const auto all = ui::widgetRegistry().snapshot();
+            const std::string prefix = p.value("prefix", std::string(""));
+            const std::uint64_t now =
+                static_cast<std::uint64_t>(ImGui::GetFrameCount());
+            Json arr = Json::array();
+            for (const auto& kv : all) {
+                if (!prefix.empty() &&
+                    kv.first.compare(0, prefix.size(), prefix) != 0) continue;
+                const ui::WidgetRect& w = kv.second;
+                arr.push_back(Json{{"id", kv.first},
+                                   {"visible", w.visible},
+                                   {"fullyVisible", w.fullyVisible},
+                                   {"rect", Json::array(
+                                       {w.x0, w.y0, w.x1, w.y1})},
+                                   {"window", w.window},
+                                   {"frame", w.frame},
+                                   {"stale", now > w.frame + 2}});
+            }
+            CmdResult r = CmdResult::success("widget inventory");
+            r.data["widgets"] = std::move(arr);
+            r.data["count"] = r.data["widgets"].size();
+            r.data["frame"] = now;
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ widget.rect
+    {
+        auto c = base("widget.rect", "UI",
+                      "Resolve a stable anchor id to its rect, parent clip "
+                      "rect, visibility and clipped offsets. Read-only.");
+        c.params.push_back(param("id", "string", true,
+                                 "anchor tag, e.g. INS-MESH-HEADER"));
+        c.run = [](const Json& p, CmdContext&) -> CmdResult {
+            const std::string id = p["id"].get<std::string>();
+            ui::WidgetRect w;
+            if (!ui::widgetRegistry().get(id, w)) {
+                return CmdResult::fail(CmdErrorCode::Unavailable,
+                    "anchor '" + id + "' is not registered in this session "
+                    "(widget not drawn yet, or MYVK_LOG_RECTS-independent "
+                    "registry not populated)");
+            }
+            CmdResult r = CmdResult::success("widget rect");
+            r.data["id"] = id;
+            r.data["rect"] = Json::array({w.x0, w.y0, w.x1, w.y1});
+            r.data["clip"] = Json::array({w.cx0, w.cy0, w.cx1, w.cy1});
+            r.data["visible"] = w.visible;
+            r.data["fullyVisible"] = w.fullyVisible;
+            r.data["clipped"] = Json::array({w.clippedX, w.clippedY});
+            r.data["window"] = w.window;
+            r.data["order"] = w.order;
+            r.data["frame"] = w.frame;
+            r.data["advice"] = w.visible
+                ? "clickable: rect intersects the parent clip rect"
+                : "NOT clickable: call widget.ensureVisible then re-query "
+                  "before injecting a mouse click";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ widget.hitTest
+    {
+        auto c = base("widget.hitTest", "UI",
+                      "Would a click at (x,y) actually reach this widget? "
+                      "Checks the parent clip rect first, then the rect. "
+                      "Read-only; never moves the cursor.");
+        c.params.push_back(param("id", "string", true, "anchor tag"));
+        c.params.push_back(param("x", "number", true, "client-area x"));
+        c.params.push_back(param("y", "number", true, "client-area y"));
+        c.run = [](const Json& p, CmdContext&) -> CmdResult {
+            const std::string id = p["id"].get<std::string>();
+            const float x = static_cast<float>(p["x"].get<double>());
+            const float y = static_cast<float>(p["y"].get<double>());
+            ui::WidgetRect w;
+            if (!ui::widgetRegistry().get(id, w)) {
+                return CmdResult::fail(CmdErrorCode::Unavailable,
+                                       "unknown anchor '" + id + "'");
+            }
+            std::string reason;
+            const bool hit = ui::WidgetRegistry::hit(w, x, y, reason);
+            CmdResult r = CmdResult::success("hit test");
+            r.data["id"] = id;
+            r.data["x"] = x;
+            r.data["y"] = y;
+            r.data["hit"] = hit;
+            r.data["reason"] = reason;
+            r.data["visible"] = w.visible;
+            r.data["clipped"] = Json::array({w.clippedX, w.clippedY});
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ widget.ensureVisible
+    {
+        auto c = base("widget.ensureVisible", "UI",
+                      "Schedule a scroll that brings the anchor into its "
+                      "parent clip rect on the next drawn frame. The request "
+                      "is consumed by logRect at draw time; re-query "
+                      "widget.rect afterwards to confirm VISIBLE=1.");
+        c.params.push_back(param("id", "string", true, "anchor tag"));
+        c.run = [](const Json& p, CmdContext&) -> CmdResult {
+            const std::string id = p["id"].get<std::string>();
+            ui::WidgetRect w;
+            const bool known = ui::widgetRegistry().get(id, w);
+            if (!known) {
+                return CmdResult::fail(CmdErrorCode::Unavailable,
+                    "unknown anchor '" + id + "'; use widget.list to discover ids");
+            }
+            ui::widgetRegistry().requestEnsureVisible(id);
+            CmdResult r = CmdResult::success("scroll scheduled");
+            r.data["id"] = id;
+            r.data["wasVisible"] = w.visible;
+            r.data["wasFullyVisible"] = w.fullyVisible;
+            r.data["clipped"] = Json::array({w.clippedX, w.clippedY});
+            r.data["appliedOn"] = "next frame when this anchor is drawn";
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+}
+
+// ============================================================
+// P0（2026-11-17）：命名工作区 + 可变分栏树
+// ============================================================
+// 六套出厂预设是编译期常量；用户预设是显式保存的已知良好基准，落
+// config/workspaces/<name>.json，tree 拓扑一起存。这些命令只走 EditorApp
+// 的薄封装，不碰 SplitLayout 内部，也不改 196 例回归的默认布局。
+void registerLayoutCommands() {
+    auto& reg = EngineCommandRegistry::get();
+
+    {
+        auto c = base("workspace.list", "Layout",
+                      "List user-saved named workspace presets "
+                      "(config/workspaces/*.json). Read-only.");
+        c.run = [](const Json&, CmdContext& cx) -> CmdResult {
+            CmdResult r = CmdResult::success("named workspaces");
+            r.data["presets"] = cx.app ? Json(cx.app->namedWorkspaces())
+                                       : Json::array();
+            r.data["count"] = r.data["presets"].size();
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+    {
+        auto c = base("workspace.saveAs", "Layout",
+                      "Save the current layout (panel visibility, split-tree "
+                      "topology, ratios, viewport mode) as a named preset.");
+        c.permission = CmdPermission::Write;
+        c.params.push_back(param("name", "string", true,
+                                 "preset name: letters, digits, _ or -"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            if (!cx.app) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor app in this context");
+            const std::string name = p["name"].get<std::string>();
+            const bool ok = cx.app->saveNamedWorkspace(name);
+            CmdResult r = ok ? CmdResult::success("workspace saved")
+                             : CmdResult::fail(CmdErrorCode::Failed,
+                                              "invalid name or write failed");
+            r.data["name"] = name;
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+    {
+        auto c = base("workspace.apply", "Layout",
+                      "Restore a named preset, including its split-tree "
+                      "topology. Falls back to the legacy layout path when "
+                      "the preset has no tree[] (v2 migration).");
+        c.permission = CmdPermission::Write;
+        c.params.push_back(param("name", "string", true, "preset name"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            if (!cx.app) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor app in this context");
+            const std::string name = p["name"].get<std::string>();
+            const bool ok = cx.app->applyNamedWorkspace(name);
+            CmdResult r = ok ? CmdResult::success("workspace applied")
+                             : CmdResult::fail(CmdErrorCode::Unavailable,
+                                              "preset not found or invalid");
+            r.data["name"] = name;
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+    {
+        auto c = base("workspace.remove", "Layout",
+                      "Delete a named workspace preset file.");
+        c.permission = CmdPermission::Write;
+        c.params.push_back(param("name", "string", true, "preset name"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            const std::string name = p["name"].get<std::string>();
+            const bool ok = editor::removeWorkspacePreset(name);
+            CmdResult r = ok ? CmdResult::success("workspace removed")
+                             : CmdResult::fail(CmdErrorCode::Unavailable,
+                                              "preset not found or invalid");
+            r.data["name"] = name;
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+    {
+        auto c = base("layout.splitPane", "Layout",
+                      "Split a leaf slot into two (the original panel stays "
+                      "on side A, side B is left empty for movePanel). "
+                      "This is the runtime 'split new pane' primitive; the "
+                      "tree is persisted in tree[] on the next layout save.");
+        c.permission = CmdPermission::Write;
+        c.params.push_back(param("node", "integer", true, "tree node index"));
+        c.params.push_back(param("side", "integer", true, "0 = A, 1 = B"));
+        c.params.push_back(param("vertical", "bool", false,
+                                 "true = top/bottom split, false = left/right"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            if (!cx.app) return CmdResult::fail(CmdErrorCode::Unavailable,
+                                                "no editor app in this context");
+            const int node = p["node"].get<int>();
+            const int side = p["side"].get<int>();
+            const bool vert = p.value("vertical", false);
+            const int idx = cx.app->splitPane(node, side, vert);
+            CmdResult r = (idx >= 0)
+                ? CmdResult::success("pane split")
+                : CmdResult::fail(CmdErrorCode::Failed,
+                                  "node/side is not a non-empty leaf");
+            r.data["newNode"] = idx;
+            r.data["node"] = node;
+            r.data["side"] = side;
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+}
+
 void registerBuiltinEngineCommands() {
     registerAgentCoreCommands();
     registerAgentImportCommands();
+    registerWidgetGeometryCommands();
+    registerLayoutCommands();
 }
 
 }  // namespace editor

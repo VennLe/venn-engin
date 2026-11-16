@@ -260,13 +260,13 @@ dirty，都会让所有 obj 的编译命令行变化 → 全量重编（Debug + 
 | --- | --- | --- | --- | --- | --- |
 | P0 | 自检入口一等公民 + CTest 契约锁 | L0 | **极高**：恢复 39 条自检，杜绝静默失效 | 低 | **本轮已落地** |
 | P0 | 依赖探针 / 日志归档 / `--all` 消歧 | L0/L1 | 高：消除假红与证据丢失 | 低 | **本轮已落地** |
-| P1 | 控件树 + 可见性前置（A2） | L3 | **极高**：一次覆盖 ≥12 例 | 中 | 方案 §3.3 |
+| P1 | 控件树 + 可见性前置（A2） | L3 | **极高**：一次覆盖 ≥12 例 | 中 | **引擎侧基础层已落地 §7**；脚本判据接入未做 |
 | P1 | 临时 profile 沙箱（A3） | L4 | 高：约 3~5 例 + 消除基线漂移 | 中 | 方案 §3.5 |
 | P1 | Golden Image 工程化（A4） | L2 | 高：约 10 例 + 保住检出能力 | 中高 | 方案 §3.4 |
 | P1 | `BuildInfo.cpp`：git 描述移出全局编译定义 | 构建 | 高：恢复增量构建，让「改完立刻验」成为可能 | 低中 | 方案 §3.11（本次编译实测发现） |
 | P2 | 12 个真候选单跑复筛 + 定性 | L0~L4 | 中：决定哪些要改引擎代码 | 中 | 方案 §3.7 |
 | P2 | 结果分档 + 资源横切检查 | CI | 中：让失败率可比 | 低中 | 方案 §3.9 |
-| P2 | DPI awareness / 平台 SKIP | L4 | 中：消除 2 例环境红 | 低中 | 方案 §3.6 |
+| P2 | DPI awareness / 平台 SKIP | L4 | 中：消除 2 例环境红 | 低中 | **Editor 侧 opt-in 已落地 §7**；Launcher/Game 与平台 SKIP 未做 |
 | P3 | 增量分析重建 / 注释动态化 | CI | 低中 | 中高 | 方案 §3.8 / §3.10 |
 
 **预期不是「把 FAIL 改成 PASS」，而是让每个 FAIL 都变成可行动信号**：
@@ -360,6 +360,120 @@ Editor.exe --selftest（修复前旧 exe）      → rc=2，unknown argument '--
   6 张被回归重写的 e14 基线截图此前已另存并恢复，本轮未再触碰。
 - 47 例 FAIL 中只有 §9 的 12 例与 §10.4 的 3 例做过单跑复筛；
   其余是「全量轮一次实测 + 日志证据」，**不是定性结论**。
+
+---
+
+## 7 · P0 阶段落地：UI 架构三项（2026-11-17 第二轮）
+
+用户指令 `先完成P0阶段任务`，指的是「现代专业游戏引擎视角的 UI / 面板布局改进」中的
+P0 三项。这一轮的定位是**补抽象层，不是补功能**：引擎不缺面板、不缺拖拽，缺的是
+「控件几何可查询」「布局树可持久化」「像素口径可归一」这三条基础设施契约。
+**A2 / A4 的脚本判据治理不在 P0 范围内**，本节不声称 47 个红被消掉。
+
+### 7.1 三条兼容纪律（动工前逐条核对）
+
+1. `logRect` 日志**前缀逐字不变**：`TAG=(x,y)-(x2,y2) center=(cx,cy)` 仍是前导串，
+   `VISIBLE / FULL / CLIPPED / WINDOW` 只追加在后面 —— `tools/launcher_kit.py` 的
+   `RECT_RE`（`re.search`）与 196 例里所有 `wait_rect / last_rect` 一行都不用改。
+2. 控件注册表**不受 `MYVK_LOG_RECTS` 门控**：只门控日志打印，不门控登记；
+   否则手动会话里 `widget.rect` 查不到东西，命令就是摆设。
+3. DPI **默认 opt-out**：`scale=1.0`，HiDPI 必须显式 `--dpi-aware` / `--dpi-scale`。
+   196 例是绝对像素基线，默认改缩放等于一次性打断全部几何判据。
+4. 不换 ImGui docking / viewports 分支，保留自研 `SplitLayout` 的确定性布局；
+   布局存档 v2 → v3 **平滑迁移**，不整份作废。
+5. 不改 CMake：`VENN_BUILD_COMMIT` 是注入每个 TU 的全局宏（§3.11），改一次 CMake
+   就要全量重编 416 步。DPI 换算因此做成 header-only 的 `engine/core/Dpi.h`。
+
+### 7.2 P0-① 控件几何契约（A2 的引擎侧基础层）
+
+| 文件 | 改动 |
+| --- | --- |
+| `engine/ui/DebugRects.h` | 新增 `WidgetRect` / `WidgetRegistry`（rect、clip、visible、fullyVisible、clipped、window、order、frame）；`logRect` 追加可见性字段；`ensureVisible` 走「下一帧在绘制时消费的 pending」 |
+| `editor/AgentCommands.cpp` | 新增 5 条只读命令：`ui.dpi` / `widget.list` / `widget.rect` / `widget.hitTest` / `widget.ensureVisible` |
+| `tools/launcher_kit.py` | `RECT_META_RE` / `DPI_SCALE_RE` / `rect_meta()`；`click_anchor` 遇 `VISIBLE=0` 不再静默点空（先 `scroll_into_view`，失败则 `WIDGET-ENSURE-FAILED`）；`click / click_rect / click_in_panel` 接受 `dpi_scale` |
+
+命名决策：用 `widget.*` 而非方案草稿里的 `ui.*` —— `EditorApp.cpp` 已有 ui2 控制台
+命令 `ui.rect`，同名会造成语义混淆。命令表总数从 270 → **280**。
+
+`ensureVisible` **不能在 Agent 的 stdin 线程里直接碰 ImGui**：请求到达时不在目标窗口
+的 `Begin/End` 之间。实现是排队 pending，下一帧 `logRect` 绘制该锚点时消费并
+`SetScrollFromPosY`；调用方随后用 `widget.rect` 复查 `VISIBLE=1`。
+
+**修掉的一个真 bug**：前景 DrawList 上的分隔条锚点（`SPLIT-*`）打在 ImGui 默认窗口
+`Debug##Default` 里，它的 `ClipRect` 不代表任何滚动容器。首轮验收实测
+`SPLIT-0=(298,460)-(302,842) VISIBLE=0 CLIPPED=0,382 WINDOW=Debug##Default` ——
+明明能点的分隔条被判成不可点，会误伤布局拖拽用例。`DebugRects.h` 现在识别
+`implicitWindow`，对这类锚点把 clip 退化为整个 `DisplaySize` 客户区，
+`ensureVisible` 也跳过它们（没有可滚的父容器）。
+
+### 7.3 P0-② 布局树可变 + 工作区预设工程化
+
+| 文件 | 改动 |
+| --- | --- |
+| `editor/EditorLayoutIO.h/.cpp` | `kFormatVersion 2 → 3`、`kMinCompatibleVersion=2`；`LayoutNodeState` + `LayoutState::tree[]` / `rootNode`；显式路径 IO 与默认路径的自动化守卫分离；`config/workspaces/<name>.json` 命名预设（含路径穿越校验） |
+| `editor/SplitLayout.h/.cpp` | `exportTree() / importTree() / splitLeaf()`；`importTree` 校验下标严格递增、比例合法、槽位合法，**失败不改状态** |
+| `editor/EditorApp.h/.cpp` | `load/saveEditorLayoutToDisk(pathOverride)`、4 个命名预设接口、`splitPane()`；v3 走 tree 导入/导出，v2 走 legacy split/slots；日志带 `src=tree|legacy` |
+| `editor/AgentCommands.cpp` | 新增 `workspace.list / saveAs / apply / remove` 与 `layout.splitPane` |
+
+`kLayoutSplitNodes=3` 从「树的上限」降级为「出厂树长度 / 旧 `split[]` 长度」。
+`splitLeaf` 把非空叶子切成新节点，原面板留在新节点 A 侧、B 侧留空（`movePanel` 的后继位）。
+`importTree` 的严格校验是为了防止坏存档把布局树改成环或悬空下标。
+
+### 7.4 P0-③ DPI 全链路归一
+
+| 文件 | 改动 |
+| --- | --- |
+| `engine/core/Dpi.h`（新建） | header-only：`dpiScale()` / `setDpiScale()` / `toPhysical()` / `toLogical()`，clamp 到 0.5~4.0，默认 1.0 |
+| `editor/EditorArgs.h/.cpp` | `--dpi-aware`（`SetProcessDpiAwarenessContext` per-monitor v2）、`--dpi-scale <f>` |
+| `editor/main.cpp` | `DPI-INIT` 日志，按参数设定 autoDetect / scale |
+| `engine/ui/ImGuiManager.cpp` | `init()` 读 `glfwGetWindowContentScale`；字体图集按 `18 * dpiScale` 光栅化；`beginFrame()` 里 `FontGlobalScale = m_fontScale / dpiScale`（抵消物理像素放大，保持逻辑字号） |
+| `tools/launcher_kit.py` | `dpi_scale_from_log()`；点击前 `logical → physical` 一次换算 |
+
+### 7.5 验收（全部实测，专项脚本在工程外 `_venn_verify/_regression/`）
+
+两段式建模：`--batch` 在**首帧**把所有请求一次执行完就发 bye 退出，此时控件还没绘制，
+`widget.*` 必然 `UNAVAILABLE`；所以 batch 只验命令面 / 布局树 / DPI，控件几何放到
+`--agent` **常驻 stdio 会话**里等注册表填充后再查（与 `verify_engine_p0.py` B 组同源）。
+首轮 `P0-LANDED-TOTAL pass=11 fail=6` 全部来自这个建模错误 + 两处脚本写法：
+响应字段是 `correlationId` 不是 `id`；Write + NotUndoable 命令要顶层 `"force": true`。
+**引擎行为在这三处都是正确的**，不是功能缺陷。
+
+| 验证 | 结果 |
+| --- | --- |
+| `verify_p0_landed.py` 专项 | **`P0-LANDED-TOTAL pass=24 fail=0`** |
+| 编译 | `BUILD_RC=0`，54 步，`error: 0`（`build_p0_20261117b.log`） |
+| CTest | `100% tests passed out of 8` |
+| `Editor.exe --selftest=all` | `suites=15 pass=15 fail=0`；内含 `LAYOUT-TOTAL pass=113 fail=0` |
+| 工具三件套 | `--self-test` 38/38；`check_regression_map.py` PASS；`check_feature_surface.py` PASS |
+| 控件注册表 | 常驻会话 frame=5 时 105 个控件；`MENU-FILE` rect `[5,3,53,32]` / clip `[0,0,1600,34]` / `VISIBLE=1` |
+| hitTest | 中心点 `hit=true reason=hit`；`(-500,-500)` → `hit=false reason=point outside clip rect` |
+| 可见性误判修复 | 5 条 `SPLIT-*` 全部 `VISIBLE=1` |
+| 旧 `RECT_RE` 兼容 | 187 行带新字段的锚点，**0 行不匹配** |
+| 可变树 | `LAYOUT-SPLIT ... result=3 nodes=4`；`p0_split.json version=3 nodes=4`，`b=[1,2,3,-1]`；`LAYOUT-TREE applied nodes=4 root=0` |
+| v2 迁移 | `LAYOUT-LOAD ... src=legacy`，不再因版本不符整份作废 |
+| DPI | 默认 `scale=1.0`；`--dpi-scale 1.0/1.5/2.0` 三档生效；`--dpi-scale 9` 明确 `rc=2` |
+| DPI opt-in | `--dpi-aware` → `DPI-INIT aware=1 autoDetect=1`，本机 content scale 1.5 → `DPI-SCALE scale=1.50 fontPx=27px`；`--dpi-aware --dpi-scale 1.5` → `autoDetect=0 explicit=1`，显式值覆盖自动探测 |
+| UI 用例定点复筛 | **8/9 PASS**：`camera_move / camera_preview / launcher_code / launcher_create / launcher_open / quality_presets / inspector_tabs / layout_drag` 全绿；`mesh_params` 仍 FAIL（§9.4 R1 既有红） |
+
+### 7.6 明确没做的（口径）
+
+- **没有改任何 `verify_*.py` 判据、没有改 196 例 `DEFAULT` 清单、没有改渲染/动画算法**；
+  A2 的「20 个脚本各自前置断言」、A4 的 Golden Image 工程化仍只是 §3.3 / §3.4 的方案。
+- `Launcher.exe` / `Game.exe` 的 DPI awareness 未做；`--dpi-aware` 只在本机
+  （系统缩放 150%、非外接 HiDPI 显示器）验证了参数链路与字体图集换算，
+  **没有做跨显示器 DPI 切换的实机视觉验证**。
+- ⚠ **日志口径细节（已知，未改）**：`DPI-INIT` 里的 `scale=` 是**命令行初值**，
+  autoDetect 模式下随后会被 `glfwGetWindowContentScale` 覆盖，所以同一进程里
+  可能出现 `DPI-INIT ... scale=1.00` 紧接 `DPI-SCALE scale=1.50`。
+  **权威值看 `DPI-SCALE` 日志或 `ui.dpi` 命令**。本轮没有为这个诊断字段再改一次
+  `main.cpp`（避免最后一行改动让已验证的二进制失效），留作 P1 小改进。
+- 浮动面板（`imgui.ini`）、窗口几何（`editor_window.ini`）、偏好（`editor_prefs.json`）
+  仍是三套独立持久化，**没有合成单一布局模型**；完整 docking / viewports 抽象未做。
+- **没有跑全量 `--all`**，也没有续跑：既有纪律是全量只在用户明确授权时启动。
+  `149/196` 仍是**改动前**那一轮的唯一权威结论；本轮改了 `editor/`、`engine/ui/`、
+  `engine/core/` 与 `tools/`，`src_digest` 已变化，旧 `_progress.json` 不能与当前源码合并。
+- 47 例 FAIL 中只有 §9 的 12 例、§10.4 的 3 例做过单跑复筛；本轮只补了 P0 影响面的
+  定点复筛，**不是全量结论**。
 
 ---
 

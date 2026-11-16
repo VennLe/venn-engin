@@ -10,10 +10,40 @@
 
 #if defined(_WIN32)
 #include <cstdlib>   // _putenv_s
+#include <windows.h> // P0 DPI：SetProcessDpiAwarenessContext（动态取，兼容旧 SDK）
 #endif
 
 namespace editor {
 namespace {
+
+#if defined(_WIN32)
+// 进程级 DPI awareness 必须在**任何窗口创建之前**声明，所以放在 argv
+// 解析阶段而不是 ImGuiManager::init。用 GetProcAddress 而不是直接链接：
+// MinGW 的 winuser.h 不一定有 PER_MONITOR_AWARE_V2 的宏定义，且老系统上
+// 该导出不存在时应安静降级（不致命，只是退回 unaware）。
+bool setPerMonitorDpiAwarenessV2() {
+    static bool tried = false;
+    static bool ok = false;
+    if (tried) return ok;
+    tried = true;
+    HMODULE user32 = ::LoadLibraryW(L"user32.dll");
+    if (!user32) return false;
+    using Fn = BOOL(WINAPI*)(HANDLE);
+    auto fn = reinterpret_cast<Fn>(
+        ::GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+    if (!fn) return false;
+    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == (HANDLE)-4
+    ok = fn(reinterpret_cast<HANDLE>(static_cast<INT_PTR>(-4))) != FALSE;
+    if (!ok) {
+        std::fprintf(stderr,
+                     "Editor: SetProcessDpiAwarenessContext failed; "
+                     "staying at the legacy DPI mode\n");
+    }
+    return ok;
+}
+#else
+bool setPerMonitorDpiAwarenessV2() { return false; }
+#endif
 
 void setEnvVar(const char* key, const std::string& value) {
 #if defined(_WIN32)
@@ -45,6 +75,11 @@ void printEditorHelp() {
         "  --project <path>    project root or venn.project.json\n"
         "  --scene <path>      open this scene instead of the default\n"
         "  --frames <N>        quit after N frames (smoke tests)\n"
+        "\n"
+        "Display / HiDPI (opt-in; default keeps the 100%% pixel baseline):\n"
+        "  --dpi-aware         declare per-monitor DPI aware v2, then take\n"
+        "                     the scale from glfwGetWindowContentScale\n"
+        "  --dpi-scale <f>     override the scale explicitly (0.5 .. 4.0)\n"
         "\n"
         "Agent / automation (P0 contract layer):\n"
         "  --agent             persistent JSON-line session on stdin/stdout\n"
@@ -98,6 +133,23 @@ EditorArgs parseEditorArgs(int argc, char** argv, uint64_t envFrames) {
         } else if (s == "--readonly") {
             // 由 EditorApp 在组装 CmdContext 时读这个 env。
             setEnvVar("MYVK_EDITOR_AGENT_READONLY", "1");
+        } else if (s == "--dpi-aware") {
+            // 进程级声明，必须早于 GLFW 建窗；失败只降级、不致命。
+            a.dpiAware = setPerMonitorDpiAwarenessV2();
+        } else if (s == "--dpi-scale") {
+            std::string v;
+            if (!needValue(i, "--dpi-scale", &v)) break;
+            try {
+                a.dpiScale = std::stof(v);
+                a.dpiScaleExplicit = true;
+                if (!(a.dpiScale >= 0.5f && a.dpiScale <= 4.0f)) {
+                    a.ok = false;
+                    a.error = "--dpi-scale expects 0.5..4.0, got '" + v + "'";
+                }
+            } catch (...) {
+                a.ok = false;
+                a.error = "--dpi-scale expects a number, got '" + v + "'";
+            }
         } else if (s == "--list-selftests") {
             a.listSelftests = true;
         } else if (s == "--selftest") {

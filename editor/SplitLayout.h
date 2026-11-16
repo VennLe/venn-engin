@@ -32,6 +32,7 @@
 
 #include "EditorContext.h"  // 复用 Rect / LayoutRects
 #include "PanelRegistry.h"  // LayoutSlot（槽位定义只有一份）
+#include "EditorLayoutIO.h" // LayoutNodeState（v3 树拓扑快照）
 
 namespace editor {
 
@@ -242,7 +243,21 @@ public:
     static constexpr int kSideA = 0;
     static constexpr int kSideB = 1;
 
+    // 出厂树的节点数（0=根 1=左栏 2=右区）。P0 之后**只是默认值**，
+    // 不是上限：splitLeaf 会往 m_nodes 末尾追加节点，nodeCount() 才是真值。
     int nodeCount() const { return static_cast<int>(m_nodes.size()); }
+
+    // ---- P0（2026-11-17）：可变树 ----
+    // 落盘用：把整棵树（拓扑 + 比例 + 折叠 + 叶子分组）导出/导入。
+    // importTree 会校验下标、无环、比例与槽位合法性；**校验失败一律返回
+    // false 且不改任何状态**（坏档不能把编辑器搞成半截布局）。
+    void exportTree(std::vector<LayoutNodeState>& out) const;
+    bool importTree(const std::vector<LayoutNodeState>& in);
+    // 把某个叶子再切一刀：原面板留在新节点的 A 侧，B 侧留空等 setGroup。
+    // 返回新节点下标；不是叶子 / 空组 / 下标越界 → -1。
+    // 这就是 docs/editor_docking_roadmap.md §7 里「切分新格」的地基。
+    int splitLeaf(int node, int side, SplitNode::Dir dir);
+
     // 某侧是不是叶子（子节点侧不能直接放面板 —— movePanel 会拒绝）
     bool isLeaf(int node, int side) const;
     int groupSize(int node, int side) const;

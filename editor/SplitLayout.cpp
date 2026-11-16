@@ -6,6 +6,7 @@
 #include <imgui.h>
 
 #include <cstdio>
+#include <utility>
 
 namespace editor {
 
@@ -1058,6 +1059,128 @@ void SplitLayout::restoreGroups(const std::vector<int> (&groups)[kNodeCount][2])
     }
     syncPanelVisibility();
 }
+
+// ============================================================
+// P0（2026-11-17）：可变分栏树 —— 导出 / 导入 / 切分新格
+// ============================================================
+// 以前 m_nodes 虽然已经是 vector，但 buildDefault() 只建 3 个节点，且落盘
+// 只存「每格装了哪个面板」，树拓扑是编译期常量 —— 于是「拖到边缘新建一栏」
+// 永远做不了：新节点读盘就没了。这三条把拓扑变成数据。
+
+void SplitLayout::exportTree(std::vector<LayoutNodeState>& out) const {
+    out.clear();
+    out.reserve(m_nodes.size());
+    for (const SplitNode& n : m_nodes) {
+        LayoutNodeState s;
+        s.dir = (n.dir == SplitNode::Dir::Vertical) ? 1 : 0;
+        s.a = n.a;
+        s.b = n.b;
+        s.ratio = n.ratio;
+        s.minA = n.minA;
+        s.minB = n.minB;
+        s.collapsed = n.collapsed;
+        s.savedRatio = n.savedRatio;
+        s.autoRatio = n.autoRatio;
+        s.groupA = n.groupA;
+        s.groupB = n.groupB;
+        s.activeA = n.activeA;
+        s.activeB = n.activeB;
+        out.push_back(std::move(s));
+    }
+}
+
+bool SplitLayout::importTree(const std::vector<LayoutNodeState>& in) {
+    // 上限 64 是防御：坏档里塞 10 万个节点不该让每帧 resolve 卡死。
+    if (in.empty() || in.size() > 64) return false;
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        const LayoutNodeState& s = in[i];
+        // 下标必须严格递增（父在前、子在后）：这既挡住环，也保证从 root=0
+        // 出发一定能遍历到整棵树。buildDefault / splitLeaf 都满足这条。
+        for (int child : {s.a, s.b}) {
+            if (child < 0) continue;   // -1 = 叶子
+            if (child <= static_cast<int>(i) ||
+                child >= static_cast<int>(in.size())) return false;
+        }
+        if (!(s.ratio >= 0.0f && s.ratio <= 1.0f)) return false;
+        for (int p : s.groupA) if (!isTreeSlot(p)) return false;
+        for (int p : s.groupB) if (!isTreeSlot(p)) return false;
+    }
+
+    // 先全部构造好、验证完，再一次性替换 —— 校验失败时 this 一个字不动。
+    std::vector<SplitNode> next;
+    next.reserve(in.size());
+    std::vector<int> used;   // 全树去重：同一面板不能同时占两格
+    for (const LayoutNodeState& s : in) {
+        SplitNode n;
+        n.dir = (s.dir == 1) ? SplitNode::Dir::Vertical
+                             : SplitNode::Dir::Horizontal;
+        n.a = s.a;
+        n.b = s.b;
+        n.ratio = s.ratio;
+        n.minA = s.minA;
+        n.minB = s.minB;
+        n.collapsed = s.collapsed;
+        n.savedRatio = s.savedRatio;
+        n.autoRatio = s.autoRatio;
+        for (std::vector<int>* dst : {&n.groupA, &n.groupB}) {
+            const std::vector<int>& src =
+                (dst == &n.groupA) ? s.groupA : s.groupB;
+            for (int p : src) {
+                if (std::find(used.begin(), used.end(), p) != used.end()) continue;
+                used.push_back(p);
+                dst->push_back(p);
+            }
+        }
+        n.activeA = (n.groupA.empty()) ? 0
+            : std::clamp(s.activeA, 0, static_cast<int>(n.groupA.size()) - 1);
+        n.activeB = (n.groupB.empty()) ? 0
+            : std::clamp(s.activeB, 0, static_cast<int>(n.groupB.size()) - 1);
+        next.push_back(std::move(n));
+    }
+
+    m_nodes = std::move(next);
+    m_root = 0;              // 根节点恒为 0（换根没有 UI 语义）
+    m_dragNode = -1;
+    m_initialized = false;
+    m_lastInitW = 0.0f;
+    syncPanelVisibility();
+    return true;
+}
+
+int SplitLayout::splitLeaf(int node, int side, SplitNode::Dir dir) {
+    if (node < 0 || node >= nodeCount()) return -1;
+    if (!isLeaf(node, side)) return -1;
+    const SplitNode& parent = m_nodes[static_cast<std::size_t>(node)];
+    const std::vector<int>& g =
+        (side == kSideA) ? parent.groupA : parent.groupB;
+    if (g.empty()) return -1;    // 空格子没什么可切的
+
+    SplitNode n;
+    n.dir = dir;
+    n.ratio = 0.5f;
+    n.autoRatio = false;
+    n.minA = kMinPane;
+    n.minB = kMinPane;
+    n.a = -1;
+    n.b = -1;
+    n.groupA = g;                 // 原面板留在 A 侧
+    n.activeA = (side == kSideA) ? parent.activeA : parent.activeB;
+    // B 侧留空：调用方随后用 setGroup / movePanel 决定装什么。
+    const int idx = static_cast<int>(m_nodes.size());
+    m_nodes.push_back(std::move(n));
+
+    // ⚠ push_back 可能让上面拿的 parent/g 引用失效，必须重新取。
+    SplitNode& p2 = m_nodes[static_cast<std::size_t>(node)];
+    std::vector<int>& g2 = (side == kSideA) ? p2.groupA : p2.groupB;
+    g2.clear();
+    if (side == kSideA) { p2.a = idx; p2.activeA = 0; }
+    else                { p2.b = idx; p2.activeB = 0; }
+
+    m_dragNode = -1;
+    syncPanelVisibility();
+    return idx;
+}
+
 bool SplitLayout::locatePanel(int panel, int& node, int& side, int& idx) const {
     node = -1; side = -1; idx = -1;
     if (!isTreeSlot(panel)) return false;

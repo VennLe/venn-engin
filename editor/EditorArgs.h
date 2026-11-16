@@ -35,6 +35,10 @@ struct EditorArgs {
     // 带值时为套件名；"all" 由 main 的注册表依次跑完 15 个套件。
     std::string selftest;
     bool listSelftests = false;   // --list-selftests：枚举全部套件
+    // P0 DPI 归一：**默认全关**，保持 196 例回归标定的 100% 像素口径。
+    bool dpiAware = false;         // --dpi-aware：声明 per-monitor aware v2
+    float dpiScale = 1.0f;         // --dpi-scale：显式缩放（1.0 = 逐位不变）
+    bool dpiScaleExplicit = false; // 显式给了就不做 GLFW 自动检测
     bool ok = true;
     std::string error;
 

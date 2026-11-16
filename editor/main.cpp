@@ -35,6 +35,7 @@
 #include "MultiSelectSelfTest.h"
 
 #include "core/CrashHandler.h"
+#include "core/Dpi.h"     // P0：逻辑/物理像素换算（默认 1.0，显式 opt-in）
 #include "core/Logger.h"
 #include "core/Version.h"
 #include "animation/AnimationSelfTest.h"
@@ -194,6 +195,17 @@ int main(int argc, char** argv) {
     // 带值时按注册表分派，`all` 依次跑完并输出统一 TOTAL。
     if (args.listSelftests) return listSelftestSuites();
     if (!args.selftest.empty()) return runSelftestSuite(args.selftest);
+
+    // ---- P0：DPI 归一（显式 opt-in） ----
+    // 纯 CPU 自检走不到这里，所以 --selftest=all 的输出一字不变。
+    // --dpi-aware 的进程级声明已经在 parseEditorArgs 里完成（必须早于建窗）；
+    // 这里只是把 scale 交给 core，真正的 GLFW content-scale 检测在
+    // ImGuiManager::init 拿到窗口句柄之后做。
+    core::setDpiAutoDetect(args.dpiAware && !args.dpiScaleExplicit);
+    core::setDpiScale(args.dpiScale);
+    VK_LOG_INFO("DPI-INIT aware=%d autoDetect=%d scale=%.2f explicit=%d",
+                args.dpiAware ? 1 : 0, core::dpiAutoDetect() ? 1 : 0,
+                core::dpiScale(), args.dpiScaleExplicit ? 1 : 0);
 
     // ---- P1 纯 CPU 自检钩子（env 形态，保留给既有脚本 / CTest） ----
     // ⚠ 必须早于 installCrashHandler()：自检自己会 install/uninstall，

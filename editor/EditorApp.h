@@ -169,6 +169,16 @@ public:
     const char* gpuName() override;
     const char* engineVersion() override;
 
+    // ---- P0（2026-11-17）：命名工作区 / 可变布局的命令面 ----
+    // 六套出厂预设是编译期常量表、用户只有一份「上次会话」布局；这四条把
+    // 「保存成命名基准 / 随时切回去」补齐，tree 拓扑随之一起落盘。
+    std::vector<std::string> namedWorkspaces() const;
+    bool saveNamedWorkspace(const std::string& name);
+    bool applyNamedWorkspace(const std::string& name);
+    bool removeNamedWorkspace(const std::string& name);
+    // 把某个叶子再切一刀（splitLeaf 的薄封装）。返回新节点下标，-1 = 失败。
+    int splitPane(int node, int side, bool vertical);
+
     // P0 契约层：capture.frame 的帧元数据来源。只读，不改主循环。
     uint64_t editorFrameNumber() const { return m_editorFrames; }
 
@@ -354,8 +364,10 @@ private:
     static const char* viewModeLabel(int mode);
 
     // ---------------------------------------------------------- 布局持久化
-    void loadEditorLayoutFromDisk();   // onInit
-    void saveEditorLayoutToDisk();     // onShutdown
+    // pathOverride 非空时读写命名预设（config/workspaces/<name>.json），
+    // 走不带自动化守卫的显式路径 IO；空 = 默认 editor_layout.json。
+    bool loadEditorLayoutFromDisk(const char* pathOverride = nullptr);  // onInit
+    bool saveEditorLayoutToDisk(const char* pathOverride = nullptr);    // onShutdown
     // 把"视口布局"同步给渲染器（子视口数量）+ 记录日志
     void syncViewportLayout();
     // 让 GLFW 顶层窗口的全屏状态跟上"游戏全屏"逻辑状态。

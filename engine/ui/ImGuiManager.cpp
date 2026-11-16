@@ -6,6 +6,7 @@
 #include "render/ShaderPath.h"
 
 #include "assets/AssetPath.h"
+#include "core/Dpi.h"
 #include "core/Logger.h"
 
 #include <imgui.h>
@@ -15,6 +16,7 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -67,7 +69,23 @@ bool loadImGuiFragShader() {
 
 void ImGuiManager::init(GLFWwindow* window, rhi::Instance& instance,
                         rhi::Device& device, VkRenderPass renderPass,
-                        uint32_t minImageCount, uint32_t imageCount) {
+                         uint32_t minImageCount, uint32_t imageCount) {
+    // ---- P0：DPI scale（默认 1.0 → 下面所有算式逐位等于改动前）----
+    // --dpi-aware 时由 GLFW 报出真实的 per-monitor content scale；
+    // --dpi-scale 显式给过就不覆盖。ImGui_ImplGlfw_NewFrame 会自动把
+    // io.DisplaySize 设成逻辑尺寸、DisplayFramebufferScale 设成 scale，
+    // 所以布局常量 / logRect 坐标全都是逻辑像素，无需逐个改。
+    if (core::dpiAutoDetect()) {
+        float sx = 1.0f, sy = 1.0f;
+        glfwGetWindowContentScale(window, &sx, &sy);
+        core::setDpiScale(std::max(sx, sy));
+    }
+    const float fontPx = kBaseFontSize * core::dpiScale();
+    VK_LOG_INFO("DPI-SCALE scale=%.2f autoDetect=%d baseFont=%.0fpx "
+                "fontPx=%.0fpx",
+                core::dpiScale(), core::dpiAutoDetect() ? 1 : 0,
+                kBaseFontSize, fontPx);
+
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -108,11 +126,11 @@ void ImGuiManager::init(GLFWwindow* window, rhi::Instance& instance,
     if (fp) {
         std::fclose(fp);
         ImFont* font =
-            io.Fonts->AddFontFromFileTTF(fontPath.c_str(), kBaseFontSize);
+            io.Fonts->AddFontFromFileTTF(fontPath.c_str(), fontPx);
         if (font) {
             io.FontDefault = font;
             VK_LOG_INFO("ImGui font loaded: %s (%.0fpx)",
-                        fontPath.c_str(), kBaseFontSize);
+                        fontPath.c_str(), fontPx);
         } else {
             VK_LOG_WARN("ImGui font load failed: %s (fallback to builtin)",
                         fontPath.c_str());
@@ -160,10 +178,10 @@ void ImGuiManager::init(GLFWwindow* window, rhi::Instance& instance,
             // .ttc 是多字体集合，取第 0 个面（微软雅黑常规体）
             cfg.FontNo = 0;
             ImFont* cjk = io.Fonts->AddFontFromFileTTF(
-                picked, kBaseFontSize, &cfg);
+                picked, fontPx, &cfg);
             if (cjk)
                 VK_LOG_INFO("ImGui CJK font merged: %s (%.0fpx)", picked,
-                            kBaseFontSize);
+                            fontPx);
             else
                 VK_LOG_WARN("ImGui CJK font merge failed: %s", picked);
         } else {
@@ -212,7 +230,10 @@ void ImGuiManager::init(GLFWwindow* window, rhi::Instance& instance,
 void ImGuiManager::beginFrame() {
     // 应用全局字体缩放（运行时即时生效，无需重建字体图集）。
     // 放在 NewFrame 之前，本帧所有 UI 文字都按新缩放渲染。
-    ImGui::GetIO().FontGlobalScale = m_fontScale;
+    // P0：图集已按 base*dpiScale 光栅化，这里除以 scale 把**逻辑字号**
+    //     拉回 base，物理字形才是 base*scale 的真实密度。scale=1 时
+    //     这一行与改动前逐位相同（m_fontScale / 1.0）。
+    ImGui::GetIO().FontGlobalScale = m_fontScale / core::dpiScale();
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();

@@ -4,6 +4,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -20,7 +22,12 @@ constexpr const char* kDefaultPath = "config/editor_layout.json";
 // 长度没变，但 v1 存档里的数字放到新树上会得到一套四不像的布局（左栏 50%
 // 宽、视口挤成一条）—— 所以版本不符直接当"没有存档"，回出厂布局。
 // 代价只有一次：用户自己拖过的比例丢掉一次。
-constexpr int kFormatVersion = 2;
+// 2026-11-17 v2 → v3：分栏树从「定长 3 节点」升级为「可运行时切分」，
+// 落盘新增 tree[]（拓扑 + 全部节点的比例 / 分组）。
+// ⚠ 与 v1→v2 不同，这次**不整份作废**：v2 文件没有 tree[] 就是出厂 3 节点
+//   树，语义完全兼容，直接按老路径读。用户拖过的比例一次都不丢。
+constexpr int kFormatVersion = 3;
+constexpr int kMinCompatibleVersion = 2;
 
 // 偏好存档**单独**的 schema 版本（布局继续用 kFormatVersion，互不牵连）。
 // 为什么要它：`editor_prefs.json` 里的键会**逐键覆盖**出厂默认值，所以只要
@@ -49,16 +56,7 @@ std::string editorLayoutPath() {
     return kDefaultPath;
 }
 
-bool loadEditorLayout(LayoutState& out) {
-    // 规则 1：自动化运行不读**默认路径**。
-    //   理由：上一次手动会话留下的布局会把自动化跑出的画面改掉，像素级
-    //   对照（回归）就不再成立。
-    //   但 MYVK_EDITOR_LAYOUT 是**显式**指定的路径 —— 那是自动化脚本自己
-    //   要求读的（比如验"落盘往返"），不是残留状态，所以放行。没有这一条
-    //   落盘功能在自动化里就没法验证，只能靠人开窗口手点。
-    if (editorLayoutAutomationRun() && !editorLayoutPathExplicit()) return false;
-
-    const std::string path = editorLayoutPath();
+bool loadEditorLayoutFrom(const std::string& path, LayoutState& out) {
     std::error_code ec;
     if (!std::filesystem::exists(path, ec) || ec) return false;
 
@@ -75,10 +73,12 @@ bool loadEditorLayout(LayoutState& out) {
     }
     if (!j.is_object()) return false;
 
-    // 版本不符 = 老语义的存档，当没有（见 kFormatVersion 的注释）
-    if (j.value("version", 0) != kFormatVersion) {
-        VK_LOG_INFO("Editor layout: '%s' 版本 %d ≠ %d，改用出厂布局",
-                    path.c_str(), j.value("version", 0), kFormatVersion);
+    // v3 接受 v2（平滑迁移：v2 只是没有 tree[]，走默认 3 节点树即可）。
+    // 更早的 v1 语义已换过一次，仍然整份作废（见 kFormatVersion 上方注释）。
+    const int version = j.value("version", 0);
+    if (version != kFormatVersion && version != kMinCompatibleVersion) {
+        VK_LOG_INFO("Editor layout: '%s' 版本 %d 不兼容（支持 %d / %d），改用出厂布局",
+                    path.c_str(), version, kMinCompatibleVersion, kFormatVersion);
         return false;
     }
 
@@ -150,19 +150,44 @@ bool loadEditorLayout(LayoutState& out) {
         if (!(v > 0.0f && v <= 1.0f)) s.splitSaved[i] = 0.30f;
     }
 
+    // ---- tree（v3：完整树拓扑）----
+    // 空 = v2 老文件 = 出厂 3 节点树。调用方（EditorApp）据此选择
+    // importTree 还是老的 split[]/slots[] 路径。
+    if (j.contains("tree") && j["tree"].is_array()) {
+        for (const auto& jn : j["tree"]) {
+            if (!jn.is_object()) continue;
+            LayoutNodeState n;
+            n.dir = jn.value("dir", 0);
+            n.a = jn.value("a", -1);
+            n.b = jn.value("b", -1);
+            n.ratio = jn.value("ratio", 0.5f);
+            n.minA = jn.value("minA", 0.0f);
+            n.minB = jn.value("minB", 0.0f);
+            n.collapsed = jn.value("collapsed", false);
+            n.savedRatio = jn.value("saved", 0.30f);
+            n.autoRatio = jn.value("autoRatio", true);
+            n.activeA = jn.value("activeA", 0);
+            n.activeB = jn.value("activeB", 0);
+            if (jn.contains("groupsA") && jn["groupsA"].is_array())
+                for (const auto& v : jn["groupsA"])
+                    if (v.is_number_integer()) n.groupA.push_back(v.get<int>());
+            if (jn.contains("groupsB") && jn["groupsB"].is_array())
+                for (const auto& v : jn["groupsB"])
+                    if (v.is_number_integer()) n.groupB.push_back(v.get<int>());
+            s.tree.push_back(std::move(n));
+        }
+        s.rootNode = j.value("root", 0);
+    }
+
     s.valid = true;
     out = std::move(s);
-    VK_LOG_INFO("Editor layout: loaded '%s' (workspace=%s, panels=%zu)",
-                path.c_str(), out.workspace.c_str(), out.panels.size());
+    VK_LOG_INFO("Editor layout: loaded '%s' (v%d workspace=%s panels=%zu tree=%zu)",
+                path.c_str(), version, out.workspace.c_str(), out.panels.size(),
+                out.tree.size());
     return true;
 }
 
-bool saveEditorLayout(const LayoutState& s) {
-    // 规则 1：自动化运行不写（免得把测试跑出来的布局存成"用户的"）。
-    // 与读不同，这里**显式路径也不放行** —— 脚本没有任何正当理由借自动化
-    // 会话去覆写一个布局文件；要生成存档就用正常窗口跑一次。
-    if (editorLayoutAutomationRun()) return false;
-
+bool saveEditorLayoutTo(const std::string& path, const LayoutState& s) {
     json j;
     j["version"] = kFormatVersion;
 
@@ -203,7 +228,24 @@ bool saveEditorLayout(const LayoutState& s) {
     j["inspTab"] = s.inspTab;
     j["recent"] = s.recent;
 
-    const std::string path = editorLayoutPath();
+    // v3：完整树拓扑。tree[] 为空时**不写这段**，文件与 v2 形状一致 ——
+    // 老版本引擎读到新文件也不会把它当坏档。
+    if (!s.tree.empty()) {
+        json arr = json::array();
+        for (const LayoutNodeState& n : s.tree) {
+            arr.push_back(json{{"dir", n.dir}, {"a", n.a}, {"b", n.b},
+                               {"ratio", n.ratio}, {"minA", n.minA},
+                               {"minB", n.minB}, {"collapsed", n.collapsed},
+                               {"saved", n.savedRatio},
+                               {"autoRatio", n.autoRatio},
+                               {"groupsA", n.groupA}, {"groupsB", n.groupB},
+                               {"activeA", n.activeA},
+                               {"activeB", n.activeB}});
+        }
+        j["tree"] = std::move(arr);
+        j["root"] = s.rootNode;
+    }
+
     std::error_code ec;
 
     const std::filesystem::path p(path);
@@ -308,6 +350,80 @@ bool loadEditorPrefs(std::vector<std::pair<std::string, double>>& out) {
                     path.c_str(), e.what());
         return false;
     }
+}
+
+// ============================================================
+// 默认路径入口（严格保留 E04/E05 的自动化守卫）
+// ============================================================
+// ⚠ 上面那两条 ...From / ...To 是**显式路径**版本，不带守卫，供用户主动
+//   Save As / Apply 调用。默认路径的读写仍然守着「自动化运行不读不写」，
+//   否则一次回归跑完就会把测试布局写成用户的布局，196 例像素基线全废。
+bool loadEditorLayout(LayoutState& out) {
+    if (editorLayoutAutomationRun() && !editorLayoutPathExplicit()) return false;
+    return loadEditorLayoutFrom(editorLayoutPath(), out);
+}
+
+bool saveEditorLayout(const LayoutState& s) {
+    if (editorLayoutAutomationRun()) return false;
+    return saveEditorLayoutTo(editorLayoutPath(), s);
+}
+
+// ============================================================
+// 命名工作区预设（P0 2026-11-17）
+// ============================================================
+// 与单份 config/editor_layout.json 分开：那一份是「上次会话」，会被每次
+// 关机覆盖；命名预设是用户主动保存的已知良好基准，可以多份、可导入导出。
+std::string workspacePresetDir() { return "config/workspaces"; }
+
+bool validWorkspacePresetName(const std::string& name) {
+    if (name.empty() || name.size() > 64) return false;
+    for (const unsigned char c : name) {
+        if (!(std::isalnum(c) || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+
+std::string workspacePresetPath(const std::string& name) {
+    return workspacePresetDir() + "/" + name + ".json";
+}
+
+std::vector<std::string> listWorkspacePresets() {
+    std::vector<std::string> out;
+    std::error_code ec;
+    const std::filesystem::path dir(workspacePresetDir());
+    if (!std::filesystem::exists(dir, ec)) return out;
+    for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) break;
+        if (!e.is_regular_file()) continue;
+        if (e.path().extension() != ".json") continue;
+        const std::string stem = e.path().stem().string();
+        if (validWorkspacePresetName(stem)) out.push_back(stem);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+bool saveWorkspacePreset(const std::string& name, const LayoutState& s) {
+    if (!validWorkspacePresetName(name)) {
+        VK_LOG_WARN("Workspace preset: 非法名字 '%s'（只允许字母数字 _ -）",
+                    name.c_str());
+        return false;
+    }
+    return saveEditorLayoutTo(workspacePresetPath(name), s);
+}
+
+bool loadWorkspacePreset(const std::string& name, LayoutState& out) {
+    if (!validWorkspacePresetName(name)) return false;
+    return loadEditorLayoutFrom(workspacePresetPath(name), out);
+}
+
+bool removeWorkspacePreset(const std::string& name) {
+    if (!validWorkspacePresetName(name)) return false;
+    std::error_code ec;
+    const bool ok = std::filesystem::remove(workspacePresetPath(name), ec);
+    if (ec || !ok) return false;
+    VK_LOG_INFO("Workspace preset: removed '%s'", name.c_str());
+    return true;
 }
 
 } // namespace editor

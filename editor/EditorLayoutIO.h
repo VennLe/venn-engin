@@ -30,8 +30,31 @@
 
 namespace editor {
 
-// 分栏树节点数（与 SplitLayout 的 m_nodes 对应：0=根 1=左栏 2=右区）
+// 分栏树**默认**节点数（与 SplitLayout::buildDefault 对应：0=根 1=左栏 2=右区）。
+// ⚠ P0（2026-11-17）之后它只是「出厂树的长度 / 旧 split[] 数组的长度」，
+//   不再是树节点数的上限 —— 树可以多节点，多出来的部分走 tree[] 段。
 constexpr int kLayoutSplitNodes = 3;
+
+// ---------------------------------------------------------------- 树拓扑快照
+// v3 新增：以前落盘只存「每格的面板」，树结构（谁切谁、方向、比例）是
+// buildDefault() 写死的常量。一旦允许运行时切分新格，读盘就必须把拓扑一起
+// 带走，否则新增节点会落回 3 节点默认树、面板全错位。
+//
+// 为什么 groups 存**槽位 int** 而不是面板 id 字符串：这是 SplitLayout 内部
+// 状态的逐字快照，槽位值是 PanelRegistry.h 的 LayoutSlot 枚举常量（往面板表
+// 中间插一项不会改变已有常量值）。旧 slots[] 段仍按字符串存，两条通道互不
+// 影响 —— v2 老文件没有 tree[]，照旧走字符串路径。
+struct LayoutNodeState {
+    int dir = 0;              // 0 = Horizontal（左右切），1 = Vertical（上下切）
+    int a = -1, b = -1;       // 子节点下标，-1 = 叶子
+    float ratio = 0.5f;
+    float minA = 0.0f, minB = 0.0f;
+    bool collapsed = false;
+    float savedRatio = 0.3f;
+    bool autoRatio = true;
+    std::vector<int> groupA, groupB;
+    int activeA = 0, activeB = 0;
+};
 
 struct LayoutState {
     // 面板显隐（id → 开）。顺序无关，加载时按 id 匹配。
@@ -39,10 +62,14 @@ struct LayoutState {
 
     std::string workspace = "level";
 
-    // 每个分栏节点的比例与折叠态
+    // 每个分栏节点的比例与折叠态（旧 split[] 段，只覆盖前 3 个节点）
     float splitRatio[kLayoutSplitNodes] = {0.0f, 0.0f, 0.0f};
     bool splitCollapsed[kLayoutSplitNodes] = {false, false, false};
     float splitSaved[kLayoutSplitNodes] = {0.30f, 0.50f, 0.60f};
+
+    // v3：完整树拓扑 + 全部节点的比例 / 分组。空 = v2 老文件 = 出厂 3 节点树。
+    std::vector<LayoutNodeState> tree;
+    int rootNode = 0;
 
     // 叶子 → 面板 的映射（E29-1）。slots[node][side]，side: 0=A 1=B。
     // **存面板 id 字符串，不存槽位下标** —— 与 inspTab 同一条理由：下标会
@@ -85,6 +112,23 @@ bool loadEditorLayout(LayoutState& out);
 // 写。失败只打一条 WARN，不抛。
 // ⚠ 自动化运行下一律拒写（免得把测试跑出来的布局存成"用户的"）。
 bool saveEditorLayout(const LayoutState& s);
+
+// ---- P0（2026-11-17）：显式路径读写 + 命名工作区预设 ----
+// 与 loadEditorLayout / saveEditorLayout 的差别：这两条**不带自动化守卫**，
+// 因为调用方是「用户主动 Save As / Apply」，不是「一次回归跑完顺手落盘」。
+// 默认路径的两个入口仍然严格守着规则 1，196 例回归的确定性不受影响。
+bool loadEditorLayoutFrom(const std::string& path, LayoutState& out);
+bool saveEditorLayoutTo(const std::string& path, const LayoutState& s);
+
+// 命名预设落在 config/workspaces/<name>.json（与单份 editor_layout.json 分开）。
+// name 只接受 [A-Za-z0-9_-]，防止路径穿越。
+std::string workspacePresetDir();
+std::string workspacePresetPath(const std::string& name);
+bool validWorkspacePresetName(const std::string& name);
+std::vector<std::string> listWorkspacePresets();
+bool saveWorkspacePreset(const std::string& name, const LayoutState& s);
+bool loadWorkspacePreset(const std::string& name, LayoutState& out);
+bool removeWorkspacePreset(const std::string& name);
 
 // ---- E17：偏好（Preferences）落盘 ----
 // 键值对形式（键 = EditorApp 偏好表的稳定 id，如 "fontScale"），

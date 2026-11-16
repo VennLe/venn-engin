@@ -1129,3 +1129,85 @@ VP-RECT       =(310,139)-(1243,778)
   **没有重跑全量、没有续跑**（既有纪律：全量只在用户明确授权时启动）。
 - 没有改任何 `verify_*.py` 判据、没有改 196 例 `DEFAULT` 清单、没有改引擎渲染/动画算法、
   没有删除 `build/bin/config/render.json`。
+
+---
+
+## 12 · P0 阶段落地：UI 架构三项（2026-11-17 第二轮）
+
+用户指令 `先完成P0阶段任务`，指「现代专业游戏引擎视角的 UI / 面板布局改进」中的 P0 三项：
+**① 控件几何契约（可见性 + 稳定 ID + 查询命令）② 布局树可变 + 工作区预设工程化
+③ DPI 全链路归一**。完整设计与文件级清单见
+`docs/engine_optimization_plan_2026-11-17.md` §7，本节只记**过程问题与复筛结论**。
+
+### 12.1 新增卡片 P-24：验收建模错误制造的 6 条假红（不是引擎缺陷）
+
+- **现象**：首轮 `verify_p0_landed.py` 得 `P0-LANDED-TOTAL pass=11 fail=6`，集中在
+  「batch 返回 11 条响应 / workspace.saveAs 失败 / tree[] 未生成 / LAYOUT-TREE 未出现」。
+- **三个叠加根因**：
+  1. Agent 响应字段是 **`correlationId`**，验收脚本按请求里的 `"id"` 收集 → `got 0`；
+  2. `workspace.saveAs / workspace.apply / layout.splitPane` 是 `Write + NotUndoable`，
+     batch 请求缺顶层 `"force": true`，引擎**正确**返回 `NOT_UNDOABLE ... pass force=true`；
+  3. `--batch` 在**首帧**把所有请求一次执行完就发 `bye` 退出，此时控件还没绘制，
+     `widget.list` 只能是 `count=0 frame=1`、`widget.rect` 只能是 `UNAVAILABLE`。
+- **修法**：验收脚本改两段式 —— batch 只验命令面 / 布局树 / DPI 口径；控件几何放到
+  `--agent` 常驻 stdio 会话，等注册表填充后再查（与 `verify_engine_p0.py` B 组同源），
+  并按 `correlationId` 收集、写命令补 `force`。
+- **结果**：`P0-LANDED-TOTAL pass=24 fail=0`；常驻会话 frame=5 时 105 个控件，
+  `MENU-FILE` rect `[5,3,53,32]` / clip `[0,0,1600,34]` / `VISIBLE=1`，
+  `hitTest` 中心点 `hit=true`、`(-500,-500)` → `reason=point outside clip rect`。
+- **教训**：与 P-08 同源 —— **通道契约（首帧执行 / 字段名 / 权限闸门）不明确时，
+  自动化会把「自己建模错了」报成「功能没实现」**。以后新增 `--agent` 命令验收，
+  先固定这三项再写判据。
+
+### 12.2 新增卡片 P-25：前景 DrawList 锚点被误判为不可见（真 bug，已修）
+
+- **现象**：首轮 batch 日志里
+  `SPLIT-0=(298,460)-(302,842) ... VISIBLE=0 FULL=0 CLIPPED=0,382 WINDOW=Debug##Default` ——
+  明明能点、也在客户区内的分隔条被判成不可点。
+- **根因**：`SplitLayout` 的分隔条锚点打在 ImGui **前景 DrawList** 上，
+  `ImGui::GetCurrentWindow()` 返回默认窗口 `Debug##Default`，它的 `ClipRect`
+  不代表任何滚动容器；拿它求交必然错判。若带着这个误判接入 `click_anchor` 的
+  `VISIBLE=0` 拦截，会直接误伤布局拖拽类用例。
+- **修法**：`engine/ui/DebugRects.h` 识别 `implicitWindow`，对这类锚点把 clip 退化为
+  整个 `DisplaySize` 客户区；`ensureVisible` 也跳过（没有可滚的父容器）。
+- **结果**：常驻会话里 5 条 `SPLIT-*` 全部 `VISIBLE=1`；`verify_layout_drag` 单跑 PASS。
+- **附带验证**：`logRect` 追加 `VISIBLE/FULL/CLIPPED/WINDOW` 后，187 行带新字段的锚点
+  用旧 `RECT_RE` 逐条解析，**0 行不匹配** —— 前缀逐字兼容的纪律成立。
+
+### 12.3 P0 影响面定点复筛（8/9 PASS）
+
+`run_regression.py --no-cache --timeout 300`，显式点名 9 例（不写 `_progress.json`）：
+
+| 用例 | 结果 | 备注 |
+| --- | --- | --- |
+| `verify_camera_move` | PASS 13.3s | 走 `launcher_kit.click_anchor`，新可见性拦截未误伤 |
+| `verify_camera_preview` | PASS 9.0s | 同上 |
+| `verify_launcher_code` | PASS 10.3s | 启动器进程共用 `DebugRects.h`，新字段兼容 |
+| `verify_launcher_create` | PASS 272.7s | 慢但通过，未触发 300s 上限 |
+| `verify_launcher_open` | PASS 8.3s | |
+| `verify_quality_presets` | PASS 45.3s | |
+| `verify_inspector_tabs` | PASS 68.9s | 大量 `INS-*` 锚点，旧正则兼容 |
+| `verify_layout_drag` | PASS 53.3s | 直接覆盖 P-25 风险面 |
+| **`verify_mesh_params`** | **FAIL rc=4** | **既有红，非本轮引入** |
+
+`verify_mesh_params` 的失败仍是 §9.4 的 R1 家族：`Cube 参数签名 没有 MESH-PARAMS 日志`、
+`拿到 Size 控件矩形 现有: []`。它用**脚本内自定义的 `wait_rect`**，
+不经过本轮改的 `launcher_kit.click_anchor`；日志里也没有 `WIDGET-NOT-VISIBLE` /
+`WIDGET-ENSURE-FAILED`。§9 的 12 例单跑复筛早已确认该例稳定复现，
+**属于待治理的 A2 判据债，不是 P0 回归**。
+
+### 12.4 其余验证与口径
+
+- 编译 `BUILD_RC=0`（54 步 / `error: 0`）；CTest `8/8`；
+  `Editor.exe --selftest=all` `suites=15 pass=15 fail=0`（含 `LAYOUT-TOTAL 113/0`）；
+  工具三件套 `--self-test 38/38` / `check_regression_map.py` PASS /
+  `check_feature_surface.py` PASS。
+- 布局：`LAYOUT-SPLIT ... result=3 nodes=4`、`p0_split.json version=3 nodes=4`、
+  `b=[1,2,3,-1]`、`LAYOUT-TREE applied nodes=4 root=0`；v2 老档仍 `src=legacy`。
+- DPI：默认 `scale=1.0`；三档 1.0/1.5/2.0 生效、越界 `rc=2`；
+  `--dpi-aware` 参数链路在本机（系统缩放 150%）实测 `DPI-SCALE scale=1.50 fontPx=27px`。
+- ⚠ **没有跑全量 `--all`、没有续跑**。`149/196` 仍是**改动前**那一轮的唯一权威结论；
+  本轮改了 `editor/`、`engine/ui/`、`engine/core/`、`tools/`，`src_digest` 已变化，
+  旧 `_progress.json` 不能与当前源码合并。本节 8/9 只是 P0 影响面的定点复筛，
+  **不是全量结论，也不能替换 §10 的 149/196**。
+- 没有改任何 `verify_*.py` 判据、没有改 196 例 `DEFAULT` 清单、没有改渲染/动画算法。

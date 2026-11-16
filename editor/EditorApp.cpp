@@ -5623,9 +5623,12 @@ void EditorApp::parseWorkspaceSequence(const char* spec) {
     VK_LOG_INFO("WORKSPACE-SEQ parsed %zu switch(es)", m_wsSwitch.size());
 }
 
-void EditorApp::loadEditorLayoutFromDisk() {
+bool EditorApp::loadEditorLayoutFromDisk(const char* pathOverride) {
     LayoutState s;
-    if (!loadEditorLayout(s)) {
+    const bool loaded = pathOverride
+        ? loadEditorLayoutFrom(pathOverride, s)
+        : loadEditorLayout(s);
+    if (!loaded) {
         // 没有存档（或自动化运行）：一切保持出厂值。
         // ⚠ 这里**什么都不改**是对的 —— "配置文件缺失时行为与今天一致"
         //   是回归测试的硬前提。
@@ -5633,10 +5636,21 @@ void EditorApp::loadEditorLayoutFromDisk() {
         // 但仍然把出厂状态打一遍：验收脚本要在"没有任何存档"的裸跑里就能
         // 读到 PANEL-STATE（否则它只能测"有存档"那条分支，覆盖不到默认值）。
         logPanelStates();
-        return;
+        return false;
     }
 
     applyPanelState(s.panels);
+
+    // ---- v3：整棵树拓扑 ----
+    // 有 tree[] 就一次性导入（拓扑 + 全部节点比例 + 分组），旧 split[] /
+    // slots[] 段只作兼容保留，不再叠加，免得把新节点的比例覆盖回默认值。
+    // importTree 自带校验；坏档返回 false 时 fallback 到老路径。
+    const bool treeApplied = !s.tree.empty() && m_split->importTree(s.tree);
+    if (treeApplied) {
+        VK_LOG_INFO("LAYOUT-TREE applied nodes=%zu root=%d",
+                    s.tree.size(), s.rootNode);
+    }
+    if (!treeApplied) {
     for (int n = 0; n < SplitLayout::kNodeCount; ++n) {
         // ⚠ 折叠中的节点必须走**自己的分支**：它的比例（0 或 1）是"往哪边
         //   坍缩"这个事实，不是"自适应"哨兵。若按普通路径把 0 当成哨兵、
@@ -5698,6 +5712,7 @@ void EditorApp::loadEditorLayoutFromDisk() {
             VK_LOG_INFO("LAYOUT-SLOTS applied=%d", applied);
         }
     }
+    }   // ← !treeApplied（v2 老档 / 坏 tree 的兼容路径）
 
     m_split->markNeedsAutoRecalc();
     m_split->setMaximized(slotForPanelId(s.maximized.c_str()));
@@ -5727,16 +5742,18 @@ void EditorApp::loadEditorLayoutFromDisk() {
     syncViewportLayout();
     // 读盘摘要打一行：验收脚本靠它区分"读到了存档"和"退回了出厂值"。
     VK_LOG_INFO("LAYOUT-LOAD workspace=%s viewportLayout=%s viewMode=%s "
-                "maximized=%s recent=%zu panels=%zu inspTab=%s",
+                "maximized=%s recent=%zu panels=%zu inspTab=%s src=%s",
                 m_ctx->workspace().currentId(),
                 viewportLayoutName(m_ctx->viewportLayout()),
                 viewModeLabel(static_cast<int>(renderer().viewMode())),
                 s.maximized.empty() ? "(none)" : s.maximized.c_str(),
-                s.recent.size(), s.panels.size(), s.inspTab.c_str());
+                s.recent.size(), s.panels.size(), s.inspTab.c_str(),
+                treeApplied ? "tree" : "legacy");
     logPanelStates();
+    return true;
 }
 
-void EditorApp::saveEditorLayoutToDisk() {
+bool EditorApp::saveEditorLayoutToDisk(const char* pathOverride) {
     LayoutState s;
     snapshotPanelState(s.panels);
     s.workspace = m_ctx->workspace().currentId();
@@ -5800,11 +5817,61 @@ void EditorApp::saveEditorLayoutToDisk() {
     s.maximized = slotPanelId(m_split->maximizedSlot());
     if (m_inspector) s.inspTab = InspectorPanel::tabId(m_inspector->activeTab());
     s.recent = m_ctx->recentScenes();
-    const bool ok = saveEditorLayout(s);
-    VK_LOG_INFO("LAYOUT-SAVE %s path=%s workspace=%s maximized=%s recent=%zu",
-                ok ? "ok" : "SKIPPED", editorLayoutPath().c_str(), s.workspace.c_str(),
+
+    // v3：把当前**整棵树**（含运行时切出来的新节点）一并带走。
+    m_split->exportTree(s.tree);
+    s.rootNode = 0;
+
+    const std::string target = pathOverride ? pathOverride : editorLayoutPath();
+    const bool ok = pathOverride ? saveEditorLayoutTo(target, s)
+                                 : saveEditorLayout(s);
+    VK_LOG_INFO("LAYOUT-SAVE %s path=%s workspace=%s maximized=%s recent=%zu "
+                "tree=%zu",
+                ok ? "ok" : "SKIPPED", target.c_str(), s.workspace.c_str(),
                 s.maximized.empty() ? "(none)" : s.maximized.c_str(),
-                s.recent.size());
+                s.recent.size(), s.tree.size());
+    return ok;
+}
+
+// ============================================================
+// P0（2026-11-17）：命名工作区 / 可变布局
+// ============================================================
+std::vector<std::string> EditorApp::namedWorkspaces() const {
+    return listWorkspacePresets();
+}
+
+bool EditorApp::saveNamedWorkspace(const std::string& name) {
+    if (!validWorkspacePresetName(name)) {
+        m_ctx->notify("Invalid workspace name (letters, digits, _ and - only)");
+        return false;
+    }
+    const bool ok = saveEditorLayoutToDisk(workspacePresetPath(name).c_str());
+    m_ctx->notify(ok ? std::string("Workspace saved as: ") + name
+                     : std::string("Failed to save workspace: ") + name);
+    return ok;
+}
+
+bool EditorApp::applyNamedWorkspace(const std::string& name) {
+    if (!validWorkspacePresetName(name)) return false;
+    // 先复位到出厂态，避免「当前会话里手动开过的浮动面板」残留在预设之上。
+    resetPanelStateToDefaults();
+    const bool ok = loadEditorLayoutFromDisk(workspacePresetPath(name).c_str());
+    m_ctx->notify(ok ? std::string("Workspace applied: ") + name
+                     : std::string("Workspace not found: ") + name);
+    return ok;
+}
+
+bool EditorApp::removeNamedWorkspace(const std::string& name) {
+    return removeWorkspacePreset(name);
+}
+
+int EditorApp::splitPane(int node, int side, bool vertical) {
+    const auto dir = vertical ? SplitNode::Dir::Vertical
+                              : SplitNode::Dir::Horizontal;
+    const int idx = m_split->splitLeaf(node, side, dir);
+    VK_LOG_INFO("LAYOUT-SPLIT node=%d side=%d vertical=%d result=%d nodes=%d",
+                node, side, vertical ? 1 : 0, idx, m_split->nodeCount());
+    return idx;
 }
 
 // ---------------------------------------------------------------- 快捷键

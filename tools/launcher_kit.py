@@ -58,6 +58,30 @@ RECT_RE = re.compile(
     r"([A-Za-z0-9_\-]+)=\((-?\d+),(-?\d+)\)-\((-?\d+),(-?\d+)\)"
     r" center=\((-?\d+),(-?\d+)\)")
 
+# P0（2026-11-17）：引擎侧 logRect 追加的「可点性」字段。
+# ⚠ 只追加在 center=(...) 之后，RECT_RE 的 re.search 一个字都不用改。
+#   老二进制 / 老日志没有这一段 → rect_meta() 返回 None → 点击行为与
+#   改造前逐位一致。这是「不打断 196 例回归」的兼容闸门。
+RECT_META_RE = re.compile(
+    r"VISIBLE=(\d+) FULL=(\d+) CLIPPED=(-?\d+),(-?\d+) WINDOW=(\S*)")
+
+# P0 DPI：引擎在 HiDPI 模式下打的 `DPI-SCALE scale=2.00`。
+# 脚本侧的锚点是**逻辑像素**，进程声明 DPI aware 后 ClientToScreen 需要
+# 物理像素 —— 用这个 helper 拿到 scale 传给 click* 的 dpi_scale 参数。
+DPI_SCALE_RE = re.compile(r"DPI-SCALE scale=([\d.]+)")
+
+
+def dpi_scale_from_log(tap):
+    """从日志读引擎当前 DPI scale；读不到（默认 100% 口径）返回 1.0。"""
+    with tap.lock:
+        lines = list(tap.lines)
+    found = 1.0
+    for line in lines:
+        m = DPI_SCALE_RE.search(line)
+        if m:
+            found = float(m.group(1))
+    return found
+
 
 def log(msg):
     print(msg, flush=True)
@@ -283,10 +307,16 @@ def client_size(hwnd):
     return (r.right - r.left, r.bottom - r.top)
 
 
-def click(hwnd, cx, cy):
+def click(hwnd, cx, cy, dpi_scale=1.0):
+    """点击客户区**逻辑像素** (cx, cy)。
+
+    dpi_scale：进程声明 per-monitor DPI aware 之后，引擎日志里的坐标是
+    物理像素、而脚本算出来的锚点是逻辑像素 —— 必须乘一次再 ClientToScreen。
+    默认 1.0 = 旧的（DPI unaware / 100%）口径，逐位不变。
+    """
     # ⚠ 先置前：否则第一下点击只激活窗口，进不了 ImGui（见 focus_window）
     focus_window(hwnd)
-    sx, sy = client_to_screen(hwnd, cx, cy)
+    sx, sy = client_to_screen(hwnd, cx * dpi_scale, cy * dpi_scale)
     _user32.SetCursorPos(int(sx), int(sy))
     time.sleep(0.12)
     _user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
@@ -295,17 +325,62 @@ def click(hwnd, cx, cy):
     time.sleep(0.35)
 
 
-def click_rect(hwnd, rect):
+def click_rect(hwnd, rect, dpi_scale=1.0):
     cx = (rect[0] + rect[2]) * 0.5
     cy = (rect[1] + rect[3]) * 0.5
-    click(hwnd, cx, cy)
+    click(hwnd, cx, cy, dpi_scale=dpi_scale)
 
 
-def click_anchor(hwnd, tap, tag, timeout=15.0):
+def rect_meta(tap, tag):
+    """取该锚点最后一条日志的 (visible, fully, clipped_dx, clipped_dy, window)。
+
+    返回 None = 老格式（引擎还没带 VISIBLE 字段），调用方**按旧行为处理**，
+    不要因为「查不到」就拒绝点击 —— 那是把兼容性闸门变成新的假红来源。
+    """
+    rx = re.compile(r"\b" + re.escape(tag) + r"=\(")
+    with tap.lock:
+        found = None
+        for line in tap.lines:
+            if rx.search(line):
+                m = RECT_META_RE.search(line)
+                if m:
+                    found = (m.group(1) == "1", m.group(2) == "1",
+                             float(m.group(3)), float(m.group(4)), m.group(5))
+        return found
+
+
+def click_anchor(hwnd, tap, tag, timeout=15.0, win_tag=None,
+                 strict_visible=True, dpi_scale=1.0):
+    """按锚点点击；引擎明确报 VISIBLE=0 时**不再静默点空**。
+
+    P0 之前：拿日志里的未裁剪矩形直接点，滚出可视区的控件照样有坐标，
+    于是「功能没反应」其实只是点空了，日志里一条错都没有 —— §9.4 R1 的
+    坐标 `(1326,822)-(1554,856)` 落在 `INS-PANEL` 底边 785 之外就是这么来的。
+
+    现在：VISIBLE=0 时优先用 win_tag 滚进可视区（复用 scroll_into_view），
+    滚不进来就返回 False 并打一行明确诊断，绝不再注入一次注定落空的点击。
+    没有 win_tag 时建议调用方改用 click_in_panel，或走 Agent 命令
+    `widget.ensureVisible` 后再 `widget.rect` 复查。
+    """
     r = tap.wait_rect(tag, timeout=timeout)
     if not r:
         return False
-    click_rect(hwnd, r)
+    meta = rect_meta(tap, tag)
+    if strict_visible and meta is not None and not meta[0]:
+        log("WIDGET-NOT-VISIBLE %s clipped=(%.0f,%.0f) window=%s"
+            % (tag, meta[2], meta[3], meta[4]))
+        if win_tag:
+            r2 = scroll_into_view(hwnd, tap, tag, win_tag)
+            if not r2:
+                log("WIDGET-ENSURE-FAILED %s: 滚了若干次仍不在 %s 内，"
+                    "不注入点击（避免伪装成功能失效）" % (tag, win_tag))
+                return False
+            r = r2
+        else:
+            log("WIDGET-ENSURE-FAILED %s: 没有 win_tag，改用 click_in_panel "
+                "或先执行 widget.ensureVisible" % tag)
+            return False
+    click_rect(hwnd, r, dpi_scale=dpi_scale)
     return True
 
 
@@ -344,18 +419,21 @@ def scroll_into_view(hwnd, tap, tag, win_tag, tries=14, step=120):
     return None
 
 
-def click_in_panel(hwnd, tap, tag, win_tag, tries=14, timeout=15.0):
+def click_in_panel(hwnd, tap, tag, win_tag, tries=14, timeout=15.0,
+                   dpi_scale=1.0):
     """`scroll_into_view` + 点。返回 `(ok, rect)`。
 
     面板类用例**一律用这个**，不要裸 `click_anchor` —— 裸调在"控件已经滚
     出视野"时不会报错，只会静默地什么都没发生。
+    P0 之后 `click_anchor` 也会拦 VISIBLE=0，但这里仍然是最稳的一条路：
+    它先用真实滚轮把目标滚进窗口，再点，不依赖引擎有没有打新字段。
     """
     if not tap.wait_rect(tag, timeout=timeout):
         return False, None
     r = scroll_into_view(hwnd, tap, tag, win_tag, tries=tries)
     if not r:
         return False, None
-    click_rect(hwnd, r)
+    click_rect(hwnd, r, dpi_scale=dpi_scale)
     return True, r
 
 
