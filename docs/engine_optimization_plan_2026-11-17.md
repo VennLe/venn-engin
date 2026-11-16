@@ -496,3 +496,7 @@ P0 三项。这一轮的定位是**补抽象层，不是补功能**：引擎不�
 | 12 例单跑复筛日志 | `E:/code/cpp/_venn_verify/_regression/round4_logs/` |
 | R1 坐标诊断 | `round4_logs/diag_mesh_params.py` / `.out` / `_round4_mesh_diag.png` |
 | 断点进度（改动前指纹） | `E:/code/cpp/_venn_verify/_regression/_progress.json`（196 条） |
+| P0 专项验收脚本（工程外） | `E:/code/cpp/_venn_verify/_regression/verify_p0_landed.py`（两段式：batch + `--agent` 常驻会话） |
+| P0 验收输出 / batch / 会话日志 | `_regression/verify_p0_run2.log` / `p0_batch_stdout.log` / `p0_session_stdout.log` |
+| P0 重编日志 | `_regression/build_p0_20261117b.log`（54 步，`BUILD_RC=0`） |
+| P0 影响面定点复筛 | `_regression/p0_spotcheck.log`、`_regression/runs/20261117-020831-9080/` |
