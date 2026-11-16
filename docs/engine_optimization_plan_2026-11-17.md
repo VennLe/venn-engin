@@ -429,6 +429,15 @@ P0 三项。这一轮的定位是**补抽象层，不是补功能**：引擎不�
 | `engine/ui/ImGuiManager.cpp` | `init()` 读 `glfwGetWindowContentScale`；字体图集按 `18 * dpiScale` 光栅化；`beginFrame()` 里 `FontGlobalScale = m_fontScale / dpiScale`（抵消物理像素放大，保持逻辑字号） |
 | `tools/launcher_kit.py` | `dpi_scale_from_log()`；点击前 `logical → physical` 一次换算 |
 
+**本轮 DPI 的边界（重要，别按「完整 HiDPI 适配」理解）**：归一的是**坐标口径**
+（日志坐标 / 点击换算 / 字体图集的光栅化密度），**没有让 UI 尺寸随 scale 放大** ——
+`SplitLayout` 的面板常量、ImGui `Style::ScaleAllSizes`、写死的窗口与控件尺寸
+都保持逻辑像素原值。所以 `--dpi-scale 1.5` 下字体图集是 27px、但布局大小不变，
+自动化锚点仍按同一套逻辑坐标工作。这是刻意的取舍：P0 要解决的是 §3.6 那类
+「3840×2088 被当成 1920×1080」的口径错位，不是重做 HiDPI 视觉适配；
+后者会改动 196 例的全部几何基线，属 A4 / P2 范畴。任务卡里写的
+「布局常量乘 `dpiScale` / `ScaleAllSizes`」**本轮未实施**，如实列出。
+
 ### 7.5 验收（全部实测，专项脚本在工程外 `_venn_verify/_regression/`）
 
 两段式建模：`--batch` 在**首帧**把所有请求一次执行完就发 bye 退出，此时控件还没绘制，

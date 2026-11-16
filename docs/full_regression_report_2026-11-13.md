@@ -1206,6 +1206,9 @@ VP-RECT       =(310,139)-(1243,778)
   `b=[1,2,3,-1]`、`LAYOUT-TREE applied nodes=4 root=0`；v2 老档仍 `src=legacy`。
 - DPI：默认 `scale=1.0`；三档 1.0/1.5/2.0 生效、越界 `rc=2`；
   `--dpi-aware` 参数链路在本机（系统缩放 150%）实测 `DPI-SCALE scale=1.50 fontPx=27px`。
+  ⚠ **范围边界**：本轮只归一坐标口径，**没有让 UI 尺寸随 scale 放大**
+  （`SplitLayout` 面板常量 / `Style::ScaleAllSizes` / 写死控件尺寸均保持逻辑像素原值）；
+  任务卡里的「布局常量乘 `dpiScale`」未实施，完整 HiDPI 视觉适配属 A4 / P2。
 - ⚠ **没有跑全量 `--all`、没有续跑**。`149/196` 仍是**改动前**那一轮的唯一权威结论；
   本轮改了 `editor/`、`engine/ui/`、`engine/core/`、`tools/`，`src_digest` 已变化，
   旧 `_progress.json` 不能与当前源码合并。本节 8/9 只是 P0 影响面的定点复筛，
