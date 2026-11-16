@@ -189,6 +189,9 @@ round3 是 P-13 修复后的**断点续跑**：合并正式轮前 9 例真实结
     `ANIM-TOTAL pass=... fail=0`，防止再次静默失效。
 - **状态**：诊断轮复现并定位根因；正式轮与 round3 均未跑到该用例（属后 134 例），**未复核**。
   与 PIL/numpy 无关，续跑时预计仍会失败（但未经实跑，不作断言）。
+  → **2026-11-17 更新**：完整轮 §10.3 已由 5 份真实日志坐实；同日按方案 A 的加强版
+  **根治**（Editor 侧统一自检注册表 + CTest 契约锁），见 §11 与
+  `docs/engine_optimization_plan_2026-11-17.md` §3.1。
 
 ### P-09 · S1 高 · `verify_shipping` 在 Windows 上调不到 `make` → 未捕获的 Traceback
 
@@ -556,9 +559,9 @@ runner 缺少单用例超时与进度心跳，是导致本次长时间挂起并�
 | ~~P0~~ | ~~单用例超时 + 进度心跳 + 断点续跑 / 分片~~ → **✅ 已修复并经 round3 实战验证** | **P-13** | `--self-test` 28/28；本轮 75 条心跳 / 0 TIMEOUT / 中断后 progress 完整 |
 | ~~P0~~ | ~~修 P-17：主循环丢弃 `plan_resume.active`~~ → **✅ 已修复（2026-11-14）** | **P-17** | `--self-test` 35/35；新增 `--plan` 干跑 + 3 条真子进程断言 |
 | **P0** | **对 12 个 FAIL 单跑复筛，区分真 bug / 判据抖动 / 串行污染** | **P-18~P-21** | **✅ 已完成（2026-11-14）**，逐例结论见 §9 |
-| P0 | 启动前依赖探针 + 固定解释器包装脚本 | P-01 | 一次性改造，避免 160 例假红（本轮已用正确解释器规避，根因未修） |
-| P0 | 逐例日志按 `runId` 归档 | P-14 | 本轮已**手工**归档到 `round3_logs/`，脚本内归档仍未实现 |
-| P0 | 恢复 `--selftest` 兼容别名（或同步改 4 个脚本） | P-08 | 真实契约回归，39 条动画自检长期空转 |
+| ~~P0~~ | ~~启动前依赖探针~~ → **✅ 已修（2026-11-17）**：开跑前检查 PIL/numpy，缺依赖直接拦下 | P-01 | 见 §11 |
+| ~~P0~~ | ~~逐例日志按 `runId` 归档~~ → **✅ 已修（2026-11-17）**：每例双写 latest + `runs/<执行段>/` 永不覆盖 | P-14 | 见 §11 |
+| ~~P0~~ | ~~恢复 `--selftest` 兼容别名~~ → **✅ 已根治（2026-11-17）**：Editor 侧 15 套件统一注册表 + CTest 契约锁 | P-08 | 见 §11；不是简单加别名，是把自检入口做成一等公民 |
 | P1 | 像素/统计判据结构化，消除临界抖动（至少 5 例） | P-15 / P-18 / P-21 | 减少假红；换结构性指标、留容差带 |
 | P1 | UI 用例窗口状态前置断言 + 结构化诊断（至少 6 例） | P-19 / P-07 | `rc=4` 且无 `结果:` 行的用例要能自解释 |
 | P1 | GUI 用例场景隔离（禁止「最近场景」） | P-20 | 消除 156 实体基线污染 |
@@ -1028,8 +1031,8 @@ VP-RECT       =(310,139)-(1243,778)
 | P-17 主循环按 active 续跑 | ✅ 三段续跑分别合并 62 / 79 / 150 条，无重跑 |
 | 12 例单跑复筛 | ✅ §9 |
 | **续跑剩余 134 例 + 复核 §3 的 10 个候选** | ✅ **本轮完成**；10 个候选中至少 `anim_runtime / shipping / settings_layers / p0~p3 / skin_capacity` 已拿到真日志 |
-| **P-08 恢复 `--selftest` 别名** | ⬆ **升为最高优先级**：5 例实测坐实 39 条自检空转 |
-| P-01 依赖探针 / P-14 日志按轮归档 | ❌ 仍未修（本轮再次出现日志覆盖，见 10.4） |
+| **P-08 恢复 `--selftest` 别名** | ✅ **2026-11-17 已根治**（Editor 15 套件注册表 + CTest `engine.selftest_anim` 契约锁），见 §11 |
+| P-01 依赖探针 / P-14 日志按轮归档 / P-12 `--all` 消歧 | ✅ **2026-11-17 已修**，见 §11 |
 | P-09 / P-10 / P-15 / P-18~P-21 | ❌ 判据与脚本侧治理仍未动，现已全部有实测证据 |
 
 ### 10.8 明确没做的
@@ -1040,3 +1043,89 @@ VP-RECT       =(310,139)-(1243,778)
 - 47 例 FAIL **没有逐例单跑复筛**（只有 §9 的 12 例和 10.4 的 3 例复筛过）；
   本节给的是「全量轮一次实测 + 日志证据」，不是「已定性」。
 - 没有重跑整轮；`149/196` 是这一轮的唯一权威结论。
+
+---
+
+## 11 · 2026-11-17 针对性优化落地（P-08 根治 + 工具侧三处 + 一处自检修复）
+
+> **授权**：用户「分析报告的结论，请从专业游戏引擎的角度做针对性的优化和改进」。
+> **完整分析 / 后续路线**：`docs/engine_optimization_plan_2026-11-17.md`。
+> 本节只记「这一轮真实改了什么、验证到什么」，不重复方案文档里的设计。
+
+### 11.1 结论重读：红是成簇的，不是 47 个独立问题
+
+按**根因所在的引擎工程域**重组 47 例（与 §10.2 的编号分组会交叉），得到四个放大器：
+
+| 放大器 | 一次制造 | 代表证据 |
+| --- | --- | --- |
+| A1 自检入口契约断裂 | 5 例 + 39 条空转 | 四份日志统一 `没找到 ANIM-TOTAL` |
+| A2 UI 锚点是未裁剪坐标 | ≥12 例 | §9.4 坐标、`camera_move` B2b/B7a 独立复现 |
+| A3 恢复上次场景 / 工作区残留 | ≥3 例 | `n=156`、`extra=16`、`render.json` |
+| A4 绝对像素阈值 + 过时基线 | ≥10 例 | `55 vs >60`、`0.534 vs >0.55`、`0.17 vs 0.5` |
+
+**因此没有逐例改判据** —— 逐个放宽 30 处阈值是最贵、且会剪掉安全网的做法。
+本轮只做「恢复测试可信度」这一类改动。
+
+### 11.2 落地清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `editor/EditorArgs.h/.cpp` | 新增 `--selftest[=<suite>]`（无值默认 `anim`，兼容 4 个历史脚本）、`--selftest=all`、`--list-selftests`；help 与注释更正「211 个脚本不改一行」的历史措辞 |
+| `editor/main.cpp` | 15 个纯 CPU 自检收敛为 `kSelftestSuites[]` 注册表 + `all` 汇总 + `EDITOR-SELFTEST-TOTAL`；argv 解析前移到所有 env 钩子之前；**15 个 env 钩子一个没动** |
+| `CMakeLists.txt` | CTest 新增 `engine.selftest_anim`（必须输出 `ANIM-TOTAL ... fail=0`）与 `engine.selftest_list` 两条契约锁 |
+| `tools/run_regression.py` | P-01 依赖探针、P-14 日志双写归档（latest + `runs/<执行段>/`）、P-12 `--all` 消歧、`--self-test` 新增 3 条断言 |
+| `engine/ui2/Ui2SelfTest.cpp` | 过期负向样本修复（见 11.4） |
+
+### 11.3 修复前 / 修复后实测
+
+编译：`ninja -C build -j 2 VennEditor` 两次均 `BUILD_RC=0`、`error: 0`；
+`build/bin/Editor.exe` 更新为 2026-11-17 01:07 / 01:11。
+
+| 项 | 修复前 | 修复后 |
+| --- | --- | --- |
+| `Editor.exe --selftest` | **rc=2** `unknown argument '--selftest'` | **rc=0** `ANIM-TOTAL pass=615 fail=0` |
+| 4 个动画脚本 A 组 | 39 条自检空转、5 例全红（§10.3） | **4/4 PASS**（29.3/26.6/25.6/15.3s） |
+| `--list-selftests` | 无此入口 | rc=0，15 个套件 |
+| `--selftest=all` | 无此入口 | **rc=0，`suites=15 pass=15 fail=0`** |
+| `--selftest=ui2` | 无此入口 | rc=0，`UI2-TOTAL pass=132 fail=0` |
+| `--selftest=bogus` | rc=2（未知参数） | rc=2 且列出 15 个合法套件 |
+| CTest 自检契约 2 条 | 未注册 | **2/2 Passed**（0.29s / 0.04s） |
+| CTest 全量 | 6 条 | **8/8 Passed，0.64s** |
+| `verify_engine_p0/p1/p2/p3` | — | **4/4 PASS** |
+| `verify_ui_actions` | 全量轮 #110 rc=6 | **PASS**（随 UI2 自检修复转绿） |
+| `run_regression.py --self-test` | 35/35 | **38/38** |
+| `check_regression_map.py` / `check_feature_surface.py` | PASS | PASS（后者仅 1 条既有诊断警告） |
+
+证据：`E:/code/cpp/_venn_verify/_regression/round6_selftest/`（`anim/list/all/all_after/ui2_alone/ui2_after/bogus.log`）、
+`round6_preselftest.txt`（修复前 rc=2）、`round6_anim4.log`、`round6_gates.log`、
+`build_20261117.log` / `build_20261117_ui2.log`。
+
+### 11.4 新增卡片 P-23：`--selftest=all` 照出的 ui2 过期负向样本
+
+- **现象**：第一次跑 `--selftest=all` 得 `suites=15 pass=14 fail=1`；单独
+  `--selftest=ui2` 同样红：`UI2-TOTAL pass=131 fail=1`，
+  `uidoc_reject_unknown_type actual=accepted expected=rejected`。
+- **根因**：`engine/ui2/Ui2SelfTest.cpp` 里负向样本写死 `"slider"`，后来
+  `UiWidgetType::Slider` 成为合法控件 → 「验证拒绝未知类型」退化成「验证接受合法类型」。
+  而 `MYVK_UI2_TEST` **从没被注册进 CTest**，这条红长期无人看见（与 P-08 同源：
+  入口不是一等公民，就没有 CI 会替你看）。
+- **修法**：换成保留前缀哨兵名 `__venn_unknown_widget__`，并把
+  「哨兵本身确实未知（`!typeFromName`）」并进同一条断言；**条目数不变**，
+  不影响 `verify_ui2.py` 的「UI2-TOTAL pass 与行数一致」校验。
+- **结果**：`UI2-TOTAL pass=132 fail=0`、`--selftest=all` 15/15、
+  `verify_ui_actions` 由红转绿。
+- **意义**：这是「可汇总运行」的直接收益 —— 单跑也红、但从未进 CI 的孤立套件，
+  只有在统一入口里跑一次 `all` 才会浮出来。
+
+### 11.5 仍未解决（如实记录）
+
+- `verify_ui2` 仍 FAIL 1 项：「词典里的每个非 ASCII 字符都在图集里」
+  （字体图集覆盖，与本次改动无关，属 §3.7 真候选，未擅自修）。
+- A2 / A3 / A4 三个放大器、§3.7 的 12 个真候选、P-01 的「固定解释器包装脚本」、
+  P-09/P-10/P-15/P-18~P-21 判据治理、§3.11 构建增量性 —— 都只有方案，未实施。
+- **⚠ 口径**：本轮改了 `editor/` 与 `engine/ui2/` 源码 → `WATCH_ROOTS` 内
+  `src_digest` 变化。**`149/196` 是改动前那一轮的唯一权威结论**，旧
+  `_progress.json` 指纹已不能与当前源码合并；源码变了本来就该重新起轮。
+  **没有重跑全量、没有续跑**（既有纪律：全量只在用户明确授权时启动）。
+- 没有改任何 `verify_*.py` 判据、没有改 196 例 `DEFAULT` 清单、没有改引擎渲染/动画算法、
+  没有删除 `build/bin/config/render.json`。
