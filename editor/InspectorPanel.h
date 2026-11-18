@@ -222,6 +222,7 @@ private:
     //   · Add —— "在世界原点生成一个粒子特效" 的按钮
     void drawParticlePreviewSection();
     void drawParticleAddSection(ecs::Entity e);
+    void drawHairFurSection(ecs::Entity e);
     // 在**世界原点**建一个带 Transform + ParticleEmitterComponent 的实体，
     // 选中它并打开粒子总开关（否则"加了却什么都看不见"）。
     // 返回值给自动化断言用。

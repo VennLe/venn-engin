@@ -2508,6 +2508,58 @@ void springBoneFromJson(const json& j, ecs::SpringBoneComponent& out) {
     }
 }
 
+// ---- 毛发 / 草坪（P0）----
+// 与 springBone 同一条硬约束：老场景没有 hairFur 键 → 不建组件 → 零行为变化。
+// 参数越界在读入时统一 clampSettings，避免手改 JSON 把 damping 写成 5 之后
+// 求值公式产生怪值。
+json hairFurToJson(const ecs::HairFurComponent& hf) {
+    const fur::HairFurSettings& s = hf.settings;
+    json j;
+    j["enabled"] = s.enabled;
+    j["advanced"] = s.advanced;
+    j["count"] = s.count;
+    j["displayCount"] = s.displayCount;
+    j["length"] = s.length;
+    j["roughness"] = s.roughness;
+    j["rootDiameter"] = s.rootDiameter;
+    j["tipDiameter"] = s.tipDiameter;
+    j["brownian"] = s.brownian;
+    j["damping"] = s.damping;
+    j["childType"] = static_cast<int>(s.childType);
+    j["childBridge"] = s.childBridge;
+    j["jitterLength"] = s.jitterLength;
+    j["jitterYaw"] = s.jitterYaw;
+    j["jitterLean"] = s.jitterLean;
+    j["displayNear"] = s.displayNear;
+    j["displayFar"] = s.displayFar;
+    j["seed"] = s.seed;
+    return j;
+}
+
+void hairFurFromJson(const json& j, ecs::HairFurComponent& out) {
+    if (!j.is_object()) return;
+    fur::HairFurSettings& s = out.settings;
+    s.enabled = j.value("enabled", false);
+    s.advanced = j.value("advanced", false);
+    s.count = j.value("count", 4096);
+    s.displayCount = j.value("displayCount", 2048);
+    s.length = j.value("length", 0.12f);
+    s.roughness = j.value("roughness", 0.85f);
+    s.rootDiameter = j.value("rootDiameter", 0.003f);
+    s.tipDiameter = j.value("tipDiameter", 0.0004f);
+    s.brownian = j.value("brownian", 0.18f);
+    s.damping = j.value("damping", 0.86f);
+    s.childType = fur::clampChildType(j.value("childType", 1));
+    s.childBridge = j.value("childBridge", 0.55f);
+    s.jitterLength = j.value("jitterLength", 0.38f);
+    s.jitterYaw = j.value("jitterYaw", 0.55f);
+    s.jitterLean = j.value("jitterLean", 0.28f);
+    s.displayNear = j.value("displayNear", 4.0f);
+    s.displayFar = j.value("displayFar", 40.0f);
+    s.seed = j.value("seed", 0x46555221u);
+    fur::clampSettings(s);
+}
+
 json lookAtToJson(const ecs::LookAtComponent& la) {
     json j;
     const animation::LookAtSettings& s = la.settings;
@@ -3312,6 +3364,10 @@ bool entityToJsonImpl(const ecs::World& w, ecs::Entity e,
     if (const auto* at = w.get<ecs::BoneAttachmentComponent>(e))
         je["attach"] = attachToJson(*at);
 
+    // 毛发 / 草坪系统（P0）：整组参数一次写全，缺字段时读入走默认值。
+    if (const auto* hf = w.get<ecs::HairFurComponent>(e))
+        je["hairFur"] = hairFurToJson(*hf);
+
     // 过场时间轴（C1，2026-10-26）。挂在任意实体上；同一场景可以挂多段，
     // 由 priority 决定这一帧谁在跑。空路径不写（与 animClip 同一条理由：
     // 别给每个实体都添一个空块，场景 diff 会全是噪音）。
@@ -3566,6 +3622,10 @@ bool entityToJsonImpl(const ecs::World& w, ecs::Entity e,
         // 算进 skipped，而回归拿 skipped=0 断"没丢东西"。
         // ⚠ 写端与读端各有一份同样名单，改一处必须改两处。
         je.contains("gameplay") ||
+        // 毛发 / 草坪（P0）：只有毛发系统的空物体是合法的（草是实例，
+        // 没有 MeshComponent）。漏了它会被算进 skipped，存盘后草整个消失。
+        // ⚠ 写端与读端各一份名单，改一处必须改两处。
+        je.contains("hairFur") ||
         // 牌堆（P3-3）：有牌才算内容。空 CardDeckComponent 与写端同一条判断。
         je.contains("cards");
     // ⚠ `includeEmpty` 只给**存档**用（G17-1）。场景文件要的是"不写空壳"，
@@ -3667,7 +3727,7 @@ static const char* const kEntityKeys[] = {
     "rigidbody", "collision", "trigger", "physicsMaterial", "joint",
     // 角色与动画
     "character", "skinned", "animator", "animClip", "animKeys", "morph",
-    "expression", "springBone", "lookAt", "ik", "attach",
+    "expression", "springBone", "lookAt", "ik", "attach", "hairFur",
     // 相机与演出
     "camera", "cameraPath", "sequencer", "dialogue",
     // 玩法
@@ -3930,6 +3990,19 @@ bool entityApplyComponentsImpl(Scene& scene, assets::AssetManager& assets,
                     static_cast<unsigned>(e.id), sb.settings.enabled ? 1 : 0,
                     static_cast<int>(sb.prefixes.size()));
     }
+    if (je.contains("hairFur")) {
+        ecs::HairFurComponent hf;
+        hairFurFromJson(je["hairFur"], hf);
+        if (auto* p = w.get<ecs::HairFurComponent>(e))
+            *p = hf;
+        else
+            w.add<ecs::HairFurComponent>(e, hf);
+        VK_LOG_INFO("SCENE-HAIRFUR entity=%u enabled=%d count=%d root=%.4f",
+                    static_cast<unsigned>(e.id), hf.settings.enabled ? 1 : 0,
+                    hf.settings.count,
+                    static_cast<double>(hf.settings.rootDiameter));
+    }
+
     if (je.contains("lookAt")) {
         ecs::LookAtComponent la;
         lookAtFromJson(je["lookAt"], la);
@@ -4326,6 +4399,9 @@ bool entityApplyComponentsImpl(Scene& scene, assets::AssetManager& assets,
         // 算进 skipped，而回归拿 skipped=0 断"没丢东西"。
         // ⚠ 写端与读端各有一份同样名单，改一处必须改两处。
         je.contains("gameplay") ||
+        // 毛发 / 草坪（P0）：只有毛发系统的空物体是合法的（实例草没有
+        // MeshComponent）。与写端同一条判断，漏了会在读端被判空实体。
+        je.contains("hairFur") ||
         // 牌堆（P3-3）：有牌才算内容。空 CardDeckComponent 与写端同一条判断。
         je.contains("cards");
     // ⚠ 放在**最后**：上面所有分支都跑完了，"哪些键被消费了"才有意义。

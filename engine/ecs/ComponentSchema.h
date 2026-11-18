@@ -103,7 +103,8 @@
     X("water", ecs::WaterComponent, false, "Water", "world", VCS_POD_NONE, "water", "") \
     X("boneAttachment", ecs::BoneAttachmentComponent, false, "", "animation", VCS_POD_NONE, "attach", "") \
     X("prefabLink", ecs::PrefabLinkComponent, false, "", "object", VCS_POD_NONE, "prefab", "") \
-    X("cardDeck", ecs::CardDeckComponent, false, "Card Deck", "gameplay", VCS_POD_NONE, "cards", "")
+    X("cardDeck", ecs::CardDeckComponent, false, "Card Deck", "gameplay", VCS_POD_NONE, "cards", "") \
+    X("hairFur", ecs::HairFurComponent, true, "Hair / Fur", "particles", VCS_POD_NONE, "hairFur", "INS-HAIR-HEADER")
 
 
 
@@ -132,7 +133,8 @@
     X("Directional Light",    "render",    "sun direction ambient sky",                VCS_POD_DIR_LIGHT,   "")                       \
     X("Player Start",         "gameplay",  "player start gamestart spawn spawnpoint respawn view mode first third person camera spawn on run enabled yaw heading orientation birth initial", VCS_POD_NONE, "INS-GAMESTART-HEADER") \
     X("Scene",                "scene",     "scene entities stats statistics count",    VCS_POD_NONE,        "")                       \
-    X("Particle Emitter",     "particles", "particle emitter fx rate burst bursts emission playback duration looping prewarm delay lifetime speed gravity simulation space local world shape box sphere hemisphere cone circle edge emit from volume shell thickness radius extents arc rotation spread angle velocity orbital radial speed modifier limit dampen force noise turbulence octaves frequency scroll damping colour color gradient ramp alpha opacity size render billboard stretched horizontal vertical sort blend additive emissive material soft particles distance drag start enabled capacity pool", VCS_POD_PARTICLE, "INS-FX-EXPAND-ALL")
+    X("Particle Emitter",     "particles", "particle emitter fx rate burst bursts emission playback duration looping prewarm delay lifetime speed gravity simulation space local world shape box sphere hemisphere cone circle edge emit from volume shell thickness radius extents arc rotation spread angle velocity orbital radial speed modifier limit dampen force noise turbulence octaves frequency scroll damping colour color gradient ramp alpha opacity size render billboard stretched horizontal vertical sort blend additive emissive material soft particles distance drag start enabled capacity pool", VCS_POD_PARTICLE, "INS-FX-EXPAND-ALL") \
+    X("Hair / Fur",           "particles", "hair fur grass lawn strand blade root diameter tip length count display density brownian damping child type interpolate bridge jitter roughness randomize", VCS_POD_NONE, "INS-HAIR-HEADER")
 
 // ---------------------------------------------------------------- ③ 字段表
 // X(COMP, FIELD, KIND, LO, HI, KEYWORDS, TOOLTIP, UNDO)
@@ -270,8 +272,8 @@ inline int runSelfTest() {
         else { ++fail; std::printf("SCHEMA-FAIL %s\n", what); }
     };
 
-    check(components().size() == 47, "component count == 47");
-    check(sections().size() == 20, "section count == 20");
+    check(components().size() == 48, "component count == 48");
+    check(sections().size() == 21, "section count == 21");
     check(fields().size() == 6, "field count == 6");
 
     // 名字唯一、可加性合法、页签非空、序列化键非空
@@ -288,7 +290,7 @@ inline int runSelfTest() {
     check(unique, "component ids unique");
     check(tabsOk, "every component has a tab id");
     check(keysOk, "every component has a json key");
-    check(addable == 23, "addable subset == 23");
+    check(addable == 24, "addable subset == 24");
 
     // 分区表：名字唯一、关键词非空、锚点登记与组件表一致
     bool secUnique = true, secKeywords = true;

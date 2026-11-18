@@ -1415,3 +1415,48 @@ Tab 序焦点环 / 对比度 ≥4.5），不是 `engine_optimization_plan_2026-1
 - 没有改 `verify_*.py` 判据、没有改 196 例 `DEFAULT`、没有调阈值。
 - 没做的：成品资产自动拷回源树（只写 `build/bin/assets/`）、撤销写盘、装配结果
   实时预览、视口里拖模板机位。这些均记为已知边界，不是 bug。
+
+---
+
+## 16 · 毛发 / 草坪系统 P0（2026-11-18）
+
+> 需求：Blender 式「平面 → 草地材质 → Tab → 细分 → O 衰减 → 粒子毛发 →
+> 布朗/阻尼 → 子级插值 → 根径 0.3」。用户裁定：分阶段全做；根径按 0.3 cm（0.003 m）。
+> 交付文档：`docs/hair_fur_p0_2026-11-18.md`。
+
+### 16.1 落地
+
+* `engine/foliage/HairFurSettings.h`（新）：header-only 参数层，16 字段；
+  `strandAt` 用黄金角 + 整数 hash 保证确定性，`swayOffset` 布朗+阻尼有界，
+  `displayFractionAt` 距离显示数量，`runSelfTest` 29 条。
+* `ecs::HairFurComponent` + `ComponentSchema.h`（47→48 / 20→21 / 23→24）+
+  `SceneSerializer` 16 字段读写 + `InspectorPanel` 粒子页签内 `Hair / Fur` 分区。
+* 自检套件 `hairfur`（第 19 个）；`tools/verify_hair_fur.py` 端到端 A~D。
+
+### 16.2 问题卡片 P-27：`hasNonMeshContent` 漏登记 hairFur
+
+* **现象**：`scene.save` 日志写 `1 entities, 1 skipped`，但文件里 `entities=[]`，
+  16 个参数全部丢失。
+* **根因**：`SceneSerializer.cpp` 的写端（~L3626）与读端（~L4399）各有一份
+  `hasNonMeshContent` 白名单，都不含 `hairFur`；只有毛发组件的无网格实体
+  （草是实例，没有 MeshComponent）被当空壳跳过。源码注释明确"改一处必须改两处"。
+* **修复**：两处同时加 `je.contains("hairFur") ||`，判据表达式与阈值未改。
+* **验证**：`all 16 parameters round-tripped 16/16 identical`。
+
+### 16.3 本轮闸门
+
+| 闸门 | 结果 |
+|---|---|
+| `Editor.exe --selftest=hairfur` | `FUR-TOTAL pass=29 fail=0` |
+| `--selftest=componentschema` | `SCHEMA-TOTAL pass=21 fail=0 components=48 sections=21 addable=24` |
+| `--selftest=all` | `EDITOR-SELFTEST-TOTAL suites=19 pass=19 fail=0` |
+| `tools/verify_hair_fur.py` | `HAIRFUR-TOTAL pass=10 fail=0` |
+| `check_font_coverage.py` | `FONTCOV-TOTAL pass=15 fail=0`（图集 1341→1343，补「坪」「朗」） |
+| i18n / schema / 回归映射闸门 | 全 PASS |
+
+### 16.4 口径
+
+- ⚠ **没有跑全量 `--all`**。`149 PASS / 47 FAIL` 仍是改动前唯一权威结论。
+- 未改 `verify_*.py` 判据、阈值、196 例 `DEFAULT`；新脚本只在 TRIGGERS 登记影响面。
+- 根径 0.3 m 会橙字警告 + `INS-HAIR-ROOTWARN` 日志，但不夹死。
+- P0 只做参数/组件/面板/存档，**场景里还看不到草**；GPU 实例化与风场是 P2。

@@ -26,6 +26,9 @@
 // glm / string / vector，它刻意不 include `scene/CameraSystem.h`（见那个
 // 文件头的说明），所以 ecs → sequence 是单向的。
 #include "sequence/SequenceAsset.h"
+// 毛发/草坪参数（值成员）。与 SpringBone 同一先例：纯 POD + 确定性函数，
+// 不反向依赖 ecs，无环。默认 enabled=false，老场景不受影响。
+#include "foliage/HairFurSettings.h"
 // C2 对话。`DialoguePlayer` 是**值成员**（不是指针）：它自带资产所有权
 // （shared_ptr）与播放状态，所以必须有完整类型。
 // ⚠ 同样不成环：`dialogue/DialoguePlayer.h` → `DialogueRunner.h` →
@@ -2390,6 +2393,17 @@ struct CardDeckComponent {
 
     // 面板显示用的人话名字（"玩家牌组" / "Boss 牌组"）。空 = 用实体名。
     std::string label;
+};
+
+// ---------------------------------------------------------------- 毛发 / 草坪（P0）
+//
+// 一份参数 = 一个毛发系统。对应 Blender「粒子属性 → 毛发」那一整页。
+// ⚠ 只有配置，没有运行时状态：每根草由 `fur::strandAt(seed, i)` 确定性
+//   推导，摆动由 `fur::swayOffset()` 按时间求值，两者都不存进场景。
+//   把逐根状态放组件里会跟着撤销快照/存档走，读档恢复半截物理状态比
+//   不恢复更怪（与 SpringBone 的质点、fadeT 同一条理由）。
+struct HairFurComponent {
+    fur::HairFurSettings settings;
 };
 
 

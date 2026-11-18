@@ -80,8 +80,8 @@ def main() -> int:
     comp_rows = macro_rows(schema, "VENN_COMPONENT_SCHEMA")
     sec_rows = macro_rows(schema, "VENN_SECTION_SCHEMA")
     fld_rows = macro_rows(schema, "VENN_COMPONENT_FIELDS")
-    ck(len(comp_rows) == 47, "组件表 47 行（实得 %d）" % len(comp_rows))
-    ck(len(sec_rows) == 20, "分区表 20 行（实得 %d）" % len(sec_rows))
+    ck(len(comp_rows) == 48, "组件表 48 行（实得 %d）" % len(comp_rows))
+    ck(len(sec_rows) == 21, "分区表 21 行（实得 %d）" % len(sec_rows))
     ck(len(fld_rows) == 6, "字段表 6 行（实得 %d）" % len(fld_rows))
 
     comp_pat = re.compile(
@@ -96,8 +96,8 @@ def main() -> int:
     comps = [m.groups() for m in comps]
     names = [c[0] for c in comps]
     ck(len(set(names)) == len(names), "组件 id 无重复")
-    ck(sum(1 for c in comps if c[2] == "true") == 23,
-       "可加组件子集仍是 23（旧口径）")
+    ck(sum(1 for c in comps if c[2] == "true") == 24,
+       "可加组件子集是 24")
 
     sec_pat = re.compile(
         r'X\(\s*"([^"]+)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*'
@@ -120,7 +120,7 @@ def main() -> int:
     structs = set(re.findall(r"^\s*struct\s+(\w+Component)\b", comp_h, re.M))
     missing_types = sorted({c[1].split("::")[1] for c in comps}
                            - structs)
-    ck(not missing_types, "47 个 TYPE 都有 struct 定义（缺：%s）" %
+    ck(not missing_types, "48 个 TYPE 都有 struct 定义（缺：%s）" %
        (", ".join(missing_types) or "无"))
 
     print("\n[C] 序列化键（SceneSerializer::kEntityKeys[]）")

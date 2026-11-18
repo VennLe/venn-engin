@@ -49,6 +49,7 @@
 #include "project/ProjectFile.h"
 #include "render/RenderSettingsIO.h"
 #include "sequence/CutsceneRecipe.h"  // 过场一键装配：配方数据层自检
+#include "foliage/HairFurSettings.h"  // 毛发/草坪参数数据层自检
 #include "ui2/Ui2SelfTest.h"
 
 #include <cstdio>
@@ -100,6 +101,7 @@ int stCommands()    { return editor::runEngineCommandSelfTest() == 0 ? 0 : 1; }
 int stSchema()      { return vcs::runSelfTest(); }
 int stSettings()    { return editor::SettingsRegistry::runSelfTest(); }
 int stCutRecipe()   { return recipe::runCutsceneRecipeSelfTest() == 0 ? 0 : 1; }
+int stHairFur()     { return fur::runHairFurSelfTest() == 0 ? 0 : 1; }
 
 struct SelftestSuite {
     const char* name;
@@ -126,6 +128,7 @@ const SelftestSuite kSelftestSuites[] = {
     {"componentschema","MYVK_COMPONENT_SCHEMA_TEST", stSchema},
     {"settings",       "MYVK_SETTINGS_TEST",         stSettings},
     {"cutrecipe",      "MYVK_CUT_RECIPE_TEST",       stCutRecipe},
+    {"hairfur",        "MYVK_HAIR_FUR_TEST",         stHairFur},
 };
 const size_t kSelftestSuiteCount =
     sizeof(kSelftestSuites) / sizeof(kSelftestSuites[0]);

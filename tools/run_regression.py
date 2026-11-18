@@ -3017,6 +3017,11 @@ TRIGGERS = {
                                # regression_map.py 的"期望 affected 集合"断言。
                                "assets/sequences/**",
                                "assets/dialogues/**"],
+    # ---- 毛发 / 草坪 P0 ----
+    # 只登记独有新文件；Components.h / InspectorPanel.cpp / SceneSerializer.cpp
+    # 已在既有用例的期望表里，重复登记会破坏 check_regression_map 的精确相等。
+    "verify_hair_fur": ["engine/foliage/HairFurSettings.h",
+                        "tools/verify_hair_fur.py"],
     # ---- #318：曲线编辑器 ----
     # 登记五类**非横切**的实现主体：
     #   · `editor/CurveEditorPanel.*` 面板本体（画布 / 手势 / 注入脚本）

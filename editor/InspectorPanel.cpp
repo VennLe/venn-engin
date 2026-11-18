@@ -828,6 +828,194 @@ void InspectorPanel::drawTabParticles(ecs::Entity e) {
         hint("Use \"Add Particle Effect at origin\" above, or attach one to the "
              "selected object.");
     }
+    drawHairFurSection(e);
+}
+
+// ---------------------------------------------------------------- 毛发 / 草坪（P0）
+//
+// 对应 Blender「粒子属性 → 毛发系统」整页。参数权威在 HairFurComponent，
+// 面板只改写字段；每根草的朝向/长度/摆动由 fur:: 的确定性函数推导，
+// 不在这里逐根存状态（见 Components.h 的说明）。
+void InspectorPanel::drawHairFurSection(ecs::Entity e) {
+    const bool open = sectionHeader("Hair / Fur", true, e);
+    logRect("INS-HAIR-HEADER", ImGui::GetItemRectMin(),
+            ImGui::GetItemRectMax());
+    if (!open) return;
+
+    ecs::World& w = m_ctx.activeScene().world();
+    auto* hf = e.valid() ? w.get<ecs::HairFurComponent>(e) : nullptr;
+
+    // 没挂组件：给一个明确的挂入口（与"Add Particle Effect"同风格）。
+    if (!hf) {
+        ImGui::TextDisabled("%s", TR("No hair system on this object yet."));
+        hint("Add Hair / Fur from the component menu, then tune the parameters "
+             "below. The system is off by default so existing scenes are "
+             "unchanged.");
+        if (e.valid() && m_ctx.isEditing() &&
+            ImGui::Button(TRL("Add Hair / Fur"), ImVec2(-1.0f, 0.0f))) {
+            m_ctx.structuralEdit("Add Hair / Fur", [&]() {
+                w.add<ecs::HairFurComponent>(e, ecs::HairFurComponent{});
+            });
+            core::logMessage(core::LogLevel::Info,
+                             "INS-HAIR-ADD entity=%u",
+                             static_cast<unsigned>(e.id));
+            hf = w.get<ecs::HairFurComponent>(e);
+        }
+        if (!hf) return;
+    }
+
+    ImGui::PushID("hairfur");
+    fur::HairFurSettings& s = hf->settings;
+    const bool editable = m_ctx.isEditing();
+    if (!editable) ImGui::BeginDisabled();
+
+    // ---- 总开关 + 高级设置（Blender 的 "Advanced" 复选框）----
+    if (ImGui::Checkbox(TRL("Enable hair system"), &s.enabled)) {
+        m_ctx.dirty() = true;
+    }
+    logRect("INS-HAIR-ENABLE", ImGui::GetItemRectMin(),
+            ImGui::GetItemRectMax());
+    ImGui::SameLine();
+    ImGui::Checkbox(TRL("Advanced"), &s.advanced);
+
+    // 一行实时读数：验收脚本靠它断言"参数真的改了"，不是只看控件在。
+    {
+        char buf[192];
+        // 数值读数固定形状，验收脚本按这个前缀解析（与 INS-GP-STATS 同理）。
+        // i18n-keep
+        std::snprintf(buf, sizeof(buf),
+                      "count=%d visible=%d len=%.3fm root=%.4fm child=%s",
+                      s.count, fur::visibleCountAt(s, 0.0f),
+                      static_cast<double>(s.length),
+                      static_cast<double>(s.rootDiameter),
+                      fur::childTypeName(s.childType));
+        ImGui::TextUnformatted(buf);
+        logRect("INS-HAIR-STATS", ImGui::GetItemRectMin(),
+                ImGui::GetItemRectMax());
+    }
+
+    // ---- 数量：增加数量 / 显示数量 ----
+    if (sectionHeader("Emission", true, e, "hair_emission")) {
+        logRect("INS-HAIR-EMISSION", ImGui::GetItemRectMin(),
+                ImGui::GetItemRectMax());
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::DragInt(TRL("Count"), &s.count, 16, 0, 200000)) {
+            fur::clampSettings(s); m_ctx.dirty() = true;
+        }
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::DragInt(TRL("Display count"), &s.displayCount, 16, 0, 200000)) {
+            fur::clampSettings(s); m_ctx.dirty() = true;
+        }
+        if (s.displayCount > s.count) {
+            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.3f, 1.0f), "%s",
+                TR("Display count exceeds total count - will be clamped at runtime."));
+        }
+        ImGui::TextWrapped("%s", TR("Visible at distance uses the advanced distance range below."));
+    }
+
+    // ---- 形态：长度 / 粗糙度 / 根径 / 尖径 ----
+    if (sectionHeader("Shape", true, e, "hair_shape")) {
+        logRect("INS-HAIR-SHAPE", ImGui::GetItemRectMin(),
+                ImGui::GetItemRectMax());
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::DragFloat(TRL("Length (m)"), &s.length, 0.005f,
+                             0.005f, 4.0f, "%.3f")) {
+            fur::clampSettings(s); m_ctx.dirty() = true;
+        }
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::SliderFloat(TRL("Roughness"), &s.roughness, 0.0f, 1.0f, "%.2f")) {
+            m_ctx.dirty() = true;
+        }
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::DragFloat(TRL("Root diameter (m)"), &s.rootDiameter,
+                             0.001f, 0.0001f, 0.5f, "%.4f")) {
+            fur::clampSettings(s); m_ctx.dirty() = true;
+        }
+        if (fur::rootDiameterWarns(s.rootDiameter)) {
+            ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.3f, 1.0f), "%s",
+                TR("Root diameter > 0.02 m. Blender's 0.3 is scene units, not meters - 0.003 m (0.3 cm) is grass-scale."));
+            core::logMessage(core::LogLevel::Warn,
+                             "INS-HAIR-ROOTWARN value=%.4fm",
+                             static_cast<double>(s.rootDiameter));
+        }
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::DragFloat(TRL("Tip diameter (m)"), &s.tipDiameter,
+                             0.0002f, 0.00001f, 0.5f, "%.5f")) {
+            fur::clampSettings(s); m_ctx.dirty() = true;
+        }
+    }
+
+    // ---- 动力学：布朗运动 + 阻尼 ----
+    if (sectionHeader("Dynamics", true, e, "hair_dynamics")) {
+        logRect("INS-HAIR-DYNAMICS", ImGui::GetItemRectMin(),
+                ImGui::GetItemRectMax());
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::SliderFloat(TRL("Brownian motion"), &s.brownian,
+                               0.0f, 2.0f, "%.2f")) {
+            fur::clampSettings(s); m_ctx.dirty() = true;
+        }
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::SliderFloat(TRL("Damping"), &s.damping, 0.0f, 1.0f, "%.2f")) {
+            fur::clampSettings(s); m_ctx.dirty() = true;
+        }
+        ImGui::TextWrapped("%s",
+            TR("Damping 1 freezes all sway; lower values keep the grass moving."));
+    }
+
+    // ---- 子级：类型 + 插值权重 ----
+    if (sectionHeader("Children", true, e, "hair_children")) {
+        logRect("INS-HAIR-CHILDREN", ImGui::GetItemRectMin(),
+                ImGui::GetItemRectMax());
+        int child = static_cast<int>(s.childType);
+        const char* childItems[3] = {"None", "Interpolate", "Bridge"};
+        if (ImGui::Combo(TRL("Child type"), &child, childItems, 3)) {
+            s.childType = fur::clampChildType(child);
+            m_ctx.dirty() = true;
+        }
+        if (s.childType != fur::ChildType::None) {
+            ImGui::SetNextItemWidth(kFxParamW);
+            if (ImGui::SliderFloat(TRL("Interpolation"), &s.childBridge,
+                                   0.0f, 1.0f, "%.2f")) {
+                fur::clampSettings(s); m_ctx.dirty() = true;
+            }
+        }
+    }
+
+    // ---- 高级设置：不整齐化 + 距离显示数量 ----
+    if (s.advanced && sectionHeader("Advanced", false, e, "hair_advanced")) {
+        logRect("INS-HAIR-ADVANCED", ImGui::GetItemRectMin(),
+                ImGui::GetItemRectMax());
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::SliderFloat(TRL("Length jitter"), &s.jitterLength,
+                               0.0f, 1.0f, "%.2f")) m_ctx.dirty() = true;
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::SliderFloat(TRL("Yaw jitter"), &s.jitterYaw,
+                               0.0f, 2.0f, "%.2f")) m_ctx.dirty() = true;
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::SliderFloat(TRL("Lean jitter"), &s.jitterLean,
+                               0.0f, 1.5f, "%.2f")) m_ctx.dirty() = true;
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::DragFloat(TRL("Display near (m)"), &s.displayNear,
+                             0.5f, 0.0f, 500.0f, "%.1f")) {
+            fur::clampSettings(s); m_ctx.dirty() = true;
+        }
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::DragFloat(TRL("Display far (m)"), &s.displayFar,
+                             1.0f, 0.0f, 1000.0f, "%.1f")) {
+            fur::clampSettings(s); m_ctx.dirty() = true;
+        }
+        unsigned seed = s.seed;
+        ImGui::SetNextItemWidth(kFxParamW);
+        if (ImGui::DragScalar(TRL("Seed"), ImGuiDataType_U32, &seed,
+                              1.0f, nullptr, nullptr, "%u")) {
+            s.seed = seed; m_ctx.dirty() = true;
+        }
+    } else if (!s.advanced) {
+        ImGui::TextDisabled("%s", TR("Enable 'Advanced' to edit jitter, distance range and seed."));
+    }
+
+    if (!editable) ImGui::EndDisabled();
+    ImGui::PopID();
 }
 
 // ---- ① 全局：总开关 + 预览倍率 ----
