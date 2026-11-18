@@ -1,5 +1,6 @@
 #include "ToolkitEditors.h"
 
+#include "editor/GestureFeel.h"   // #471：O 比例衰减半径与曲线
 #include "DebugRects.h"
 #include "EditModes.h"
 #include "Localization.h"
@@ -1177,6 +1178,22 @@ void ModelingEditor::subdivideSelected(const char* opName) {
                 static_cast<int>(selPolys().size()));
 }
 
+bool ModelingEditor::subdivideFromGesture() {
+    // 右键按下那一刻选中的实体可能刚换过；先绑一次，避免细分上一只物体。
+    sync();
+    if (!m_topo.valid || m_entity.id == 0) {
+        VK_LOG_INFO("GESTURE-SUBDIV skip=no-mesh");
+        m_ctx.notify(TR("Select a mesh to subdivide."));
+        return false;
+    }
+    const int before = m_triangles;
+    // "多分几次"：每次右键 = 全选 + 1→4 细分，可直接连点叠加。
+    selectAll(true);
+    subdivideSelected("subdivide-gesture");
+    VK_LOG_INFO("GESTURE-SUBDIV tris=%d->%d", before, m_triangles);
+    return true;
+}
+
 void ModelingEditor::flipSelected() {
     m_beforeVerts = static_cast<int>(m_verts.size());
     const std::vector<std::uint32_t> faces = selFaces();
@@ -1877,9 +1894,35 @@ void ModelingEditor::updateModal(const glm::vec2& mouse) {
         const glm::vec3 fwd = cam.forwardAxis();
         const glm::vec3 up = glm::normalize(glm::cross(right, fwd));
         const glm::vec3 delta = right * (d.x * wpp) + up * (-d.y * wpp);
-        for (std::uint32_t id : m_sel) {
-            if (id < m_topo.weldPos.size())
-                m_topo.weldPos[id] = m_modalBase[id] + delta;
+
+        if (!m_proportional) {
+            for (std::uint32_t id : m_sel) {
+                if (id < m_topo.weldPos.size())
+                    m_topo.weldPos[id] = m_modalBase[id] + delta;
+            }
+        } else {
+            // #471 比例编辑：选中项满权重，邻域顶点按"到枢轴的世界距离 ÷
+            // 每像素世界单位"折算回屏幕距离，再用与笔刷同款的衰减曲线。
+            // 半径是像素 → 无论远近看起来的影响范围一致（Blender 手感）。
+            const std::unordered_set<std::uint32_t> sel(m_sel.begin(),
+                                                        m_sel.end());
+            int affected = 0;
+            for (std::uint32_t id = 0; id < m_topo.weldPos.size(); ++id) {
+                const glm::vec3 rel = m_modalBase[id] - m_modalPivot;
+                float w = 1.0f;
+                if (!sel.count(id)) {
+                    const float distPx = std::sqrt(glm::dot(rel, rel)) /
+                                         std::max(wpp, 1e-6f);
+                    w = gesture::weightAtDistance(distPx, m_propRadius);
+                }
+                if (w <= 0.0f) continue;
+                m_topo.weldPos[id] = m_modalBase[id] + delta * w;
+                if (w < 1.0f) ++affected;
+            }
+            if (affected) {
+                VK_LOG_INFO("GESTURE-PROP-DRAG affected=%d radius=%.0f",
+                            affected, static_cast<double>(m_propRadius));
+            }
         }
     } else if (m_modal == Modal::Scale) {
         // 水平拖动 200 像素 = ×2 / ×0.5（对数手感）
@@ -1938,6 +1981,31 @@ bool ModelingEditor::handleKeys() {
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) cancelModal();
         return true;
     }
+    // #471：O = 比例编辑开关；[ / ] = 衰减半径。放在拓扑检查之前 —— 即使
+    // 当前没绑定网格也允许改开关，这样"先按 O 再选物体"不会丢设置。
+    if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift) {
+        if (ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+            m_proportional = !m_proportional;
+            VK_LOG_INFO("GESTURE-PROP on=%d radius=%.0f",
+                        m_proportional ? 1 : 0,
+                        static_cast<double>(m_propRadius));
+            m_ctx.notify(m_proportional
+                             ? TR("Proportional editing ON")
+                             : TR("Proportional editing OFF"));
+            return true;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket, false) ||
+            ImGui::IsKeyPressed(ImGuiKey_RightBracket, false)) {
+            const int dir = ImGui::IsKeyPressed(ImGuiKey_RightBracket, false)
+                                ? 1 : -1;
+            m_propRadius = gesture::stepRadius(m_propRadius, dir);
+            VK_LOG_INFO("GESTURE-PROP-RADIUS radius=%.0f on=%d",
+                        static_cast<double>(m_propRadius),
+                        m_proportional ? 1 : 0);
+            return true;
+        }
+    }
+
     if (!m_topo.valid) return false;
 
     // 三层选择（Blender 的 1/2/3）。
@@ -2019,7 +2087,22 @@ bool ModelingEditor::handleKeys() {
 
 void ModelingEditor::drawOverlay(const glm::vec2& vpPos, const glm::vec2& vpSize,
                                  ImDrawList* dl) {
-    if (!dl || !m_topo.valid || m_sel.empty()) return;
+    if (!dl) return;
+
+    // #471：比例编辑开启时画一圈衰减半径（跟随鼠标），让 O 的手感可见。
+    // 圈画在选中项判定之前 —— 即使还没选中顶点，按了 O 也该看见反馈。
+    if (m_proportional && m_ctx.editMode() == EditMode::Modeling) {
+        const ImVec2 mp = ImGui::GetMousePos();
+        dl->AddCircle(mp, m_propRadius, IM_COL32(120, 190, 255, 150), 48,
+                      1.5f);
+        dl->AddCircle(mp, m_propRadius * 0.5f, IM_COL32(120, 190, 255, 70), 48,
+                      1.0f);
+        dl->AddText(ImVec2(mp.x + 8.0f, mp.y - 18.0f),
+                    IM_COL32(150, 210, 255, 220),
+                    TR("Proportional"));
+    }
+
+    if (!m_topo.valid || m_sel.empty()) return;
     ecs::World& w = m_ctx.editorScene().world();
     if (!w.alive(m_entity)) return;
     const glm::mat4 world = m_ctx.editorScene().worldMatrix(m_entity);
@@ -2327,6 +2410,24 @@ void ModelingEditor::drawPanel() {
                            "of the selected vertices (B).\nLoop cut: walk the "
                            "quad strip through the selected face and insert "
                            "an edge ring (Ctrl+R)."));
+
+    // ---- #471 比例编辑（O 衰减）----
+    ImGui::SeparatorText(TR("Proportional editing (O)"));
+    const bool propOn = m_proportional;
+    if (ImGui::Checkbox(TR("Enable proportional editing"), &m_proportional)) {
+        VK_LOG_INFO("GESTURE-PROP on=%d radius=%.0f source=panel",
+                    m_proportional ? 1 : 0,
+                    static_cast<double>(m_propRadius));
+        (void)propOn;
+    }
+    logRect("MD-PROP", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    ImGui::TextDisabled("%s", TR("O toggles; [ and ] change radius. With it "
+                                 "on, dragging selected vertices moves "
+                                 "neighbors with a smooth falloff."));
+    rowSlider(TR("Falloff radius (px)"), "##md_propradius", &m_propRadius,
+              gesture::kPropRadiusMin, gesture::kPropRadiusMax, "%.0f");
+    m_propRadius = gesture::clampRadius(m_propRadius);
+    logRect("MD-PROP-RADIUS", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 
     // ---- 整网格操作（不需要选区）----
     ImGui::SeparatorText(TR("Whole mesh"));

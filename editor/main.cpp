@@ -50,6 +50,7 @@
 #include "render/RenderSettingsIO.h"
 #include "sequence/CutsceneRecipe.h"  // 过场一键装配：配方数据层自检
 #include "foliage/HairFurSettings.h"  // 毛发/草坪参数数据层自检
+#include "editor/GestureFeel.h"       // #471：Blender 式操作手感判定自检
 #include "ui2/Ui2SelfTest.h"
 
 #include <cstdio>
@@ -102,6 +103,7 @@ int stSchema()      { return vcs::runSelfTest(); }
 int stSettings()    { return editor::SettingsRegistry::runSelfTest(); }
 int stCutRecipe()   { return recipe::runCutsceneRecipeSelfTest() == 0 ? 0 : 1; }
 int stHairFur()     { return fur::runHairFurSelfTest() == 0 ? 0 : 1; }
+int stGesture()     { return editor::gesture::runGestureFeelSelfTest() == 0 ? 0 : 1; }
 
 struct SelftestSuite {
     const char* name;
@@ -129,6 +131,7 @@ const SelftestSuite kSelftestSuites[] = {
     {"settings",       "MYVK_SETTINGS_TEST",         stSettings},
     {"cutrecipe",      "MYVK_CUT_RECIPE_TEST",       stCutRecipe},
     {"hairfur",        "MYVK_HAIR_FUR_TEST",         stHairFur},
+    {"gesture",        "MYVK_GESTURE_TEST",          stGesture},
 };
 const size_t kSelftestSuiteCount =
     sizeof(kSelftestSuites) / sizeof(kSelftestSuites[0]);

@@ -54,6 +54,7 @@
 
 #include <glm/glm.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -230,6 +231,14 @@ private:
     bool m_radialOpen = false;          // Tab 按住期间为 true
     int m_radialHover = -1;             // 当前指向的扇区（-1 = 死区）
     glm::vec2 m_radialCenter{0.0f};     // 圆盘中心 = 按下 Tab 时的鼠标位置
+
+    // #471：Tab 轻点 ⇄ 长按的分流。径向菜单是"按住即开"，所以要在
+    // 按下那一刻记时刻与位置，松开时再按 GestureFeel::classifyTab 分流：
+    //   轻点 → 对象模式 ⇄ 建模模式；长按（含甩扇区）→ 维持原选择方式菜单。
+    // 这三个量只在本次按键期间有意义，不落盘。
+    std::chrono::steady_clock::time_point m_tabPressAt{};
+    glm::vec2 m_tabPressPos{0.0f};
+    bool m_tabEnteredSector = false;    // 期间是否碰过某个扇区（碰过必是长按）
 
     // 套索：按下后的轨迹点（屏幕坐标）。松手时闭合做点包含。
     bool m_lassoActive = false;

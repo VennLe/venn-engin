@@ -140,6 +140,12 @@ public:
     void sync();
     void flush() {}
 
+    // #471：右键点击细分（Blender 手感）。先绑定到当前选中实体再走
+    // "全选 + subdivide" 同一条路径（与面板上的 Subdivide all 按钮等价）。
+    // 返回 true = 真的细分了（网格有效）；false = 没有可细分的网格。
+    // 由 ViewportPanel 在 Modeling 模式的右键"点击"里调用。
+    bool subdivideFromGesture();
+
 private:
     enum class Modal : int { None = 0, Grab, Scale, Rotate };
 
@@ -248,6 +254,12 @@ private:
 
     SelectMode m_selMode = SelectMode::Face;
     std::unordered_set<std::uint32_t> m_sel;  // weld 组 id
+
+    // #471 比例编辑（O 衰减）：开启后 G 拖动不只动选中项，还按屏幕距离
+    // 衰减带动邻域顶点，模拟 Blender 的 proportional editing。默认关 →
+    // 老手感逐位不变。[ / ] 调半径（像素），与笔刷衰减同一条曲线。
+    bool m_proportional = false;
+    float m_propRadius = 120.0f;   // 归一化到 gesture::clampRadius 的范围
 
     // 多边形分组的"跨操作保鲜"提示：每个面由几个**连续的**三角形组成，
     // 顺序与 m_idx 里三角形的顺序一致（commitEditMesh 就是按面顺序扇形

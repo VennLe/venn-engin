@@ -3022,6 +3022,12 @@ TRIGGERS = {
     # 已在既有用例的期望表里，重复登记会破坏 check_regression_map 的精确相等。
     "verify_hair_fur": ["engine/foliage/HairFurSettings.h",
                         "tools/verify_hair_fur.py"],
+    # ---- #471：Blender 式操作手感 ----
+    # 只登记独有新文件；ViewportPanel.cpp / ToolkitEditors.cpp / main.cpp /
+    # ZhTable.cpp 已在既有用例的期望表里，重复登记会破坏 check_regression_map
+    # 的"期望 affected 集合"精确相等断言。
+    "verify_blender_gestures": ["engine/editor/GestureFeel.h",
+                                "tools/verify_blender_gestures.py"],
     # ---- #318：曲线编辑器 ----
     # 登记五类**非横切**的实现主体：
     #   · `editor/CurveEditorPanel.*` 面板本体（画布 / 手势 / 注入脚本）

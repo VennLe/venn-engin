@@ -1,5 +1,7 @@
 #include "ViewportPanel.h"
 
+#include "editor/GestureFeel.h"   // #471：Tab 轻点 ⇄ 长按分流判定
+#include "EditModes.h"
 #include "Localization.h"
 #include "DebugRects.h"    // MYVK_LOG_RECTS：把视口矩形打给自动化脚本
 #include "Command.h"       // 拾取关节锚点要压一条 RawBytesEditCommand
@@ -1690,6 +1692,12 @@ void ViewportPanel::drawSelectionRadial(const glm::vec2& vpPos,
         ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
         m_radialOpen = true;
         m_radialHover = -1;
+        // #471：记下"这次按住"的时刻与位置。轻点/长按不在按下时决定 ——
+        // 那会破坏"按下即开饼"的手感（用户 2026-11-04 明确要按下立刻出圆盘），
+        // 而是等松开时按"时长 + 位移 + 有没有碰过扇区"三条件分流。
+        m_tabPressAt = std::chrono::steady_clock::now();
+        m_tabPressPos = mouse;
+        m_tabEnteredSector = false;
         // 中心夹到视口里：鼠标贴在右边缘按 Tab 时，饼的一半会画到视口外，
         // 被窗口裁掉后扇区看起来是"缺了两块"。
         const float m = 124.0f;   // = 外圈 112 + 背板 10 + 2 的余量
@@ -1704,10 +1712,31 @@ void ViewportPanel::drawSelectionRadial(const glm::vec2& vpPos,
 
     // ---- 关闭：Tab 松开（或被 Play / 切面板打断）----
     if (!ImGui::IsKeyDown(ImGuiKey_Tab) || !m_ctx.isEditing()) {
+        const glm::vec2 travel = mouse - m_tabPressPos;
+        const int heldMs = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - m_tabPressAt).count());
+        const gesture::TabGesture g = gesture::classifyTab(
+            heldMs, glm::length(travel), m_tabEnteredSector);
+
         m_radialOpen = false;
         m_radialHover = -1;
-        VK_LOG_INFO("SEL-RADIAL close mode=%s",
-                    selectionModeId(m_ctx.selectionMode()));
+        VK_LOG_INFO("SEL-RADIAL close mode=%s gesture=%s held=%dms travel=%.1f",
+                    selectionModeId(m_ctx.selectionMode()),
+                    gesture::tabGestureName(g), heldMs,
+                    static_cast<double>(glm::length(travel)));
+
+        // #471：轻点 = Blender 的 Tab —— 对象模式 ⇄ 建模编辑模式。
+        // 只在编辑态且不在文本输入时切；Play 态那一路上面已被 isEditing 拦掉。
+        if (g == gesture::TabGesture::Tap && m_ctx.isEditing()) {
+            const EditMode to = m_ctx.editMode() == EditMode::Modeling
+                                    ? EditMode::Select
+                                    : EditMode::Modeling;
+            VK_LOG_INFO("GESTURE-TAB-TAP from=%s to=%s",
+                        editModeId(m_ctx.editMode()), editModeId(to));
+            m_ctx.setEditMode(to);
+            m_ctx.notify(std::string(TR("Edit mode: ")) + TR(editModeName(to)));
+        }
         return;
     }
 
@@ -1729,6 +1758,8 @@ void ViewportPanel::drawSelectionRadial(const glm::vec2& vpPos,
     if (hover != m_radialHover) {
         m_radialHover = hover;
         if (hover >= 0) {
+            // #471：碰过扇区就是长按语义，松开时不再判为轻点。
+            m_tabEnteredSector = true;
             const SelectionMode sm = static_cast<SelectionMode>(hover);
             // **切到手感的同时离开专属工具**：用户按 Tab 想要的是"换个选法"，
             // 不是在植被模式里换个画笔 —— 不切回 Select 的话，左键仍然被
@@ -2575,9 +2606,16 @@ void ViewportPanel::drawObjectMenu(const glm::vec2& vpPos,
 
     // ---- 松开右键：**几乎没动**才算点击（动了就是右键拖拽转视角）----
     if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
-        const bool clicked = glm::length(mouse - m_ctxPressPos) < 6.0f;
+        const bool clicked = gesture::isClick(glm::length(mouse - m_ctxPressPos));
         if (clicked) {
-            if (m_ctxPressOnSelected) {
+            // #471：建模编辑模式下右键"点击" = Blender 式细分，取代碰撞体
+            // 菜单。Select 模式原样弹菜单（verify_collider_menu 在 Select 跑）。
+            // 右键拖拽（位移 ≥ 阈值）在上面就被排除，仍是转视角。
+            if (m_ctx.editMode() == EditMode::Modeling) {
+                if (m_modelingEditor) m_modelingEditor->subdivideFromGesture();
+                VK_LOG_INFO("GESTURE-RMB mode=modeling subdiv=%d",
+                            m_modelingEditor ? 1 : 0);
+            } else if (m_ctxPressOnSelected) {
                 ++m_ctxMenuSeq;
                 m_ctxMenuPos = mouse;
                 if (std::getenv("MYVK_LOG_RECTS")) {
