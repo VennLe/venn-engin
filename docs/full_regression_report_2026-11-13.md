@@ -1380,3 +1380,38 @@ Tab 序焦点环 / 对比度 ≥4.5），不是 `engine_optimization_plan_2026-1
 - **没做的**：多视口渲染（当前 ImGui 分支无 API，需换分支）、逐面板 Tab 拦截、
   多页 SDF 图集（单页利用率 74.1%，闸门已留预警）、对比度整改、
   A2/A3/A4 与构建增量性。
+
+---
+
+## 15 · 过场一键装配向导（2026-11-18）
+
+> 需求："`.json` 需要手写太繁琐，可否自动装配" → 确认落地形态为**编辑器向导**。
+> 交付文档：`docs/cutscene_wizard_2026-11-18.md`。
+
+### 15.1 落地
+
+* `engine/sequence/CutsceneRecipe.h`：header-only 配方层，5 个镜头模板 → 关键帧 /
+  事件 / 台词；机位反解严格用 `poseFromWorld` 同一套约定，自检 look-at 点积 ≥ 0.999。
+* `editor/CutsceneWizardWindow.{h,cpp}`：面板（菜单 + 托盘 + `MYVK_EDITOR_CUTWIZ`
+  请求 + `MYVK_EDITOR_CUTWIZ_SCRIPT` 注入），一键建 Director / 相机、写两份资产、
+  保存场景；建实体走 `structuralEdit`，一次 Ctrl+Z 可撤。
+* 接线：`EditorApp.{h,cpp}` / `EditorContext.h` / `editor/main.cpp` 的 `cutrecipe` 套件。
+* `tools/verify_cutscene_wizard.py` 端到端；`tools/run_regression.py` 登记影响面（**不进 DEFAULT**）。
+
+### 15.2 本轮闸门
+
+| 闸门 | 结果 |
+|---|---|
+| `Editor.exe --selftest=cutrecipe` | `RECIPE-TOTAL pass=78 fail=0 presets=5` |
+| `tools/verify_cutscene_wizard.py` | `CUTWIZ-TOTAL pass=19 fail=0` |
+| `check_font_coverage.py` | `FONTCOV-TOTAL pass=15 fail=0` |
+| `verify_i18n_coverage.py` | PASS（新增词条全部有中文） |
+| `check_regression_map.py` | PASS |
+
+### 15.3 口径与明确没做的
+
+- ⚠ **没有跑全量 `--all`、没有续跑**。`149 PASS / 47 FAIL` 仍是改动前那一轮的
+  唯一权威结论。本轮是新增能力 + 文档，只有专项与静态闸门，不是全量结论。
+- 没有改 `verify_*.py` 判据、没有改 196 例 `DEFAULT`、没有调阈值。
+- 没做的：成品资产自动拷回源树（只写 `build/bin/assets/`）、撤销写盘、装配结果
+  实时预览、视口里拖模板机位。这些均记为已知边界，不是 bug。

@@ -127,6 +127,7 @@ enum class AudioKnob : int;
 class MaterialLibraryPanel;   // 2026-10-24：材质仓库
 class DialogueEditorWindow;   // 2026-10-27：剧本编辑器（#310）
 class TimelineEditorWindow;   // 2026-10-27：时间轴轨道编辑器（#311）
+class CutsceneWizardWindow;   // 2026-11-18：过场一键装配向导
 class UiEditorWindow;         // 2026-10-27：UI 编辑器（#312）
 class CurveEditorPanel;       // 2026-10-28（R6）：曲线编辑器（Graph Editor）
 class DopeSheetWindow;        // 2026-10-28（R8）：动画摄影表（Dope Sheet）
@@ -297,6 +298,7 @@ private:
     // 时间轴编辑器（#311）：与 Script editor 完全同构（窗口对象自己管
     // open/close，表项只做显隐同步），真正的 draw 在 drawTimelineEditorWindow。
     static void panelDrawTimelineEditor(EditorApp& a);
+    static void panelDrawCutsceneWizard(EditorApp& a);
     // UI 编辑器（#312）：与上面两个完全同构（窗口对象自己管 open/close，
     // 表项只做显隐同步），真正的 draw 在 drawUiEditorWindow。
     static void panelDrawUiEditor(EditorApp& a);
@@ -529,6 +531,8 @@ private:
     void drawDialogueEditorWindow();
     // 时间轴编辑器（#311）：同上，入口是 sequence 页签的 "Edit timeline…"。
     void drawTimelineEditorWindow();
+    // 过场一键装配向导（2026-11-18）：View/Window 菜单 + 托盘入口。
+    void drawCutsceneWizardWindow();
     // UI 编辑器（#312）：入口是 View 菜单 / 托盘 / `MYVK_EDITOR_UIED`。
     // 与另两个资产编辑器不同，它**没有** Inspector 入口 —— UI 文档不是
     // 场景里的组件，没有哪一行能挂一个 "Edit…" 按钮。
@@ -700,6 +704,8 @@ private:
     std::unique_ptr<DialogueEditorWindow> m_dlgEditor;
     // 2026-10-27（#311）：时间轴编辑器。生命周期与上面那个同构。
     std::unique_ptr<TimelineEditorWindow> m_tlEditor;
+    // 2026-11-18：过场一键装配向导。与上面两个同构。
+    std::unique_ptr<CutsceneWizardWindow> m_cutWizard;
     // 2026-10-27（#312）：UI 编辑器。同样与上面两个同构。
     std::unique_ptr<UiEditorWindow> m_uiEditor;
     // 2026-10-28（R6）：曲线编辑器。同样与上面三个同构。

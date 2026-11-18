@@ -955,6 +955,21 @@ public:
         return true;
     }
 
+    // ---------------------------------------------------------- 过场装配向导
+    // View/Window 菜单以外，自动化可用 MYVK_EDITOR_CUTWIZ=<资产名> 预填并开窗。
+    // 与上面两个资产编辑器同构：存字符串而非窗口指针，take 即清。
+    void requestCutsceneWizard(const std::string& name) {
+        m_cutWizardName = name;
+        m_cutWizardRequest = true;
+    }
+    bool takeCutsceneWizardRequest(std::string& name) {
+        if (!m_cutWizardRequest) return false;
+        m_cutWizardRequest = false;
+        name = m_cutWizardName;
+        m_cutWizardName.clear();
+        return true;
+    }
+
     // ---------------------------------------------------------- 通用"打开某面板"
     //
     // Character Studio 的步骤条要能把人送到别的面板去（"曲线 → 打开
@@ -1223,6 +1238,10 @@ private:
     // 待打开时间轴编辑器的资产路径（见 requestTimelineEditor）
     bool m_tlEditorRequest = false;
     std::string m_tlEditorPath;
+
+    // 待打开过场装配向导的预填资产名（见 requestCutsceneWizard）
+    bool m_cutWizardRequest = false;
+    std::string m_cutWizardName;
 
     // Character Studio 的"打开某面板"请求（空 = 没有请求）。
     // 面板 id，不是枚举 —— 见 `requestPanelOpen()` 的说明。

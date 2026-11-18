@@ -48,6 +48,7 @@
 #include "physics/PhysicsSelfTest.h"
 #include "project/ProjectFile.h"
 #include "render/RenderSettingsIO.h"
+#include "sequence/CutsceneRecipe.h"  // 过场一键装配：配方数据层自检
 #include "ui2/Ui2SelfTest.h"
 
 #include <cstdio>
@@ -98,6 +99,7 @@ int stLayout()      { return editor::runLayoutSelfTest() == 0 ? 0 : 1; }
 int stCommands()    { return editor::runEngineCommandSelfTest() == 0 ? 0 : 1; }
 int stSchema()      { return vcs::runSelfTest(); }
 int stSettings()    { return editor::SettingsRegistry::runSelfTest(); }
+int stCutRecipe()   { return recipe::runCutsceneRecipeSelfTest() == 0 ? 0 : 1; }
 
 struct SelftestSuite {
     const char* name;
@@ -123,6 +125,7 @@ const SelftestSuite kSelftestSuites[] = {
     {"commands",       "MYVK_ENGINE_CMD_TEST",       stCommands},
     {"componentschema","MYVK_COMPONENT_SCHEMA_TEST", stSchema},
     {"settings",       "MYVK_SETTINGS_TEST",         stSettings},
+    {"cutrecipe",      "MYVK_CUT_RECIPE_TEST",       stCutRecipe},
 };
 const size_t kSelftestSuiteCount =
     sizeof(kSelftestSuites) / sizeof(kSelftestSuites[0]);

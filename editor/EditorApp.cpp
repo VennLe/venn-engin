@@ -4,6 +4,7 @@
 #include "CharacterWindow.h"
 #include "DialogueEditorWindow.h"
 #include "TimelineEditorWindow.h"
+#include "CutsceneWizardWindow.h"
 #include "CurveEditorPanel.h"
 #include "DopeSheetWindow.h"
 #include "BoneCurvePanel.h"
@@ -488,6 +489,12 @@ std::vector<PanelDesc> EditorApp::buildPanelTable() {
         // 显隐 / 快捷键 / 落盘三路，真正的 draw 在 drawTimelineEditorWindow。
         {"timelineed", "Timeline editor", PanelGroup::Authoring, "", "timeline",
          false, true, kSlotNone, &EditorApp::panelDrawTimelineEditor},
+        // 2026-11-18：过场一键装配向导。选模板 + 主体 + 台词 → 一键产出
+        // .seq.json / .dlg.json + 场景 rig。与上面两格同构：窗口自己管
+        // open/close，表项只做显隐 / 托盘 / 落盘，真正的 draw 在
+        // drawCutsceneWizardWindow 里每帧无条件跑。
+        {"cutscenewiz", "Cutscene wizard", PanelGroup::Authoring, "", "film",
+         false, true, kSlotNone, &EditorApp::panelDrawCutsceneWizard},
         // 2026-10-27（#312）：UI 编辑器（`.ui.json` 控件树 + 锚点 + 绑定）。
         // 与上两格**完全同构**：窗口对象自己管 open/close，表项只做
         // 显隐 / 落盘，真正的 draw 在 drawUiEditorWindow。
@@ -653,6 +660,8 @@ void EditorApp::panelDrawCharacter(EditorApp& a) { (void)a; }
 void EditorApp::panelDrawDialogueEditor(EditorApp& a) { (void)a; }
 // 同上：drawTimelineEditorWindow 每帧无条件被调用，这里只给面板表一个入口。
 void EditorApp::panelDrawTimelineEditor(EditorApp& a) { (void)a; }
+// 过场一键装配向导：真正的 draw 在 drawCutsceneWizardWindow 每帧跑。
+void EditorApp::panelDrawCutsceneWizard(EditorApp& a) { (void)a; }
 // 同上（#312）：drawUiEditorWindow 每帧无条件被调用。
 void EditorApp::panelDrawUiEditor(EditorApp& a) { (void)a; }
 // 同上（R6）：drawCurveEditorWindow 每帧无条件被调用。
@@ -2279,6 +2288,8 @@ void EditorApp::onInit() {
     m_dlgEditor = std::make_unique<DialogueEditorWindow>(*m_ctx);
     // #311 时间轴编辑器（同上）
     m_tlEditor = std::make_unique<TimelineEditorWindow>(*m_ctx);
+    // 2026-11-18 过场一键装配向导（同上）
+    m_cutWizard = std::make_unique<CutsceneWizardWindow>(*m_ctx);
     // #312 UI 编辑器（同上）
     m_uiEditor = std::make_unique<UiEditorWindow>(*m_ctx);
     // R6 曲线编辑器（同上）。它不持 Renderer：画布是 ImGui 自绘，
@@ -2584,6 +2595,14 @@ void EditorApp::onInit() {
     if (const char* envTl = std::getenv("MYVK_EDITOR_TLED")) {
         m_ctx->requestTimelineEditor(envTl);
         VK_LOG_INFO("Editor: timeline-editor request path='%s'", envTl);
+    }
+
+    // ---- MYVK_EDITOR_CUTWIZ=<资产名>：启动即打开过场装配向导 ----
+    // 与上面同一条请求通道。配套钩子在 CutsceneWizardWindow 手里：
+    //   MYVK_EDITOR_CUTWIZ_SCRIPT=assemble|preview   注入一次动作
+    if (const char* envCw = std::getenv("MYVK_EDITOR_CUTWIZ")) {
+        m_ctx->requestCutsceneWizard(envCw);
+        VK_LOG_INFO("Editor: cutscene-wizard request name='%s'", envCw);
     }
 
     // ---- MYVK_EDITOR_UIED=<路径>：启动即打开 UI 编辑器（#312）----
@@ -6310,6 +6329,7 @@ void EditorApp::onImGui() {
     if (m_ctx->showSettings()) drawSettingsPanel();
     drawCharacterWindow();
     drawDialogueEditorWindow();
+    drawCutsceneWizardWindow();
     drawUiEditorWindow();
     // 2026-11-05：Timeline / Curve / Dope / BoneCurve / NLA 五张搬进底部
     // 动画坞（drawAnimationDock），不再在这里每帧无条件画 —— 坞只画"当前
@@ -12665,6 +12685,41 @@ void EditorApp::drawTimelineEditorWindow() {
     // ---- ④ 画 ----
     bool keep = true;
     m_tlEditor->draw(keep);
+    if (!keep) setPanelOpen(idx, false);
+}
+
+// ---------------------------------------------------------------- 过场装配向导
+//
+// 与上面那个同构。入口只有 View/Window 菜单 + 底栏托盘（走面板表），
+// 另有 MYVK_EDITOR_CUTWIZ=<资产名> 与 MYVK_EDITOR_CUTWIZ_SCRIPT=assemble
+// 两条自动化入口（与 TLED 同一条"只跑一次"纪律，在 onImGui 里取请求）。
+void EditorApp::drawCutsceneWizardWindow() {
+    if (!m_cutWizard) return;
+    const int idx = panelIndexOf("cutscenewiz");
+    if (idx < 0) return;
+
+    // 托盘收起：窗口保持打开，这一帧不提交。
+    if (panelTrayHiddenRef(idx) && panelOpen(idx)) return;
+
+    std::string reqName;
+    if (m_ctx->takeCutsceneWizardRequest(reqName)) {
+        m_cutWizard->open(reqName);
+        setPanelOpen(idx, true);
+        panelTrayHiddenRef(idx) = false;
+    }
+
+    bool& open = panelOpenRef("cutscenewiz");
+    if (!open) {
+        if (m_cutWizard->isOpen()) {
+            m_cutWizard->close();
+            VK_LOG_INFO("PANEL cutscenewiz open=0");
+        }
+        return;
+    }
+    if (!m_cutWizard->isOpen()) m_cutWizard->open(std::string());
+
+    bool keep = true;
+    m_cutWizard->draw(keep);
     if (!keep) setPanelOpen(idx, false);
 }
 

@@ -3006,6 +3006,17 @@ TRIGGERS = {
                                # 曲线求值。
                                "engine/animation/Curve.*",
                                "assets/sequences/**"],
+    # ---- 2026-11-18：过场一键装配向导（影响面登记，不进 DEFAULT）----
+    # 向导把"配方 → 关键帧/事件/台词 → 写盘 + 建实体"串成一条，命中它的
+    # 实现文件就该重跑这条专项；故意不进 DEFAULT（196 例清单是长期基线）。
+    "verify_cutscene_wizard": ["engine/sequence/CutsceneRecipe.h",
+                               "editor/CutsceneWizardWindow.*",
+                               # 下面这些已在既有用例的期望表里登记（Sequence/
+                               # Dialogue 的读写改动会同时带出那些用例），这里
+                               # 只登记本向导独有的新文件，避免破坏 check_
+                               # regression_map.py 的"期望 affected 集合"断言。
+                               "assets/sequences/**",
+                               "assets/dialogues/**"],
     # ---- #318：曲线编辑器 ----
     # 登记五类**非横切**的实现主体：
     #   · `editor/CurveEditorPanel.*` 面板本体（画布 / 手势 / 注入脚本）

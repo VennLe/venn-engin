@@ -39,9 +39,15 @@
 **Cutscene Sequence** → 在 `Sequence asset` 里填 `sequences/opening.seq.json`
 （**相对 `assets/`**，不要写绝对路径、也不要带 `assets/` 前缀）。
 
-**不想手写 JSON？** 点同一个页签里的 **Edit timeline…** 打开时间轴编辑器（§9），
-按 **New sequence** 就有一帧骨架，摆好机位按 **Capture** 就在播放头处打一个
-关键帧 —— 整段运镜都在轨道上排，不必自己算 yaw 的弧度。
+**不想手写 JSON？** 有两条路：
+
+1. **从零装配（2026-11-18 新增）**：View/Window ▸ Authoring ▸ **Cutscene wizard**
+   —— 选镜头模板（远景推近 / 环绕 / 正反打 / 固定 / 升降）、点 **From selection**
+   抓主体、写两句台词，点 **Assemble cutscene** 就把 `.seq.json` / `.dlg.json` /
+   Director / 相机一次性生成并存档。详见 `docs/cutscene_wizard_2026-11-18.md`。
+2. **手工排轨道**：Inspector → Tool → **Cutscene Sequence** 页签的 **Edit timeline…**
+   打开时间轴编辑器（§9），按 **New sequence** 得一帧骨架，摆好机位按 **Capture**
+   在播放头处打一帧 —— 不必自己算 yaw 的弧度。
 
 > ⚠ 相机被谁的 `CameraComponent` 接管，运镜就落在谁身上。**场景里没有
 > `CameraComponent` 实体时，运镜会被静默丢弃** —— 事件照发、资产照加载、
