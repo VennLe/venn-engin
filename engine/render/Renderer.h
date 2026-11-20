@@ -86,6 +86,7 @@
 #include "render/ShaderHotReload.h"
 #include "render/VariantPipelines.h"
 #include "render/HdrTarget.h"
+#include "render/GrassGpuPass.h"   // #472：前向 Pass 内的草实例化管线
 #include "render/PostProcess.h"
 #include "render/ClusteredLighting.h"
 #include "render/Environment.h"
@@ -1284,6 +1285,15 @@ private:
     // 调试时波形能跟着停，重放同一段录像也是同一个相位。
     float m_waterTime = 0.0f;
     void syncWaters(scene::Scene& scene);
+
+    // ---- 草（#472）----
+    // 不是独立 RenderPass：草要吃场景深度，直接用前向的 sharedLayout
+    // 挂在同一条 RenderPass 里。只在场景里存在**启用**的 HairFurComponent
+    // 时才懒初始化 —— 老场景连一块 GPU 缓冲都不会多出来。
+    std::unique_ptr<GrassGpuPass> m_grass;
+    // 从场景收集草地并同步实例数据。camera 位置只影响 record 时的
+    // instanceCount（距离 LOD），不会触发实例缓冲重建。
+    void collectGrassFields(scene::Scene& scene, const glm::vec3& camPos);
 
     // ---- 前向渲染管线：按关键字掩码的**变体族**（都绑在 HdrTarget 的 render pass 上）----
     // 这里原来是 4 条手写成员（不透明 / 双面 / 透明 / 透明双面）＋ 三处

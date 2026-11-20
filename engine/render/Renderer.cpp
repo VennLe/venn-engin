@@ -557,6 +557,8 @@ Renderer::~Renderer() {
         // 模块的描述符引用）销毁。
         m_frameGraph.reset();
         m_ssao.reset();
+        // #472：草持有 VkBuffer / VkPipeline，必须在 device 之前释放。
+        m_grass.reset();
         // 目标内部按"先 Post 后 HdrTarget"的顺序析构（RenderTarget 保证）
         m_targets.clear();
         m_mainTarget = nullptr;
@@ -2656,6 +2658,44 @@ glm::vec2 taaJitterNdc(uint32_t phase, VkExtent2D extent) {
 
 } // namespace
 
+// ---------------------------------------------------------------- 草（#472）
+// 从场景里收集**启用**的 HairFurComponent，交给 GrassGpuPass 生成实例。
+// 懒初始化放在这里而不是 createPipelines()：只有真有草时才需要那些 GPU
+// 资源，而且此时 HdrTarget / 前向管线布局都已经就绪。
+void Renderer::collectGrassFields(scene::Scene& scene,
+                                  const glm::vec3& camPos) {
+    if (!m_hdrTarget || !m_grass) {
+        if (!m_grass) m_grass = std::make_unique<GrassGpuPass>();
+        if (!m_hdrTarget) return;
+    }
+    if (!m_grass->ready()) {
+        GrassGpuPass::InitInfo gi;
+        gi.device = m_device.get();
+        gi.sharedLayout = m_forwardPipelines.layout();
+        gi.renderPass = m_hdrTarget->renderPass();
+        gi.samples = m_hdrTarget->samples();
+        gi.framesInFlight = m_hdrTarget->framesInFlight();
+        if (!m_grass->init(gi)) return;
+    }
+
+    std::vector<GrassFieldSpec> specs;
+    scene.world().each<ecs::HairFurComponent>(
+        [&](ecs::Entity e, ecs::HairFurComponent& hf) {
+            if (!hf.settings.enabled) return;
+            // 实体级眼睛图标也要认：Hierarchy 里关掉，草不能还在。
+            const auto* vis = scene.world().get<ecs::VisibilityComponent>(e);
+            if (vis && !vis->visible) return;
+            GrassFieldSpec f;
+            f.settings = hf.settings;
+            f.model = scene.worldMatrix(e);
+            f.entityId = e.id;
+            if (const auto* mc = scene.world().get<ecs::MeshComponent>(e))
+                f.surface = mc->mesh;
+            specs.push_back(f);
+        });
+    m_grass->sync(specs, camPos);
+}
+
 void Renderer::uploadSceneState(scene::Scene& scene, VkExtent2D extent,
                                 bool resetSkinning,
                                 const scene::Camera* camOverride,
@@ -3076,6 +3116,12 @@ void Renderer::uploadSceneState(scene::Scene& scene, VkExtent2D extent,
     // 重置蒙皮的调用方就是"主场景"（离屏目标传 false 追加骨骼矩阵），
     // 借用它来区分统计口径：离屏目标的物体数不该算进主场景的剔除统计。
     buildDrawLists(scene, camPosW, resetSkinning);
+
+    // #472 草：只对**主场景**对齐。离屏目标带的是另一个 Scene，若让它们
+    // 也去 sync，会用空组件集把主场景的实例缓冲清掉（与地形/水体在
+    // 录制途中重建 buffer 导致 DEVICE_LOST 是同一类竞态）。
+    if (offscreenSlot < 0 && faceView == nullptr)
+        collectGrassFields(scene, camPosW);
 
     // ---- 地形 / 水体实例：**只对主场景**对齐 ----
     //
@@ -4625,6 +4671,9 @@ static void fillForwardPipelineDesc(rhi::PipelineDesc& desc,
 }
 
 void Renderer::createPipelines() {
+    // #472：草管线借的是本次重建出来的 forward layout，旧句柄会随
+    // VariantPipelines::clear 一起失效 —— 丢掉它，下一帧有草时懒重建。
+    m_grass.reset();
     // ---- 深度预通道：写深度 + 几何缓冲（法线 / 线性距离）----
     // 顶点着色器**复用 pbr.vert**，保证与主 Pass 的顶点变换逐位一致
     // （否则主 Pass 的 LESS_OR_EQUAL 会因浮点误差出现深度闪烁）。
@@ -5379,6 +5428,9 @@ void Renderer::watchShaderFiles() {
     m_shaderReload.watch("grid.frag.spv");
     m_shaderReload.watch("sky.vert.spv");
     m_shaderReload.watch("sky.frag.spv");
+    // #472 草：改动触发 createPipelines() → m_grass.reset() → 下一帧重建。
+    m_shaderReload.watch("grass.vert.spv");
+    m_shaderReload.watch("grass.frag.spv");
     m_shaderReload.watch("fullscreen.vert.spv");
     m_shaderReload.watch("bloom_bright.frag.spv");
     m_shaderReload.watch("bloom_blur.frag.spv");
@@ -6673,6 +6725,16 @@ void Renderer::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex,
     // 就会跳过重绑，直接拿栅格管线去画几何（栅格没有顶点缓冲，
     // 结果是一堆乱画的三角形）。这是"缓存绑定状态"最容易踩的坑。
     boundMask = kBindsNothing;
+
+    // ---------------- 草（#472）----------------
+    // 栅格之后、透明之前：草写深度，玻璃之类的混合物体仍叠在它上面。
+    // 它换过自己的管线 → 下面的透明物体必须强制重绑变体。
+    // 没有启用的 HairFurComponent 时 instanceCount()==0，一条命令都不录，
+    // 老场景逐像素不变。
+    if (m_grass && m_grass->ready() && m_grass->instanceCount() > 0) {
+        m_grass->record(cmd, m_currentFrame, m_frameDt);
+        boundMask = kBindsNothing;
+    }
 
     // ---------------- 透明（按到相机距离降序）----------------
     // 同一 subpass 内图元按提交顺序光栅化，所以绘制列表的排序顺序就是混合

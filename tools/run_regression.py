@@ -1613,6 +1613,9 @@ RENDER_MODULES = [
     "engine/render/Environment.*",
     "engine/render/Frustum.*",
     "engine/render/GpuTimer.*",
+    # #472 草实例化：F 组要求 engine/render 下每个文件都要有人认领，
+    # 它同时挂进泄漏门（verify_collision_play 的列表是 RENDER_MODULES 拼出来的）。
+    "engine/render/GrassGpuPass.*",
     "engine/render/HdrTarget.*",
     "engine/render/HiZOcclusion.*",
     "engine/render/LightTextureLibrary.*",
@@ -3028,6 +3031,12 @@ TRIGGERS = {
     # 的"期望 affected 集合"精确相等断言。
     "verify_blender_gestures": ["engine/editor/GestureFeel.h",
                                 "tools/verify_blender_gestures.py"],
+    # ---- #472：草 GPU 实例化 + 风场 ----
+    # 只登记独有新文件。Renderer.cpp / Renderer.h / main.cpp / CMakeLists /
+    # assets/shaders/** 都是横切（GLOBAL_GLOBS），按表格纪律不重复登记。
+    "verify_grass_gpu": ["engine/foliage/GrassField.h",
+                         "engine/render/GrassGpuPass.*",
+                         "tools/verify_grass_gpu.py"],
     # ---- #318：曲线编辑器 ----
     # 登记五类**非横切**的实现主体：
     #   · `editor/CurveEditorPanel.*` 面板本体（画布 / 手势 / 注入脚本）

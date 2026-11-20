@@ -50,6 +50,7 @@
 #include "render/RenderSettingsIO.h"
 #include "sequence/CutsceneRecipe.h"  // 过场一键装配：配方数据层自检
 #include "foliage/HairFurSettings.h"  // 毛发/草坪参数数据层自检
+#include "foliage/GrassField.h"       // #472 草实例数据层自检（并入 hairfur 套件）
 #include "editor/GestureFeel.h"       // #471：Blender 式操作手感判定自检
 #include "ui2/Ui2SelfTest.h"
 
@@ -102,7 +103,14 @@ int stCommands()    { return editor::runEngineCommandSelfTest() == 0 ? 0 : 1; }
 int stSchema()      { return vcs::runSelfTest(); }
 int stSettings()    { return editor::SettingsRegistry::runSelfTest(); }
 int stCutRecipe()   { return recipe::runCutsceneRecipeSelfTest() == 0 ? 0 : 1; }
-int stHairFur()     { return fur::runHairFurSelfTest() == 0 ? 0 : 1; }
+// #472：草实例数据层与毛发参数层是同一条工作流的上下游，合并在
+// hairfur 套件里跑 —— 刻意**不新增套件**：verify_p1_ui_arch.py 与
+// verify_blender_gestures.py 都把套件总数写进了判据，动它会误报回归。
+int stHairFur()     {
+    const int a = fur::runHairFurSelfTest();
+    const int b = grassfield::runGrassFieldSelfTest();
+    return (a == 0 && b == 0) ? 0 : 1;
+}
 int stGesture()     { return editor::gesture::runGestureFeelSelfTest() == 0 ? 0 : 1; }
 
 struct SelftestSuite {
