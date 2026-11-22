@@ -527,6 +527,18 @@ ALLOW_EXACT = {
     #    也不该存在。用户面对的 UI 开关是 Engine/Inspector ▸ UI 的
     #    `ui.enabled` / `ui.hudInEditor`（有 UI 面）。
     "MYVK_UI2_TEST",
+    # ① 自检套件的枚举标签（2026-11-22 补齐）：下面三条出现在
+    #    editor/main.cpp 的 kSelftestSuites 表里，字段注释写得很清楚 ——
+    #    "保留的等价 env 钩子，仅供枚举展示"。它们是 `--selftest=<suite>`
+    #    的说明性别名，main.cpp 并不会 getenv 它们（真正入口是 argv），
+    #    与 MYVK_PHYS_TEST / MYVK_ANIM_TEST 同类：CI 专用，界面上不存在
+    #    也不该存在。用户面对的入口分别是过场向导、毛发面板、视口手势。
+    "MYVK_CUT_RECIPE_TEST", "MYVK_HAIR_FUR_TEST", "MYVK_GESTURE_TEST",
+    # ① 水体频谱链路 A/B 开关（2026-11-20）：`MYVK_WATER_SPECTRUM=0`
+    #    整条关掉新链路，只给 verify_water_optics.py 做开关前后像素差对照。
+    #    默认开启，正式入口是 Inspector ▸ Water ▸ Wind Speed（风速 9m/s，
+    #    有 UI 面）。放行的是"给自动化做 A/B 的覆盖手段"，与 MYVK_PHYS 同类。
+    "MYVK_WATER_SPECTRUM",
     # ② 路径 / 构建期
     "MYVK_ASSET_DIR", "MYVK_CONTENT_DIR", "MYVK_SHADER_DIR",
     "MYVK_CHARACTER_MODEL",

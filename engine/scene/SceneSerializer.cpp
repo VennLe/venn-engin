@@ -1437,6 +1437,8 @@ json waterToJson(const ecs::WaterComponent& w) {
     j["clarity"] = b.clarity;
     j["flowSpeed"] = b.flowSpeed;
     j["flowDir"] = json::array({b.flowDir.x, b.flowDir.y});
+    // #W-OPTICS：主层风速（可选字段，老版本引擎会直接忽略）
+    j["windSpeed"] = b.windSpeed;
     // 浪况是**唯一**输入；下面四个是派生量，写出去只为让旧版本引擎还能
     // 读出"看起来差不多"的水面（见 WaterBody.h 的 legacy 注释）。
     const water::WaveDerived wd = water::deriveWaves(b.waves);
@@ -1509,6 +1511,8 @@ ecs::WaterComponent waterFromJson(const json& j) {
                             : 0.0f;
         b.waves = std::clamp(t * 10.0f, 0.0f, 10.0f);
     }
+    // 老场景没有风速 → 用 9 m/s 默认，不把旧存档的浪"重新调一遍"
+    b.windSpeed = std::clamp(j.value("windSpeed", 9.0f), 0.0f, 40.0f);
     return w;
 }
 

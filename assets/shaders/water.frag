@@ -71,9 +71,15 @@ layout(set = 1, binding = 2) uniform sampler2DMS sceneDepth;
 layout(set = 1, binding = 2) uniform sampler2D sceneDepth;
 #endif
 
+// #W-OPTICS：三层频谱纹理，与 water.vert 的 binding 3 是同一张。
+// 顶点用它算位移，片元用它重算法线 / 曲率（挤压生沫 + 焦散）。
+layout(set = 1, binding = 3) uniform sampler2D spectrumTex;
+
 layout(location = 0) in vec3 vWorld;
 layout(location = 1) in vec3 vNrm;
 layout(location = 2) in float vPart;
+layout(location = 3) in vec2 vLocal;
+layout(location = 4) in float vFade;
 
 layout(location = 0) out vec4 outColor;
 
@@ -145,13 +151,21 @@ void main() {
         return;
     }
 
-    // ---- 1) 法线：涌浪解析梯度 + 细波纹噪声 ----
+    // ---- 1) 法线：三层频谱梯度 + 细波纹噪声 ----
     const float t = wub.p2.w;
     const vec2 xz = vWorld.xy;
 
     float h;
     vec2 grad;
-    vennWaterWaves(xz, t, wub.p0.y, wub.p0.z, 0.0, h, grad);
+    float lap = 0.0;
+    if (wub.p4.w > 0.5) {
+        // 与 water.vert **逐参数一致**（vLocal / vFade 就是它传过来的），
+        // 这是几何起伏与法线反光不打架的唯一保证。
+        vennSpectrumWaves(spectrumTex, vLocal, t, wub.p0.y, wub.p4.z,
+                          wub.p1.xy, vFade, h, grad, lap);
+    } else {
+        vennWaterWaves(xz, t, wub.p0.y, wub.p0.z, 0.0, h, grad);
+    }
 
     // 流向：归一化后的方向 + 垂直于它的分量。河水的条纹就是"沿流向
     // 把噪声坐标拉长"得到的 —— 不需要额外的贴图。
@@ -199,13 +213,32 @@ void main() {
     if (length(refSceneW - camPos) < waterDist - 0.05) {
         refUv = uv;
     }
+    // 水底图案**跟着波纹偏移**：refUv 已经带了 N.xy 的折射扭曲，
+    // 上面的偏移有效性校验保证不会把前景物体拖进水里。
     vec3 refracted = texture(sceneColor, refUv).rgb;
 
-    // ---- 3) 吸收：越深越看不见底，颜色推向 deep ----
-    // 0.65 = 清水的基准消光（1/米 量级）。clarity 是用户旋钮：
-    // 山泉 3.2（几乎不吸收）→ 池塘 0.45（2 m 就浑）
-    const float absorb =
-        1.0 - exp(-waterDepth * 0.65 / max(wub.deep.w, 0.02));
+    // ---- 3) 吸收：水越深，红光衰减越快（Beer–Lambert 逐通道）----
+    // VENN_ABSORB = (0.62, 0.28, 0.16) / clarity —— 红光的消光系数最大，
+    // 深水自然偏向青蓝，而不是靠一张色卡硬染上去。
+    vec3 transmit = vennAbsorbRGB(waterDepth, wub.deep.w);
+    if (wub.p4.w < 0.5) {
+        const float a = 1.0 - exp(-waterDepth * 0.65 / max(wub.deep.w, 0.02));
+        transmit = vec3(1.0 - a);   // 关闭频谱时保持旧吸收曲线
+    }
+    refracted *= transmit;
+
+    // ---- 3b) 焦散：用简化波面估算光线聚拢，把明暗变化投到水底 ----
+    // lap 来自随时间漂移的频谱采样 → 亮纹自然动起来。深水看不到底，
+    // 按水深把强度收掉，免得整片水面泛白。
+    if (wub.p4.w > 0.5 && wub.p0.y > 1e-4) {
+        const float caustic = vennCaustic(lap);
+        const float bedVis = 1.0 - 0.75 * smoothstep(0.0, 6.0, waterDepth);
+        refracted *= 1.0 + caustic * 0.22 * bedVis;
+        refracted += vec3(0.24, 0.42, 0.38) *
+                     max(caustic, 0.0) * 0.10 * bedVis;
+    }
+
+    const float absorb = 1.0 - transmit.g;
     const vec3 body = mix(wub.shallow.rgb, wub.deep.rgb,
                           smoothstep(0.0, 1.0, absorb));
     // 混合权重：吸收（深度）+ 表观浑浊（opacity）。opacity 的系数压到 0.5 ——
@@ -242,6 +275,17 @@ void main() {
     col += ubo.lightColor.rgb * ubo.lightDir.w * specPow *
            (1.2 - rough * 0.8);
 
+    // ---- 5b) 逆光的浪峰透出青绿色 ----
+    // lightDir 是光的**传播方向**（指向被照物）。相机朝着光看时 V 与
+    // lightDir 同向 → dot>0，即逆光。浪峰处水层最薄，透射光把那层
+    // 青绿带出来；fres 越小（越正着看/越透）这一项越明显。
+    const vec3 lightTravel = normalize(ubo.lightDir.xyz);
+    const float back = pow(max(dot(V, lightTravel), 0.0), 3.0);
+    const float crestN = smoothstep(
+        0.30, 0.95, h / max(wub.p0.y * 0.85, 1e-4));
+    col += back * crestN * vec3(0.05, 0.44, 0.38) *
+           (0.45 + 0.55 * (1.0 - fres)) * 0.55;
+
     // ---- 6) 泡沫：岸边（水浅）+ 浪尖（陡到会破碎的浪），都用噪声打散 ----
     // 岸线泡沫的宽度要克制：1.5 m 的过渡带在缓坡池塘上会盖掉大半个水面
     // （碗形地形的边缘就是缓坡），看起来像结冰而不是水。0.25 m 只够勾出
@@ -264,6 +308,23 @@ void main() {
                  clamp(wub.p1.w, 0.0, 1.0);
     // 噪声调制：没有它，岸边就是一条硬邦邦的白边
     foam *= 0.45 + 0.70 * vennValueNoise(xz * 2.2 + vec2(t * 0.25, t * 0.18));
+
+    // ---- 6b) 挤压生沫：取主层海浪看局部面积比 ----
+    // 波峰被压扁时 J < 0.85 → 白沫开始积累；取 t 与 t-0.55 两个时刻
+    // 的压缩取大者，历史项乘 exp(-0.85×0.55) 消散 —— 这就是无状态
+    // shader 里"积累 → 随时间消散"的解析近似（CPU 侧有同一份自检）。
+    // 近岸单独处理：vFade 由 3.2 m 估算水深给出，避免岸边糊成一片白。
+    if (wub.p4.w > 0.5 && wub.p0.y > 1e-4) {
+        vec2 wdir = wub.p1.xy;
+        wdir = (length(wdir) > 1e-4) ? normalize(wdir) : vec2(1.0, 0.0);
+        const float nowC = vennFoamCompression(lap);
+        const float pastLap = vennPastLap(spectrumTex, vLocal, t,
+                                          wub.p4.z, wdir);
+        const float squeeze = vennFoamAccum(
+            nowC, vennFoamCompression(pastLap));
+        foam += squeeze * 0.28 * clamp(wub.p1.w, 0.0, 1.0) *
+                (0.45 + 0.55 * vFade);
+    }
     foam = clamp(foam, 0.0, 0.9);
     col = mix(col, vec3(0.86, 0.92, 0.94), foam);
 

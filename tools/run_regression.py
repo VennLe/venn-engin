@@ -3032,11 +3032,23 @@ TRIGGERS = {
     "verify_blender_gestures": ["engine/editor/GestureFeel.h",
                                 "tools/verify_blender_gestures.py"],
     # ---- #472：草 GPU 实例化 + 风场 ----
-    # 只登记独有新文件。Renderer.cpp / Renderer.h / main.cpp / CMakeLists /
-    # assets/shaders/** 都是横切（GLOBAL_GLOBS），按表格纪律不重复登记。
+    # 只登记独有新文件。Renderer.cpp / Renderer.h / main.cpp / CMakeLists
+    # 都是横切（GLOBAL_GLOBS），按表格纪律不重复登记。
+    # ⚠ 2026-11-22 订正：GLOBAL_GLOBS **没有** `assets/shaders/**` 通配，
+    #   它只列了 pbr.frag / common.glsl 等几个具体共享着色器。草的两支
+    #   shader 当初被误当成横切漏登记，--explain 一直点名"未登记 → 全量"。
     "verify_grass_gpu": ["engine/foliage/GrassField.h",
                          "engine/render/GrassGpuPass.*",
+                         "assets/shaders/grass.vert",
+                         "assets/shaders/grass.frag",
                          "tools/verify_grass_gpu.py"],
+    # ---- #W-OPTICS：水体五项优化 ----
+    # 只登记**独有**新文件：water_common.glsl / water.vert / water.frag /
+    # WaterPass.* / WaterBody.h / SceneSerializer / ZhTable 都已被既有
+    # 用例或 GLOBAL_GLOBS 覆盖，重复登记会破坏 check_regression_map 的
+    # 「期望 affected 集合精确相等」断言。
+    "verify_water_optics": ["engine/water/WaterSpectrum.h",
+                            "tools/verify_water_optics.py"],
     # ---- #318：曲线编辑器 ----
     # 登记五类**非横切**的实现主体：
     #   · `editor/CurveEditorPanel.*` 面板本体（画布 / 手势 / 注入脚本）

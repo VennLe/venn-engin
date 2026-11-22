@@ -4,13 +4,17 @@
 #include "render/ShaderPath.h"
 
 #include "core/Logger.h"
+#include "rhi/Buffer.h"
+#include "rhi/CommandPool.h"
 #include "rhi/DescriptorSet.h"
 #include "rhi/Device.h"
 #include "rhi/Pipeline.h"
+#include "water/WaterSpectrum.h"   // #W-OPTICS：三层频谱纹理生成
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <vector>
 
 namespace render {
@@ -264,8 +268,9 @@ bool WaterPass::init(const InitInfo& info) {
 
     createRenderPass();
 
-    // ---- set 1：0 = 这块水体的参数 UBO，1 = 场景色，2 = 场景深度 ----
-    VkDescriptorSetLayoutBinding bindings[3]{};
+    // ---- set 1：0 = 参数 UBO，1 = 场景色，2 = 场景深度，3 = 三层频谱 ----
+    // binding 3 必须带 VERTEX：三层频谱要驱动顶点位移（网格一起起伏）。
+    VkDescriptorSetLayoutBinding bindings[4]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -282,9 +287,15 @@ bool WaterPass::init(const InitInfo& info) {
     bindings[2].descriptorCount = 1;
     bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
+    bindings[3].binding = 3;
+    bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[3].descriptorCount = 1;
+    bindings[3].stageFlags = VK_SHADER_STAGE_VERTEX_BIT |
+                             VK_SHADER_STAGE_FRAGMENT_BIT;
+
     m_setLayout = rhi::makeSetLayout(
         *m_device, std::vector<VkDescriptorSetLayoutBinding>(
-                       bindings, bindings + 3));
+                       bindings, bindings + 4));
 
     // 场景色：线性过滤（折射偏移是亚像素级的，最近邻会看到色块）
     VkSamplerCreateInfo si{};
@@ -302,11 +313,142 @@ bool WaterPass::init(const InitInfo& info) {
     si.minFilter = VK_FILTER_NEAREST;
     VK_CHECK(vkCreateSampler(m_device->get(), &si, nullptr, &m_depthSampler));
 
+    // 频谱：uv = local / span 必然越界，必须 REPEAT；LINEAR 保证
+    // 位移连续（NEAREST 会让网格出现一格一格的台阶）。
+    si.magFilter = VK_FILTER_LINEAR;
+    si.minFilter = VK_FILTER_LINEAR;
+    si.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    si.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    VK_CHECK(vkCreateSampler(m_device->get(), &si, nullptr,
+                             &m_spectrumSampler));
+
+    // MYVK_WATER_SPECTRUM=0 可整条关掉新链路做 A/B 对比；默认开启。
+    if (const char* e = std::getenv("MYVK_WATER_SPECTRUM")) {
+        m_spectrumEnabled = (e[0] != '0');
+    }
+    if (!createSpectrumTexture()) {
+        VK_LOG_WARN("WATER-SPECTRUM texture failed -> legacy waves only");
+        m_spectrumEnabled = false;
+    }
+
     createPipeline();
-    VK_LOG_INFO("WATER-INIT colorFormat=%d frames=%u maxBodies=%u",
+    VK_LOG_INFO("WATER-INIT colorFormat=%d frames=%u maxBodies=%u spectrum=%d",
                 static_cast<int>(m_colorFormat), m_framesInFlight,
-                kMaxBodies);
+                kMaxBodies, m_spectrumEnabled ? 1 : 0);
     return m_pipeline != nullptr;
+}
+
+// ---------------------------------------------------------------- 频谱纹理
+// 一张 256² RGBA32F：R/G/B 分别是大浪 / 中浪 / 细浪的高度场，A 是给
+// 泡沫打散用的确定性噪声。三层**分辨率完全相同**，分层靠采样跨度
+// （128 / 32 / 8 m）实现 —— 跨度越小每米纹素越多，即"采样越细"。
+bool WaterPass::createSpectrumTexture() {
+    const auto pixels = waterspec::generateSpectrum();
+    const VkDeviceSize bytes =
+        static_cast<VkDeviceSize>(pixels.size() * sizeof(waterspec::Texel));
+    VkDevice dev = m_device->get();
+    const VkFormat fmt = VK_FORMAT_R32G32B32A32_SFLOAT;
+
+    VkImageCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = fmt;
+    ci.extent = {static_cast<uint32_t>(waterspec::kTexSize),
+                 static_cast<uint32_t>(waterspec::kTexSize), 1u};
+    ci.mipLevels = 1;
+    ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VK_CHECK(vkCreateImage(dev, &ci, nullptr, &m_spectrumImage));
+
+    VkMemoryRequirements req{};
+    vkGetImageMemoryRequirements(dev, m_spectrumImage, &req);
+    VkMemoryAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = m_device->findMemoryType(
+        req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VK_CHECK(vkAllocateMemory(dev, &ai, nullptr, &m_spectrumMemory));
+    VK_CHECK(vkBindImageMemory(dev, m_spectrumImage, m_spectrumMemory, 0));
+
+    VkImageViewCreateInfo vi{};
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image = m_spectrumImage;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = fmt;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VK_CHECK(vkCreateImageView(dev, &vi, nullptr, &m_spectrumView));
+
+    rhi::Buffer staging(
+        *m_device, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    staging.writeData(pixels.data(), bytes);
+
+    VkCommandBuffer cmd = m_cmdPool->beginOneTime();
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = m_spectrumImage;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    barrier.srcAccessMask = 0;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &barrier);
+
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {static_cast<uint32_t>(waterspec::kTexSize),
+                          static_cast<uint32_t>(waterspec::kTexSize), 1u};
+    vkCmdCopyBufferToImage(cmd, staging.get(), m_spectrumImage,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+    m_cmdPool->endAndSubmit(cmd);
+
+    VK_LOG_INFO("WATER-SPECTRUM size=%d layers=3 spans=%.0f/%.0f/%.0f "
+                "wind=%.1f bytes=%llu",
+                waterspec::kTexSize,
+                waterspec::kLayerSpans[0], waterspec::kLayerSpans[1],
+                waterspec::kLayerSpans[2], waterspec::kDefaultWindSpeed,
+                static_cast<unsigned long long>(bytes));
+    return true;
+}
+
+void WaterPass::destroySpectrumTexture() {
+    if (!m_device) return;
+    VkDevice dev = m_device->get();
+    if (m_spectrumView != VK_NULL_HANDLE) {
+        vkDestroyImageView(dev, m_spectrumView, nullptr);
+        m_spectrumView = VK_NULL_HANDLE;
+    }
+    if (m_spectrumImage != VK_NULL_HANDLE) {
+        vkDestroyImage(dev, m_spectrumImage, nullptr);
+        m_spectrumImage = VK_NULL_HANDLE;
+    }
+    if (m_spectrumMemory != VK_NULL_HANDLE) {
+        vkFreeMemory(dev, m_spectrumMemory, nullptr);
+        m_spectrumMemory = VK_NULL_HANDLE;
+    }
+    if (m_spectrumSampler != VK_NULL_HANDLE) {
+        vkDestroySampler(dev, m_spectrumSampler, nullptr);
+        m_spectrumSampler = VK_NULL_HANDLE;
+    }
 }
 
 void WaterPass::shutdown() {
@@ -316,6 +458,8 @@ void WaterPass::shutdown() {
     m_bodies.clear();
     m_pipeline.reset();
     m_descriptors.reset();
+    // descriptor set 已经释放，现在才能安全销毁它引用的频谱 view/image
+    destroySpectrumTexture();
 
     VkDevice dev = m_device->get();
     if (m_depthSampler != VK_NULL_HANDLE) {
@@ -613,6 +757,12 @@ void WaterPass::createBodyResources() {
                     set, 2, m_depthSampler, m_frames[i].depthView,
                     VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
             }
+            // 三层频谱（顶点 + 片元共用同一张）
+            if (m_spectrumView != VK_NULL_HANDLE) {
+                m_descriptors->writeTexture(
+                    set, 3, m_spectrumSampler, m_spectrumView,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
             b->set.push_back(set);
         }
     }
@@ -774,9 +924,17 @@ uint64_t WaterPass::record(VkCommandBuffer cmd, uint32_t frameIndex, float time,
         // 土里，不花任何代价。
         const float skirtBottom =
             std::min(s.bedLevel - 0.75f, s.level - 0.4f);
-        gpu.p4 = glm::vec4(s.bedLevel, skirtBottom, 0.0f, 0.0f);
+        // p4.z/w 与 camera.z/w 原本是保留位 —— 新光学参数全部塞在这里，
+        // WaterUboGpu 仍是 144B，static_assert 与 shader 布局都不用动：
+        //   p4.z = 主层风速(m/s)   p4.w = 频谱链路开关
+        //   camera.z = 近岸阈值(m) camera.w = 挤压面积比阈值
+        gpu.p4 = glm::vec4(s.bedLevel, skirtBottom,
+                           waterspec::windSpeedAt(s.windSpeed),
+                           m_spectrumEnabled ? 1.0f : 0.0f);
         gpu.screen = glm::vec4(w, h, 1.0f / w, 1.0f / h);
-        gpu.camera = glm::vec4(zNear, zFar, 0.0f, 0.0f);
+        gpu.camera = glm::vec4(zNear, zFar,
+                               waterspec::kShoreDepth,
+                               waterspec::kFoamAreaRatio);
         b.ubo[fi]->writeData(&gpu, sizeof(gpu));
 
         // 模型：只含平移 + 绕 z 旋转（缩放烘在网格里）

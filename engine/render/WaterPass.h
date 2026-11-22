@@ -137,6 +137,9 @@ private:
     void destroyFrameTargets();
     void createBodyResources();
     bool ensureGeometry(Body& b, const water::WaterBody& src);
+    // #W-OPTICS：三层频谱纹理（一张 256² RGBA32F，R/G/B 三层高度场）
+    bool createSpectrumTexture();
+    void destroySpectrumTexture();
 
     rhi::Device* m_device = nullptr;
     rhi::CommandPool* m_cmdPool = nullptr;
@@ -149,6 +152,13 @@ private:
     VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE;
     VkSampler m_colorSampler = VK_NULL_HANDLE;
     VkSampler m_depthSampler = VK_NULL_HANDLE;
+    // 频谱纹理（set 1 / binding 3，顶点 + 片元都读）
+    VkImage m_spectrumImage = VK_NULL_HANDLE;
+    VkDeviceMemory m_spectrumMemory = VK_NULL_HANDLE;
+    VkImageView m_spectrumView = VK_NULL_HANDLE;
+    VkSampler m_spectrumSampler = VK_NULL_HANDLE;
+    // MYVK_WATER_SPECTRUM=0 可关掉新链路做 A/B 对比；默认开启。
+    bool m_spectrumEnabled = true;
     std::unique_ptr<rhi::DescriptorAllocator> m_descriptors;
     std::unique_ptr<rhi::Pipeline> m_pipeline;
 

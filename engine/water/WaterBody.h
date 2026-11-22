@@ -147,6 +147,12 @@ struct WaterBody {
     // 0 就是逐位平坦。
     float waves = 2.6f;
 
+    // #W-OPTICS：三层频谱的**主层风速**（m/s）。默认 9 m/s —— 这是
+    // 充分成长海面的典型风速，决定大浪沿流向漂移/推进的快慢；中浪与
+    // 细浪按各自漂移系数跟随。老场景没有这个字段时读 9.0（见
+    // SceneSerializer::waterFromJson），所以旧存档不会突然变一整套浪。
+    float windSpeed = 9.0f;
+
     // ⚠ legacy（只用于读老场景 + 写回 JSON 兼容）：
     // 渲染**一律**走 waves，这三个字段不再参与任何计算。
     float waveHeight = 0.12f;   // 涌浪振幅（米，峰谷总高 = 2×它）

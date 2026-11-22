@@ -1363,7 +1363,7 @@ if(BUILD_TESTING AND NOT VENN_SHIPPING AND TARGET VennEditor)
         # 而没有任何一条 CI 报错。现在用 CTest 把「必须真的输出
         # ANIM-TOTAL ... fail=0」钉死，下次再断会立刻红。
         "engine.selftest_anim|--selftest|ANIM-TOTAL pass=[0-9]+ fail=0"
-        "engine.selftest_list|--list-selftests|EDITOR-SELFTEST-TOTAL suites=17"
+        "engine.selftest_list|--list-selftests|EDITOR-SELFTEST-TOTAL suites=20"
     )
     foreach(_case IN LISTS VENN_CTEST_CASES)
         string(REPLACE "|" ";" _parts "${_case}")

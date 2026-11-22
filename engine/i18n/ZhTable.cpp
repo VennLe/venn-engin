@@ -2582,6 +2582,8 @@ const Entry kZh[] = {
     {"Surface motion", "水面运动"},
     // 2026-10-21 第七轮：浪况合成单一 0..10 旋钮（0 = 镜面平静，10 = 汹涌）
     {"Waves", "浪况"},
+    {"Wind speed (m/s)", "风速 (m/s)"},
+    {"Main-layer wind speed (default 9 m/s) controls how fast the three spectrum layers travel", "主层风速（默认 9 米/秒）决定三层频谱推进的快慢"},
     {"amplitude", "振幅"},
     {"wavelength", "波长"},
     {"mirror-calm (no ripples)", "镜面平静（无波纹）"},

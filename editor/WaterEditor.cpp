@@ -969,6 +969,23 @@ void WaterEditor::drawShapeSection(ecs::WaterComponent& wc) {
         }
     }
 
+    // #W-OPTICS：主层风速（默认 9 m/s）。放在 Waves 之后、形状之前 ——
+    // 主控项 Waves 必须留在首屏（见上面那段滚动子窗口的说明）。
+    ImGui::SetNextItemWidth(-1.0f);
+    const bool windMoved = ImGui::SliderFloat(
+        TR("Wind speed (m/s)"), &b.windSpeed, 0.0f, 25.0f, "%.1f");
+    logRect("WATER-WIND", ImGui::GetItemRectMin(),
+            ImGui::GetItemRectMax());
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", TR("Main-layer wind speed (default 9 m/s) controls how fast the three spectrum layers travel"));
+    }
+    if (windMoved) m_ctx.dirty() = true;
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        VK_LOG_INFO("WATER-WIND id=%u wind=%.2f",
+                    m_ctx.selection().id,
+                    static_cast<double>(b.windSpeed));
+    }
+
     // 形状换了 → footprint 换了（圆只认半径，矩形有半宽/半深）→ 池底与
     // 岸线都得重新采样，否则切形状之后水位会停在旧形状的位置上。
     const water::Shape before = b.shape;

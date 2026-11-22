@@ -1,4 +1,5 @@
 #include "water/WaterWaves.h"
+#include "water/WaterSpectrum.h"  // #W-OPTICS：频谱/光学数据层自检并入本套件
 
 #include <algorithm>
 #include <cmath>
@@ -144,8 +145,11 @@ int runWaterWavesSelfTest() {
               n[0] == 0.0f && n[1] == 1.0f && n[2] == 0.0f);
     }
 
-    std::printf("WATER-TOTAL pass=%d fail=%d\n", g_pass, g_fail);
-    return g_fail == 0 ? 0 : 1;
+    // 频谱/光学数据层的自检**并入本套件**（不新增 P2 模块 —— 既有
+    // verify_engine_p2.py 硬断言 modules=9，套件总数也仍是 20）。
+    const int specFail = waterspec::runWaterSpectrumSelfTest();
+    std::printf("WATER-TOTAL pass=%d fail=%d\n", g_pass, g_fail + specFail);
+    return (g_fail + specFail) == 0 ? 0 : 1;
 }
 
 } // namespace water

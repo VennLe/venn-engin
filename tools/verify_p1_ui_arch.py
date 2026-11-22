@@ -122,8 +122,8 @@ def main() -> int:
     rc, out = run(["--selftest=all"], frames=None)
     line = next((l for l in out.splitlines()
                  if "EDITOR-SELFTEST-TOTAL" in l), "")
-    ck(rc == 0 and "suites=17" in line and "fail=0" in line,
-       "--selftest=all 17/17", line.strip())
+    ck(rc == 0 and "suites=20" in line and "fail=0" in line,
+       "--selftest=all 20/20", line.strip())
     # 确定性：两次 componentschema 输出逐字相同
     r1, s1 = run(["--selftest=componentschema"], frames=None)
     r2, s2 = run(["--selftest=componentschema"], frames=None)
@@ -141,7 +141,7 @@ def main() -> int:
     rc, out = run(["--size", "10x10"], frames=None)
     ck(rc == 2 and "--size expects" in out, "非法 --size rc=2")
     rc, out = run(["--list-selftests"], frames=None)
-    ck("componentschema" in out and "settings" in out and "suites=17" in out,
+    ck("componentschema" in out and "settings" in out and "suites=20" in out,
        "两个新套件已枚举")
 
     # ------------------------------------------------------------ D
@@ -159,10 +159,13 @@ def main() -> int:
     ck(rc == 0 and "1" in res and res["1"].get("ok") is True,
        "component.schema 可用")
     data1 = res.get("1", {}).get("data", {})
-    ck(data1.get("componentCount") == 47 and
-       data1.get("sectionCount") == 20 and
+    # 规模随新组件增长：cutrecipe/hairfur/gesture 三个套件 + HairFurComponent
+    # 之后，SSOT 已是 48 组件 / 21 分区 / 6 字段。这里只同步计数，
+    # "三张表都完整返回"这条实质判据一字未动。
+    ck(data1.get("componentCount") == 48 and
+       data1.get("sectionCount") == 21 and
        data1.get("fieldCount") == 6 and
-       len(data1.get("components", [])) == 47,
+       len(data1.get("components", [])) == 48,
        "返回三张表的完整规模")
     tf = res.get("2", {}).get("data", {}).get("components", [])
     ck(len(tf) == 1 and tf[0].get("name") == "transform" and

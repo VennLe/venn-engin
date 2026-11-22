@@ -47,6 +47,11 @@ layout(set = 1, binding = 0) uniform WaterUbo {
     vec4 camera;   // x=zNear y=zFar
 } wub;
 
+// #W-OPTICS：三层频谱纹理（R/G/B = 大浪 / 中浪 / 细浪）。
+// 三层分辨率相同，靠 uv = local / span 的不同跨度实现分层采样。
+// 顶点阶段用 textureLod（显式 LOD），片元阶段也调同一份函数。
+layout(set = 1, binding = 3) uniform sampler2D spectrumTex;
+
 layout(push_constant) uniform Push {
     mat4 model;
 } push;
@@ -59,6 +64,10 @@ layout(location = 2) in float inPart;
 layout(location = 0) out vec3 vWorld;
 layout(location = 1) out vec3 vNrm;
 layout(location = 2) out float vPart;
+// 传给片元：局部坐标与近岸衰减。frag 用**同一组输入**重算波形，
+// 保证"网格起伏"与"法线反光"严格同源（见 water_common.glsl 文件头）。
+layout(location = 3) out vec2 vLocal;
+layout(location = 4) out float vFade;
 
 void main() {
     // 侧壁底：世界 z 是 wub.p4.y，模型已经把水面摆到 p0.x 了，所以本地 z
@@ -69,13 +78,34 @@ void main() {
     vNrm = normalize(mat3(push.model) * inNrm);
     vPart = inPart;
 
+    // model 只含平移 + 绕 z 旋转（缩放烘在网格里），其 3×3 正交 →
+    // transpose 就是逆。拿到局部 xy 才能按 footprint 估算水深。
+    // GLSL 里 mat3 只能乘 vec3，所以补一个 0 的 z 分量再取 xy。
+    mat3 invRot = transpose(mat3(push.model));
+    vec2 local = (invRot * vec3(world.xy - push.model[3].xy, 0.0)).xy;
+    const float maxDepth = max(wub.p0.x - wub.p4.x, 0.0);
+    const float shoreDepth = vennShoreDepthAt(
+        local, wub.p3.zw, wub.p3.y, maxDepth);
+    const float fade = vennShoreFade(shoreDepth);
+    vLocal = local;
+    vFade = fade;
+
     // 水面和侧壁**顶圈**都加波浪：顶圈必须跟水面边界逐顶点重合，否则
     // 水面一波动就会从侧壁上沿脱开一条缝（尤其水高于地形的地方很明显）。
     // 侧壁底不动 —— 那是插在土里的，动它没意义。
     if (inPart < 1.5) {
         float h;
         vec2 grad;
-        vennWaterWaves(world.xy, wub.p2.w, wub.p0.y, wub.p0.z, 0.0, h, grad);
+        float lap;
+        if (wub.p4.w > 0.5) {
+            // 三层频谱 → 位移。主层风速默认 9 m/s（wub.p4.z）。
+            vennSpectrumWaves(spectrumTex, local, wub.p2.w, wub.p0.y,
+                              wub.p4.z, wub.p1.xy, fade, h, grad, lap);
+        } else {
+            // 关闭频谱时退回旧线性波（A/B 对比与老场景兜底）。
+            vennWaterWaves(world.xy, wub.p2.w, wub.p0.y, wub.p0.z,
+                           0.0, h, grad);
+        }
         world.z += h;
     }
 
