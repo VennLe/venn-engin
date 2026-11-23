@@ -32,6 +32,8 @@
 // 折射度、流速、水面波纹、涟漪都不一样"，这正是下面五组数的来源。
 // ============================================================
 
+#include "water/WaterFlood.h"
+
 #include <glm/glm.hpp>
 
 #include <algorithm>
@@ -152,6 +154,19 @@ struct WaterBody {
     // 细浪按各自漂移系数跟随。老场景没有这个字段时读 9.0（见
     // SceneSerializer::waterFromJson），所以旧存档不会突然变一整套浪。
     float windSpeed = 9.0f;
+
+    // ---- 全域水位（#W-FLOOD，2026-11-23）----
+    // 默认全关：老场景 / 老管线逐位不变。打开之后这块水体不再是"圈出来
+    // 的湖"，而是固定在 `level` 上、覆盖 `floodCoverage` 的大平面；哪里
+    // 有水完全由**真实场景深度**逐像素决定（见 water/WaterFlood.h）。
+    //
+    // 形状 / halfExtent / rotation / bedLevel / autoFit 在全域模式下都
+    // 不再参与几何：`WaterPass::buildMesh` 会改用无侧壁的方格平面。
+    // 它们仍保留在存档里，关掉全域水位即可回到原来的水塘。
+    bool floodEnabled = false;
+    float shoreFade = waterflood::kDefaultShoreFade;  // WaterMask 过渡宽度(m)
+    float minDepth = waterflood::kDefaultMinDepth;    // 低于它就 discard(m)
+    float floodCoverage = waterflood::kDefaultCoverage;  // 覆盖半宽(m)
 
     // ⚠ legacy（只用于读老场景 + 写回 JSON 兼容）：
     // 渲染**一律**走 waves，这三个字段不再参与任何计算。

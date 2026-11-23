@@ -83,10 +83,26 @@ void main() {
     // GLSL 里 mat3 只能乘 vec3，所以补一个 0 的 z 分量再取 xy。
     mat3 invRot = transpose(mat3(push.model));
     vec2 local = (invRot * vec3(world.xy - push.model[3].xy, 0.0)).xy;
-    const float maxDepth = max(wub.p0.x - wub.p4.x, 0.0);
-    const float shoreDepth = vennShoreDepthAt(
-        local, wub.p3.zw, wub.p3.y, maxDepth);
-    const float fade = vennShoreFade(shoreDepth);
+
+    // #W-FLOOD 模式开关编码在 `camera.z` 的符号上（见 WaterPass.cpp）：
+    //   旧模式   camera.z = +3.2   近岸大浪阈值，按 footprint 解析估算水深
+    //   全域模式 camera.z = -fade  WaterMask 过渡宽度，水深交给片元用
+    //                             真实 sceneDepth 判
+    // 用符号而不是新字段，是为了让 UBO 保持 144 B、旧模式逐位不变。
+    const bool floodMode = wub.camera.z < 0.0;
+
+    // ⚠ 全域模式下 **fade 恒为 1**：顶点阶段没有可采样的场景深度（要
+    //   绑 MSAA 深度变体，见 docs/water_optics_2026-11-20.md §6）。而
+    //   vert 与 frag 必须把同一个 fade 喂给 vennSpectrumWaves，否则几何
+    //   起伏与法线反光会分家。所以近岸压低大浪这一项只在旧模式生效；
+    //   全域模式改用片元的 WaterMask 淡出岸线（那才是地形真正说了算）。
+    float fade = 1.0;
+    if (!floodMode) {
+        const float maxDepth = max(wub.p0.x - wub.p4.x, 0.0);
+        const float shoreDepth = vennShoreDepthAt(
+            local, wub.p3.zw, wub.p3.y, maxDepth);
+        fade = vennShoreFade(shoreDepth);
+    }
     vLocal = local;
     vFade = fade;
 

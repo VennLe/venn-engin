@@ -129,6 +129,27 @@ float vennShoreFade(float depth) {
     return t * t * (3.0 - 2.0 * t);
 }
 
+// ---- #W-FLOOD：全域水位的逐像素 WaterMask --------------------------
+// 与 engine/water/WaterFlood.h::floodMask() **逐项一致**，改一处必须
+// 两边同步（verify_water_flood.py B 组会逐常量核对）。
+const float VENN_FLOOD_MIN_DEPTH  = 0.05;   // 5 cm：低于它就 discard
+const float VENN_FLOOD_SHORE_FADE = 0.35;   // WaterMask 过渡宽度（米）
+
+// UE 材质图的第④⑤步：WaterMask = Saturate((h - minDepth)/ShoreFade)。
+// 传入的 h 必须是**垂直**水深。本通道从 invViewProj 重建了 sceneW，
+// 所以 h = waterLevel - sceneW.z 天生就是垂直量，斜看不会被拉长；
+// 这也是本引擎比"只能拿深度值的 UE 材质"省掉一步的地方。
+float vennFloodMask(float vDepth, float shoreFade, float minDepth) {
+    if (vDepth < minDepth) return 0.0;
+    return clamp((vDepth - minDepth) / max(shoreFade, 1e-4), 0.0, 1.0);
+}
+
+// 给拿不到 invViewProj 的其它通道保留的斜视修正对照实现：
+//   h = D · |viewDir.z|，D = SceneDepth − PixelDepth。
+float vennVerticalDepthFromView(float viewDepth, float viewDirZ) {
+    return max(viewDepth * abs(viewDirZ), 0.0);
+}
+
 // 局部面积比：波峰压缩（曲率 < 0）→ J < 1。
 float vennAreaRatio(float lap) {
     return clamp(1.0 + lap * VENN_AREA_GAIN, 0.10, 1.45);

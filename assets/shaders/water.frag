@@ -145,6 +145,31 @@ void main() {
     //（表现为沿水线一圈闪烁的麻点）。
     if (sceneDist < waterDist - 0.03) discard;
 
+    // ---- 0b) #W-FLOOD：全域水位的逐像素裁剪 ------------------------
+    // 水位是一个**绝对高度**；地形低于它才有水。sceneW 是这一像素的视线
+    // 穿过水面后打到的不透明地形（本通道不写深度，sceneDepth 里没有水
+    // 面自己），所以 `level - sceneW.z` 就是垂直水深 h —— 它已经等价于
+    // UE 材质图里 D × |viewDir.z| 修正后的结果，斜视不会被拉长。
+    const float waterDepth = max(wub.p0.x - sceneW.z, 0.0);
+
+    // 模式开关编码在 `camera.z` 的符号上（见 WaterPass.cpp 与 water.vert）：
+    //   camera.z < 0 → 全域模式，|camera.z| = ShoreFade，camera.w = minDepth
+    //   camera.z > 0 → 旧模式，这两个保留位谁都不读（逐位不变）
+    const bool floodMode = wub.camera.z < 0.0;
+    float waterMask = 1.0;
+    if (floodMode) {
+        // ① 平地上绝不留薄薄一层水膜：D < 5 cm → discard
+        if (waterDepth < wub.camera.w) discard;
+        // ② WaterMask = Saturate((h − minDepth) / ShoreFade)
+        //    D≈0（平地 / 高地）→ 0；深洼地 → 1
+        waterMask = vennFloodMask(waterDepth, abs(wub.camera.z),
+                                  wub.camera.w);
+        if (waterMask <= 0.0) discard;
+        // ③ 输出见文件末尾：alpha 接的就是 WaterMask。本通道 blend 为
+        //    SRC_ALPHA / ONE_MINUS_SRC_ALPHA → Mask=0 的像素逐点不变，
+        //    与 UE 材质里接 Translucent Opacity 完全同一回事。
+    }
+
     // ---- 侧壁：走另一条更简单的着色路径（不折射、不做高光）----
     if (vPart > 0.5) {
         outColor = vec4(shadeSkirt(vWorld, normalize(vNrm), wub.p2.w), 1.0);
@@ -194,9 +219,9 @@ void main() {
     // ---- 2) 折射：本帧场景色 + 偏移，并校验偏移后的样本是否合法 ----
     const vec3 V = normalize(camPos - vWorld);
 
-    // 水深（垂直方向）：水面高度 - 场景表面高度。水面之上（天空 /
-    // 岸边高处的物体）夹到 0，那时水是"薄薄一层"、几乎全透。
-    const float waterDepth = max(wub.p0.x - sceneW.z, 0.0);
+    // `waterDepth` 在 0b 段已经算好（全域水位裁剪与折射共用**同一份**
+    // 真实垂直水深，避免两处各算一遍导致岸线和水底图案对不上）。
+    // 水面之上（天空 / 岸边高处）夹到 0，那时水是"薄薄一层"、几乎全透。
 
     // 偏移量随水深衰减：浅水处拧得厉害（能看到水底的砂石位移），
     // 深水处几乎没有可参照的东西，拧太多只会让画面抖。
@@ -328,5 +353,7 @@ void main() {
     foam = clamp(foam, 0.0, 0.9);
     col = mix(col, vec3(0.86, 0.92, 0.94), foam);
 
-    outColor = vec4(col, 1.0);
+    // #W-FLOOD：WaterMask 接 Opacity（UE 材质图第⑤步）。旧模式恒为 1，
+    // 与改动前逐位一致；全域模式下 0 的像素由 SRC_ALPHA 混合原样保留地形。
+    outColor = vec4(col, waterMask);
 }

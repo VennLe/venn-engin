@@ -1068,6 +1068,70 @@ void WaterEditor::drawShapeSection(ecs::WaterComponent& wc) {
         m_ctx.dirty() = true;
     }
     logRect("WATER-FIT", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+    // ---- #W-FLOOD 全域水位（默认关）----
+    // ⚠ 必须放在 Shape 段**最末尾**：上面每个锚点（WAVES / WIND / RADIUS /
+    //   LEVEL / FIT）的屏幕位置都不能被新控件顶下去，否则既有 GUI 回归
+    //   脚本按 logRect 坐标点击会集体失准。
+    ImGui::Separator();
+    if (ImGui::Checkbox(TR("Flood (whole-area water plane)"),
+                        &b.floodEnabled)) {
+        m_ctx.dirty() = true;
+        VK_LOG_INFO("WATER-FLOOD id=%u on=%d level=%.2f coverage=%.1f",
+                    m_ctx.selection().id, b.floodEnabled ? 1 : 0,
+                    static_cast<double>(b.level),
+                    static_cast<double>(b.floodCoverage));
+    }
+    logRect("WATER-FLOOD", ImGui::GetItemRectMin(),
+            ImGui::GetItemRectMax());
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", TR("Water level is an absolute height: one large plane covers the area, and the terrain decides per pixel where water appears. No lake outline needed."));
+    }
+
+    if (b.floodEnabled) {
+        // ShoreFade：UE 材质图第④步 Saturate(D / ShoreFade) 的分母
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::SliderFloat(TR("Shore fade (m)"), &b.shoreFade,
+                               0.02f, 2.0f, "%.2f")) {
+            m_ctx.dirty() = true;
+        }
+        logRect("WATER-SHORE-FADE", ImGui::GetItemRectMin(),
+                ImGui::GetItemRectMax());
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            VK_LOG_INFO("WATER-FLOOD-PARAM id=%u shoreFade=%.3f",
+                        m_ctx.selection().id,
+                        static_cast<double>(b.shoreFade));
+        }
+
+        // minDepth：平地上绝不留薄薄一层水膜（默认 5 cm → discard）
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::SliderFloat(TR("Min depth (m)"), &b.minDepth,
+                               0.0f, 0.5f, "%.3f")) {
+            m_ctx.dirty() = true;
+        }
+        logRect("WATER-MIN-DEPTH", ImGui::GetItemRectMin(),
+                ImGui::GetItemRectMax());
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            VK_LOG_INFO("WATER-FLOOD-PARAM id=%u minDepth=%.3f",
+                        m_ctx.selection().id,
+                        static_cast<double>(b.minDepth));
+        }
+
+        // coverage：大平面有 overdraw，范围圈到洼地附近即可，别铺满整张地图
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::SliderFloat(TR("Coverage (m)"), &b.floodCoverage,
+                               8.0f, 256.0f, "%.0f")) {
+            m_ctx.dirty() = true;
+        }
+        logRect("WATER-COVERAGE", ImGui::GetItemRectMin(),
+                ImGui::GetItemRectMax());
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            VK_LOG_INFO("WATER-FLOOD-PARAM id=%u coverage=%.1f",
+                        m_ctx.selection().id,
+                        static_cast<double>(b.floodCoverage));
+        }
+        ImGui::TextDisabled("%s", TR("Multiple water levels: add another water body with its own Water level."));
+    }
 }
 
 void WaterEditor::drawLookSection(ecs::WaterComponent& wc) {

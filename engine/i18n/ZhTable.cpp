@@ -2610,6 +2610,13 @@ const Entry kZh[] = {
     {"Max depth: 0.00 m (below ground)", "最深：0.00 米（水面低于地面）"},
     {"+ New water body", "＋ 新建水体"},
     {"Fit to ground", "贴合地面"},
+    // #W-FLOOD（2026-11-23）：全域水位 / 深度差裁剪的面板文案
+    {"Flood (whole-area water plane)", "全域水位（覆盖全区的水面）"},
+    {"Water level is an absolute height: one large plane covers the area, and the terrain decides per pixel where water appears. No lake outline needed.", "水位是绝对高度：一张大平面覆盖目标区域，由地形逐像素决定哪里有水，不需要描湖的轮廓。"},
+    {"Shore fade (m)", "岸线过渡 (米)"},
+    {"Min depth (m)", "最小水深 (米)"},
+    {"Coverage (m)", "覆盖范围 (米)"},
+    {"Multiple water levels: add another water body with its own Water level.", "多个水位：再建一块水体，各自设置自己的水位即可。"},
     {"Bed", "池底"},
     {"Max depth", "最深"},
     {"Or drag in the viewport: the water body is created on press and grows while you drag.",

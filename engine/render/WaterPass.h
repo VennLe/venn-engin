@@ -185,6 +185,10 @@ private:
         water::Shape shape = water::Shape::Circle;
         glm::vec2 halfExtent{0.0f};
         bool hasGeometry = false;
+        // #W-FLOOD：模式开关 / 覆盖范围变了必须重建网格，否则面板上
+        // 勾了"全域水位"却还在画原来那个圆。
+        bool flood = false;
+        float coverage = 0.0f;
 
         // 每帧一份 UBO（不能共用：A 帧在 GPU 上读、B 帧在 CPU 上写 = 撕裂）
         std::vector<std::unique_ptr<rhi::Buffer>> ubo;

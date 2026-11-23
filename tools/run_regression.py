@@ -3049,6 +3049,13 @@ TRIGGERS = {
     # 「期望 affected 集合精确相等」断言。
     "verify_water_optics": ["engine/water/WaterSpectrum.h",
                             "tools/verify_water_optics.py"],
+    # ---- #W-FLOOD：全域水位 + 真实深度差裁剪 ----
+    # 只登记独有新文件。water.frag/vert/common.glsl、WaterPass.*、
+    # SceneSerializer / WaterEditor / ZhTable 都已被既有用例或
+    # GLOBAL_GLOBS 覆盖，重复登记会破坏 check_regression_map 的
+    # 「期望 affected 集合精确相等」断言。
+    "verify_water_flood": ["engine/water/WaterFlood.h",
+                           "tools/verify_water_flood.py"],
     # ---- #318：曲线编辑器 ----
     # 登记五类**非横切**的实现主体：
     #   · `editor/CurveEditorPanel.*` 面板本体（画布 / 手势 / 注入脚本）

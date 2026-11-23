@@ -14,6 +14,7 @@
 #include "scene/SceneDocument.h"
 #include "nav/NavSerialize.h"   // C8：导航代理组件的存盘形态
 #include "scene/SceneEntityIO.h"
+#include "water/WaterFlood.h"     // #W-FLOOD：全域水位参数的夹取/默认值
 
 #include <nlohmann/json.hpp>
 
@@ -1439,6 +1440,12 @@ json waterToJson(const ecs::WaterComponent& w) {
     j["flowDir"] = json::array({b.flowDir.x, b.flowDir.y});
     // #W-OPTICS：主层风速（可选字段，老版本引擎会直接忽略）
     j["windSpeed"] = b.windSpeed;
+    // #W-FLOOD：全域水位（四个可选字段，老版本引擎直接忽略）。
+    // floodEnabled 默认 false，所以旧存档读回来逐位等价于旧水体。
+    j["floodEnabled"] = b.floodEnabled;
+    j["shoreFade"] = b.shoreFade;
+    j["minDepth"] = b.minDepth;
+    j["floodCoverage"] = b.floodCoverage;
     // 浪况是**唯一**输入；下面四个是派生量，写出去只为让旧版本引擎还能
     // 读出"看起来差不多"的水面（见 WaterBody.h 的 legacy 注释）。
     const water::WaveDerived wd = water::deriveWaves(b.waves);
@@ -1513,6 +1520,15 @@ ecs::WaterComponent waterFromJson(const json& j) {
     }
     // 老场景没有风速 → 用 9 m/s 默认，不把旧存档的浪"重新调一遍"
     b.windSpeed = std::clamp(j.value("windSpeed", 9.0f), 0.0f, 40.0f);
+    // #W-FLOOD：老场景没有这四个字段 → 全部走默认值，全域水位**默认关**。
+    // 夹取放在这里而不是 shader，JSON 手改到极端值也不会让 shader 除零。
+    b.floodEnabled = j.value("floodEnabled", false);
+    b.shoreFade = waterflood::clampShoreFade(
+        j.value("shoreFade", waterflood::kDefaultShoreFade));
+    b.minDepth = waterflood::clampMinDepth(
+        j.value("minDepth", waterflood::kDefaultMinDepth));
+    b.floodCoverage = waterflood::clampCoverage(
+        j.value("floodCoverage", waterflood::kDefaultCoverage));
     return w;
 }
 

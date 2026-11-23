@@ -10,6 +10,7 @@
 #include "rhi/Device.h"
 #include "rhi/Pipeline.h"
 #include "water/WaterSpectrum.h"   // #W-OPTICS：三层频谱纹理生成
+#include "water/WaterFlood.h"      // #W-FLOOD：全域水位的常量/夹取
 
 #include <algorithm>
 #include <cmath>
@@ -231,7 +232,54 @@ MeshData buildRect(glm::vec2 halfExtent) {
     return m;
 }
 
+// #W-FLOOD 全域水位：一张覆盖 `coverage` 的**无侧壁**方格平面。
+//
+// 为什么必须没有侧壁：侧壁是"水体的截面"，成立的前提是这个边界就是
+// 岸线。全域平面的边界只是覆盖范围的裁切线，真正的岸线由片元用真实
+// 场景深度逐像素算出来；在边界画一圈垂直水墙，会变成凭空立起的一圈水。
+//
+// 顶点密度：每格约 2 m。三层频谱的主波长 3~20 m，96 m 半宽（192 m
+// 边长）用 96 段就够表达位移；若照 buildRect 那样 1 m 一格，128² 顶点
+// 全铺在无水的陆地上，正是用户提醒的 overdraw。
+MeshData buildFlood(float coverage) {
+    MeshData m;
+    const float h = std::max(waterflood::clampCoverage(coverage), 0.25f);
+    const int seg = std::clamp(static_cast<int>(h), 16, 96);
+
+    m.verts.reserve(static_cast<std::size_t>(seg + 1) * (seg + 1));
+    for (int z = 0; z <= seg; ++z) {
+        const float fz = static_cast<float>(z) / static_cast<float>(seg);
+        const float pz = -h + 2.0f * h * fz;
+        for (int x = 0; x <= seg; ++x) {
+            const float fx = static_cast<float>(x) / static_cast<float>(seg);
+            const float px = -h + 2.0f * h * fx;
+            pushTop(m, glm::vec2(px, pz));
+        }
+    }
+    const std::uint32_t stride = static_cast<std::uint32_t>(seg + 1);
+    for (int z = 0; z < seg; ++z) {
+        for (int x = 0; x < seg; ++x) {
+            const std::uint32_t a =
+                static_cast<std::uint32_t>(z) * stride + x;
+            const std::uint32_t b = a + 1;
+            const std::uint32_t c = a + stride;
+            const std::uint32_t d = c + 1;
+            m.idx.push_back(a);
+            m.idx.push_back(c);
+            m.idx.push_back(b);
+            m.idx.push_back(b);
+            m.idx.push_back(c);
+            m.idx.push_back(d);
+        }
+    }
+    m.halfExtent = glm::vec2(h, h);   // skirtTris 保持 0
+    return m;
+}
+
 MeshData buildMesh(const water::WaterBody& b) {
+    // 全域模式忽略 shape / halfExtent / rotation：水位是绝对高度，
+    // "湖的形状"由地形自己决定，不再由网格描出来。
+    if (b.floodEnabled) return buildFlood(b.floodCoverage);
     if (b.shape == water::Shape::Circle) return buildCircle(b.halfExtent.x);
     return buildRect(b.halfExtent);
 }
@@ -769,8 +817,11 @@ void WaterPass::createBodyResources() {
 }
 
 bool WaterPass::ensureGeometry(Body& b, const water::WaterBody& src) {
+    const float cov = waterflood::clampCoverage(src.floodCoverage);
     const bool same = b.hasGeometry && b.shape == src.shape &&
-                      b.halfExtent == src.halfExtent;
+                      b.halfExtent == src.halfExtent &&
+                      b.flood == src.floodEnabled &&
+                      (!src.floodEnabled || b.coverage == cov);
     if (same) return true;
 
     MeshData mesh = buildMesh(src);
@@ -787,13 +838,19 @@ bool WaterPass::ensureGeometry(Body& b, const water::WaterBody& src) {
     b.indexCount = static_cast<uint32_t>(mesh.idx.size());
     b.shape = src.shape;
     b.halfExtent = src.halfExtent;
+    b.flood = src.floodEnabled;
+    b.coverage = cov;
     b.hasGeometry = true;
+    const char* shapeName = src.floodEnabled ? "flood" :
+        (src.shape == water::Shape::Circle ? "circle" : "rect");
     VK_LOG_INFO("WATER-MESH shape=%s verts=%zu tris=%u skirt=%u "
-                "halfExtent=(%.1f,%.1f)",
-                src.shape == water::Shape::Circle ? "circle" : "rect",
-                mesh.verts.size(), b.indexCount / 3, mesh.skirtTris,
+                "halfExtent=(%.1f,%.1f) flood=%d coverage=%.1f level=%.2f",
+                shapeName, mesh.verts.size(), b.indexCount / 3, mesh.skirtTris,
                 static_cast<double>(mesh.halfExtent.x),
-                static_cast<double>(mesh.halfExtent.y));
+                static_cast<double>(mesh.halfExtent.y),
+                src.floodEnabled ? 1 : 0,
+                static_cast<double>(cov),
+                static_cast<double>(src.level));
     return true;
 }
 
@@ -932,9 +989,23 @@ uint64_t WaterPass::record(VkCommandBuffer cmd, uint32_t frameIndex, float time,
                            waterspec::windSpeedAt(s.windSpeed),
                            m_spectrumEnabled ? 1.0f : 0.0f);
         gpu.screen = glm::vec4(w, h, 1.0f / w, 1.0f / h);
-        gpu.camera = glm::vec4(zNear, zFar,
-                               waterspec::kShoreDepth,
-                               waterspec::kFoamAreaRatio);
+        // #W-FLOOD：模式开关编码在 `camera.z` 的**符号**上。z/w 这两个
+        // 位置原本就是"CPU 写了、shader 一次都没读"的保留位（常量的真身
+        // 在 water_common.glsl 里），所以旧模式照原值写、逐位不变；只有
+        // 全域模式才让 vert/frag 去读：
+        //   camera.z = -shoreFade（负号 = 模式开关，绝对值 = 过渡宽度）
+        //   camera.w = minDepth  （5 cm 消水膜阈值）
+        // 于是 WaterUboGpu 仍是 144 B，static_assert 与既有静态判据不动。
+        if (s.floodEnabled) {
+            gpu.camera = glm::vec4(
+                zNear, zFar,
+                -waterflood::clampShoreFade(s.shoreFade),
+                waterflood::clampMinDepth(s.minDepth));
+        } else {
+            gpu.camera = glm::vec4(zNear, zFar,
+                                   waterspec::kShoreDepth,
+                                   waterspec::kFoamAreaRatio);
+        }
         b.ubo[fi]->writeData(&gpu, sizeof(gpu));
 
         // 模型：只含平移 + 绕 z 旋转（缩放烘在网格里）
