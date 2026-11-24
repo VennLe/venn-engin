@@ -29,6 +29,7 @@
 #include "core/Logger.h"
 #include "material/MaterialGraph.h"      // P1：材质图 IR
 #include "material/MaterialGraphEdit.h"  // P1：classify / fold
+#include "material/MaterialGraphCompile.h"  // P2 Unit-1：opt-in 分派 / GLSL 片段
 #include "ui/DebugRects.h"   // P0：控件几何契约（widget.* 查询面）
 #include "core/Version.h"
 #include "rhi/DeviceLoss.h"
@@ -1665,8 +1666,9 @@ void registerMaterialGraphCommands() {
     // --------------------------------------------- material.graph.compile (Write)
     {
         auto c = base("material.graph.compile", "Material",
-                      "P1 fast path: classify + fold to params. Never emits .spv in P1.");
-        c.permission = CmdPermission::Write;   // P2 会真的写 DDC / spv
+                      "P1 fast path stays unchanged; P2 opt-in reports the real "
+                      "EmitGLSL decision (preview only, never writes .spv in Unit-1).");
+        c.permission = CmdPermission::Write;   // P2 会真的写 DDC / spv（Unit-2）
         c.supportsDryRun = true;
         c.params.push_back(param("path", "string", true,
                                  "path relative to assets/"));
@@ -1685,17 +1687,37 @@ void registerMaterialGraphCommands() {
                                        "not a material document: " + rel);
             const materialgraph::MaterialGraph g =
                 materialgraph::graphFromParams(v, rel);
+
+            // P1 默认路径：classifyGraph() 仍恒返回 FoldToParams，下面这段
+            // 与旧实现逐字段等价（needsCompile=false / spv=false / foldable）。
+            // P2 opt-in 时 classifyGraph() 才走 optimizeGraph + 分派。
+            const materialgraph::MGCompilePath path =
+                materialgraph::classifyGraph(g);
             materialgraph::MaterialParamsView folded;
             const bool ok = materialgraph::foldGraphToParams(g, folded);
             CmdResult r = CmdResult::success(
                 ok ? "fast path: folded to params" : "graph not foldable");
             r.data["path"] = rel;
-            r.data["compilePath"] = materialgraph::compilePathName(
-                materialgraph::classifyGraph(g));
-            r.data["needsCompile"] = false;      // P1 恒为快回路
-            r.data["spv"] = false;
+            r.data["compilePath"] = materialgraph::compilePathName(path);
+            r.data["needsCompile"] =
+                path == materialgraph::MGCompilePath::EmitGLSL;
+            r.data["spv"] = false;   // Unit-1 只产片段文本，不落 .spv
             r.data["foldable"] = ok;
             r.data["digest"] = materialgraph::graphDigestHex(g);
+
+            if (r.data["needsCompile"].get<bool>()) {
+                materialgraph::MGEmittedFragment frag;
+                std::string err;
+                if (!materialgraph::emitGlslFragment(g, frag, &err))
+                    return CmdResult::fail(CmdErrorCode::Failed,
+                                           "glsl preview failed: " + err);
+                r.data["fragmentDigest"] = frag.digestHex;
+                r.data["fragmentLines"] = static_cast<int>(frag.lineMap.size());
+                r.data["fragmentNodes"] = frag.nodeCount;
+                r.data["cost"] = frag.cost;
+                r.message = "P2 preview: GLSL fragment generated; "
+                            "no .spv written in Unit-1";
+            }
             return r;
         };
         addCmd(reg, std::move(c));

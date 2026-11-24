@@ -176,6 +176,29 @@ def b_group():
     bad = [p for p in touched if p in forbidden]
     check("B12 Unit-1 未触碰 Unit-2 / 横切文件", not bad, "touched=%s" % bad)
 
+    # 细节补充（#534）：面板 / 命令层 / i18n / 闸门的最小接线。
+    panel = read("editor/MaterialGraphPanel.cpp")
+    agent = read("editor/AgentCommands.cpp")
+    zh = read("engine/i18n/ZhTable.cpp")
+    check("B13 面板 opt-in 用 addNodeP2/connectP2，默认仍走 P1 门禁",
+          "materialGraphP2Enabled()" in panel and
+          "materialgraph::addNodeP2(" in panel and
+          "materialgraph::connectP2(" in panel and
+          "materialgraph::addNode(g, key, p, nullptr)" in panel and
+          "materialgraph::connect(g, e)" in panel, "")
+    check("B14 面板 P2 节点库排除 Output 与 P4 哨兵",
+          'std::string(d.key) == "Output"' in panel and
+          'std::string(d.key) == "VertexOffset"' in panel and
+          "p4Sentinel" in panel, "")
+    check("B15 material.graph.compile 不再硬编码 needsCompile=false",
+          'r.data["needsCompile"] = false' not in agent and
+          "materialgraph::emitGlslFragment(" in agent and
+          'r.data["needsCompile"] =' in agent and
+          'r.data["spv"] = false' in agent, "")
+    check("B16 P2 新增文案已入词典（无新字形）",
+          '{"Compile path", "编译路径"}' in zh and
+          '{"GLSL preview / Unit-1 writes no .spv", "GLSL 预览 / Unit-1 不生成 .spv"}' in zh, "")
+
 
 # ---------------------------------------------------------------- C
 def c_group():

@@ -6,6 +6,7 @@
 #include "MaterialGraphEditCommand.h"
 
 #include "core/Logger.h"
+#include "material/MaterialGraphCompile.h"  // P2 Unit-1：opt-in / 分派 / 片段
 #include "material/MaterialGraphEdit.h"
 #include "material/MaterialGraphVmatIo.h"
 
@@ -101,27 +102,43 @@ void MaterialGraphPanel::setupCanvas() {
                  materialgraph::MGEdge e;
                  e.fromNode = from; e.fromPort = fromPort;
                  e.toNode = to;     e.toPort = toPort;
-                 materialgraph::connect(g, e);
+                 // 决策⓪：P2 关闭时走 P1 原 connect()，一字不改；
+                 // 只有 opt-in 打开才用 connectP2() 放开类型化运算边。
+                 if (materialgraph::materialGraphP2Enabled())
+                     materialgraph::connectP2(g, e);
+                 else
+                     materialgraph::connect(g, e);
              });
     };
     cb.onAddNode = [this](const std::string& key, const glm::vec2& p) {
         edit("Add node", "add",
              [key, p](materialgraph::MaterialGraph& g) {
                  const std::uint32_t id =
-                     materialgraph::addNode(g, key, p, nullptr);
-                 VK_LOG_INFO("MG-NODE-ADD type=%s id=%u", key.c_str(), id);
+                     materialgraph::materialGraphP2Enabled()
+                         ? materialgraph::addNodeP2(g, key, p, nullptr)
+                         : materialgraph::addNode(g, key, p, nullptr);
+                 VK_LOG_INFO("MG-NODE-ADD type=%s id=%u p2=%d",
+                             key.c_str(), id,
+                             materialgraph::materialGraphP2Enabled() ? 1 : 0);
              });
     };
     cb.onAction = [this](GraphCanvasAction a) { doAction(a); };
     m_canvas.setCallbacks(std::move(cb));
 
     std::vector<GraphCanvasPaletteItem> palette;
-    const char* keys[] = {"ConstScalar", "ConstVec3", "ConstColor",
-                          "ConstString", "ConstBool"};
-    for (const char* k : keys) {
-        const materialgraph::MGNodeDesc* d =
-            materialgraph::findNodeDesc(k);
-        if (d) palette.push_back(GraphCanvasPaletteItem{k, d->label});
+    const bool p2 = materialgraph::materialGraphP2Enabled();
+    for (std::size_t i = 0; i < materialgraph::nodeDescCount(); ++i) {
+        const materialgraph::MGNodeDesc& d = materialgraph::nodeDesc(i);
+        const bool foldable = materialgraph::isFoldableNodeType(d.key);
+        // 默认仍只有 P1 的 5 个常量节点；P2 只放开 Fragment 运算节点。
+        // VertexOffset 是 P4 哨兵，Unit-1 / Unit-2 都不碰。
+        if (!foldable &&
+            (!p2 || std::string(d.key) == "VertexOffset" ||
+             std::string(d.key) == "Output" ||
+             d.stage != materialgraph::MGStage::Fragment)) {
+            continue;
+        }
+        palette.push_back(GraphCanvasPaletteItem{d.key, d.label});
     }
     m_canvas.setPalette(std::move(palette));
 }
@@ -324,13 +341,24 @@ void MaterialGraphPanel::edit(
     m_graph = trial;
     m_validation = v;
 
-    // 快回路：图变了就重新折叠 13 槽。classify 在 P1 恒为
-    // FoldToParams，所以这里永不生成 GLSL / 永不编译。
-    materialgraph::MaterialParamsView folded;
-    if (materialgraph::foldGraphToParams(m_graph, folded)) {
-        m_params = folded;
+    // 快回路：图变了就重新折叠 13 槽。P1 默认 classify 恒为 FoldToParams，
+    // 所以这里永不生成 GLSL / 永不编译；P2 opt-in 的 varying 图走预览路径，
+    // 不硬塞进 13 槽，也不再无意义地打 not-foldable 警告。
+    const materialgraph::MGCompilePath path =
+        materialgraph::classifyGraph(m_graph);
+    if (path == materialgraph::MGCompilePath::FoldToParams) {
+        materialgraph::MaterialParamsView folded;
+        if (materialgraph::foldGraphToParams(m_graph, folded)) {
+            m_params = folded;
+        } else {
+            VK_LOG_WARN("MATGRAPH-FOLD failed reason=not-foldable path=%s",
+                        m_path.c_str());
+        }
     } else {
-        VK_LOG_WARN("MATGRAPH-FOLD failed reason=not-foldable path=%s",
+        VK_LOG_INFO("MATGRAPH-EDIT path=EmitGLSL preview-only nodes=%zu "
+                    "digest=%s path=%s",
+                    m_graph.nodes.size(),
+                    materialgraph::graphDigestHex(m_graph).c_str(),
                     m_path.c_str());
     }
     rebuildCanvas();
@@ -472,14 +500,17 @@ void MaterialGraphPanel::drawLibrary() {
     ImGui::Separator();
     ImGui::TextDisabled("%s", m_editable ? TR("Editing") : TR("Read only"));
     ImGui::Spacing();
+    const bool p2 = materialgraph::materialGraphP2Enabled();
     for (std::size_t i = 0; i < materialgraph::nodeDescCount(); ++i) {
         const materialgraph::MGNodeDesc& d = materialgraph::nodeDesc(i);
         const bool foldable = materialgraph::isFoldableNodeType(d.key);
-        if (!foldable) {
+        const bool p4Sentinel = d.stage == materialgraph::MGStage::Vertex;
+        const bool sinkOnly = std::string(d.key) == "Output";
+        if (!foldable && (!p2 || p4Sentinel || sinkOnly)) {
+            // P1 判据 B3 依赖这里的灰显 + continue；P4 在任何阶段都不可选。
             ImGui::Bullet();
             ImGui::TextDisabled("%s (%s)", d.label ? d.label : d.key,
-                                d.stage == materialgraph::MGStage::Vertex
-                                    ? "P4" : "P2");
+                                p4Sentinel ? "P4" : "P2");
             continue;
         }
         ImGui::PushID(static_cast<int>(i));
@@ -487,12 +518,13 @@ void MaterialGraphPanel::drawLibrary() {
             const glm::vec2 p(60.0f + 12.0f * static_cast<float>(i),
                               40.0f + 18.0f * static_cast<float>(i));
             edit("Add node", "add",
-                 [key = std::string(d.key), p](
+                 [key = std::string(d.key), p, foldable](
                      materialgraph::MaterialGraph& g) {
                      const std::uint32_t id =
-                         materialgraph::addNode(g, key, p, nullptr);
-                     VK_LOG_INFO("MG-NODE-ADD type=%s id=%u",
-                                 key.c_str(), id);
+                         foldable ? materialgraph::addNode(g, key, p, nullptr)
+                                  : materialgraph::addNodeP2(g, key, p, nullptr);
+                     VK_LOG_INFO("MG-NODE-ADD type=%s id=%u p2=%d",
+                                 key.c_str(), id, foldable ? 0 : 1);
                  });
         }
         ImGui::PopID();
@@ -594,6 +626,12 @@ void MaterialGraphPanel::drawInspector() {
     ImGui::Text("%s: %d", TR("Cost"), materialgraph::graphCost(m_graph));
     ImGui::Text("%s: %s", TR("Digest"),
                 materialgraph::graphDigestHex(m_graph).c_str());
+    const materialgraph::MGCompilePath path =
+        materialgraph::classifyGraph(m_graph);
+    ImGui::Text("%s: %s", TR("Compile path"),
+                materialgraph::compilePathName(path));
+    if (path == materialgraph::MGCompilePath::EmitGLSL)
+        ImGui::TextDisabled("%s", TR("GLSL preview / Unit-1 writes no .spv"));
     ImGui::Spacing();
     ImGui::Text("%s: %s", TR("Validation"),
                 m_validation.ok ? TR("Valid") : TR("Invalid"));

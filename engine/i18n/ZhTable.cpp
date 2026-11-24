@@ -4470,6 +4470,12 @@ const Entry kZh[] = {
     {"Duplicate selection", "复制选中"},
     // 纯数值读数：译文保持同一组占位符，F 组会逐项比对。
     {"A: %.3f  B: %.3f", "A: %.3f  B: %.3f"},
+
+    // ---- 材质节点图 P2 / Unit-1：接线细节补充（2026-11-24）----
+    // 只用词典/图集已有的字符（编译路径 / 预览 / 生成 / 片段），
+    // 不引入新字形，check_font_coverage.py 无需重烤 SDF 图集。
+    {"Compile path", "编译路径"},
+    {"GLSL preview / Unit-1 writes no .spv", "GLSL 预览 / Unit-1 不生成 .spv"},
 };
 
 // 跨 TU 拿不到 sizeof(kZh)（这里是不完整类型），所以长度单独导出。

@@ -1,7 +1,7 @@
 # 材质编辑器 P2 · Unit-1 交付（2026-11-24）
 
 > 范围：`venn` 引擎 `/e/code/cpp/venn-engin`，基线 HEAD `19cc05b`（设计稿 §8 校正 + spv 基线归档）。
-> 本文对应任务 #531 / #535 / #536。设计规格见 `docs/material_editor_design_2026-11-23.md` §8「P2 落地校正」。
+> 本文对应任务 #531 / #534 / #535 / #536（#534 为同日细节补充）。设计规格见 `docs/material_editor_design_2026-11-23.md` §8「P2 落地校正」。
 
 ## 1 · 本轮边界（四个决策已锁死）
 
@@ -27,6 +27,20 @@
 - `editor/EngineP2SelfTest.cpp`：并入 `runMaterialGraphCompileSelfTest()`，`failures +=` 但不 `++modules`。
 - `tools/check_feature_surface.py`：D 组裸 env 白名单登记 `MYVK_MATERIAL_GRAPH_P2`。
 - `tools/run_regression.py`：`TRIGGERS` 新增 `verify_material_graph_p2`，仅登记两个独有新文件。
+
+### 2.1 · 细节补充（#534，同日续做）
+
+在 Unit-1 提交后补齐了最小接线面，仍不碰任何横切/Unit-2 文件：
+
+- `editor/MaterialGraphPanel.cpp`
+  * `setupCanvas()`：默认仍只有 P1 的 5 个常量节点；`MYVK_MATERIAL_GRAPH_P2=1` 时才把 **Fragment 运算节点**（Texture / Add / Multiply / Lerp / Fresnel / Noise）加入调色板；`Output` 与 `VertexOffset`（P4 哨兵）任何阶段都不可选。
+  * 画布加边/加点：P2 关闭时继续调用 P1 原 `connect()` / `addNode()`；opt-in 才走 `connectP2()` / `addNodeP2()`。
+  * `edit()`：按 `classifyGraph()` 分派，P1 仍折叠 13 槽；P2 的 varying 图走 `EmitGLSL` 预览，不再误打 `not-foldable` 警告。
+  * 属性栏新增 `Compile path` 行；varying 图显示「GLSL 预览 / Unit-1 不生成 .spv」。
+- `editor/AgentCommands.cpp`：`material.graph.compile` 去掉硬编码 `needsCompile=false`，改为读取真实 `classifyGraph()` 结果；`EmitGLSL` 时调用 `emitGlslFragment()` 返回 `fragmentDigest / fragmentLines / fragmentNodes / cost`，**仍不写 `.spv`**（`spv=false`）。P1 默认输出字段与旧实现逐字段等价。
+- `engine/i18n/ZhTable.cpp`：补 2 条译文；所用字符均已在词典与 SDF 图集中，无需重烤图集。
+- `tools/verify_material_graph_p2.py`：新增 B13~B16 静态判据，覆盖面板 opt-in、Output/P4 排除、命令层去硬编码、i18n 入典。专项数 **42 → 46**。
+- `tools/check_feature_surface.py` 的白名单（Unit-1 已提交）与面板开关在此闭环；未动 `FeatureRegistry.cpp`。
 
 ## 3 · 六个 Pass（原设计稿里的虚构 API，本轮从零实现）
 
@@ -60,7 +74,7 @@
 | --- | --- |
 | 全目标构建 `msvc-build.cmd build` | `BUILD_RC=0`（VennEditor / Launcher / Game 等全部链接成功） |
 | `ctest --output-on-failure` | **8/8 Passed** |
-| `verify_material_graph_p2.py`（Python 3.12） | `MGRAPHP2-TOTAL pass=42 fail=0` |
+| `verify_material_graph_p2.py`（Python 3.12） | `MGRAPHP2-TOTAL pass=46 fail=0`（细节补充后；原 Unit-1 为 42/0） |
 | `--selftest=p2` 默认 | `MGRAPH-P2-SUMMARY pass=59 fail=0`；P1 仍 `pass=49 fail=0`；`P2-TOTAL fail=0 modules=9`；`^[A-Z0-9]+-TOTAL` 恰好 10 行 |
 | `--selftest=p2` + `MYVK_MATERIAL_GRAPH_P2=1` | `MGRAPH-P2-EVIDENCE p2env=1 classify=EmitGLSL`，自检仍 0 fail、10 行 -TOTAL |
 | 五项静态闸门 + runner 自检 | `check_feature_surface` / `check_regression_map` / `check_component_schema` / `check_font_coverage` / `verify_i18n_coverage` 全 PASS；`P13-RUNNER-TOTAL pass=38 fail=0` |
@@ -78,6 +92,7 @@
 3. 合法化扫描若直接 `glsl.find("layout(")`，会把头部注释里的 `layout(` 字样也算违规；改为逐行跳过 `//` 注释。
 4. `py(script, "--only ABCE")` 传的是**一个含空格的参数**，argparse 无法解析；必须拆成 `"--only", "ABCE"`。
 5. 分类不能只看节点类型：常量 `Add` 子树折叠后仍属快回路，应看优化结果里的 `folded` 表。
+6. `check_font_coverage.py` 把 `ZhTable.cpp` 的**注释字符**也算进字符集：细节补充时注释里写了「汉字」，图集缺「汉」，闸门连带把 P1 专项 E1 拉红。改用已有字符「字符」后 0 缺字，无需重烤 SDF 图集。
 
 ## 7 · 下一单元（未做，需单独授权）
 
