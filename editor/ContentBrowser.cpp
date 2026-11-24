@@ -1894,6 +1894,14 @@ void ContentBrowser::openEntry(const DirEntry& ent) {
                 m_ctx.notify(std::string(TR("Previewing ")) + ent.name);
             }
         }
+    } else if (isMaterial(ent.name)) {
+        // 材质节点图 P0：以前 .vmat 落到 openEntry() 末尾会**静默无反应**。
+        // 现在交给 AssetEditorHost 画一张只读等价图（参数化材质仍是唯一
+        // 真源），请求走 EditorContext，与 env 注入 / 菜单入口同一出口。
+        const std::string rel = assets::makeAssetRelative(ent.absPath);
+        m_ctx.requestMaterialGraph(rel);
+        VK_LOG_INFO("MATGRAPH-REQUEST path=%s source=content-doubleclick",
+                    rel.c_str());
     } else if (isAudioPreset(ent.name)) {
         // `.vaudio` 预设还没做。**必须**说一句 —— 双击了、什么都没发生，
         // 是最容易让人以为"编辑器坏了"的那一种。

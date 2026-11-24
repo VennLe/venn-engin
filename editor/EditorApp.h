@@ -137,6 +137,7 @@ class SaveSlotsPanel;         // 2026-10-31（G17-3 尾巴）：存档槽位面�
 class AnimatorGraphPanel;     // 2026-11-01：动画状态机图编辑器
 class AnimGraphDebuggerPanel; // 2026-11-11：P2 动画图调试器
 class CharacterStudioPanel;   // 2026-11-01：角色制作流程壳
+class AssetEditorHost;        // 2026-11-23：材质节点图 P0 的资产编辑器外壳
 class LandscapeEditor;        // 2026-10-20：地形编辑模式
 class FoliageEditor;          // 2026-10-20：植被编辑模式
 // 2026-10-20 晚：下拉里其余 6 个模式（ToolkitEditors.h / .cpp）
@@ -302,6 +303,7 @@ private:
     // UI 编辑器（#312）：与上面两个完全同构（窗口对象自己管 open/close，
     // 表项只做显隐同步），真正的 draw 在 drawUiEditorWindow。
     static void panelDrawUiEditor(EditorApp& a);
+    static void panelDrawMaterialGraph(EditorApp& a);
     // 曲线编辑器（R6）：同上（窗口对象自己管 open/close），真正的 draw 在
     // drawCurveEditorWindow。
     static void panelDrawCurveEditor(EditorApp& a);
@@ -537,6 +539,9 @@ private:
     // 与另两个资产编辑器不同，它**没有** Inspector 入口 —— UI 文档不是
     // 场景里的组件，没有哪一行能挂一个 "Edit…" 按钮。
     void drawUiEditorWindow();
+    // 材质节点图 P0：ContentBrowser 双击 .vmat / View 菜单 / 托盘 /
+    // MYVK_MATGRAPH_OPEN 四个入口都汇到这一处，与 drawUiEditorWindow 同构。
+    void drawAssetEditorHostWindow();
     // 曲线编辑器（R6）：入口是 View 菜单 / 底栏托盘 / `MYVK_EDITOR_CURVED`。
     // 它**没有** Inspector 入口 —— 曲线是"段的属性"，而 Inspector 的
     // sequence 页签是按组件给的，挂不上"编辑第 2 段的手柄"这种粒度。
@@ -708,6 +713,9 @@ private:
     std::unique_ptr<CutsceneWizardWindow> m_cutWizard;
     // 2026-10-27（#312）：UI 编辑器。同样与上面两个同构。
     std::unique_ptr<UiEditorWindow> m_uiEditor;
+    // 材质编辑器 P0：只读节点图。生命周期与上面几个窗口同构，
+    // 显隐由面板表 "matgraph" 那一格唯一驱动（见 drawAssetEditorHostWindow）。
+    std::unique_ptr<AssetEditorHost> m_assetHost;
     // 2026-10-28（R6）：曲线编辑器。同样与上面三个同构。
     std::unique_ptr<CurveEditorPanel> m_curveEditor;
     // 2026-10-28（R8）：动画摄影表。生命周期与上面四个同构 —— 但**销毁次序

@@ -5,6 +5,7 @@
 #include "core/JobSystem.h"
 #include "core/Logger.h"
 #include "i18n/Plural.h"
+#include "material/MaterialGraph.h"
 #include "nav/RVO.h"
 #include "net/Net.h"
 #include "net/Replication.h"
@@ -31,6 +32,12 @@ int runEngineP2SelfTest() {
     failures += water::runWaterWavesSelfTest();      ++modules;
     failures += net::runNetSelfTest();               ++modules;
     failures += net::runReplicationSelfTest();       ++modules;
+    // 材质编辑器 P0 的 IR 纯 CPU 自检。刻意**不 ++modules**：
+    // P2-TOTAL 的 modules=9 被 verify_water_flood.py A 组硬断言，
+    // 输出行也刻意叫 MGRAPH-SUMMARY 而不是 MGRAPH-TOTAL（p2 的
+    // ^[A-Z0-9]+-TOTAL 恰好 10 行是另一条硬断言）。这里与
+    // #W-OPTICS / #W-FLOOD 并入 WATER 模块是同一种做法。
+    failures += materialgraph::runMaterialGraphSelfTest();
 
     std::printf("P2-TOTAL fail=%d modules=%d\n", failures, modules);
     VK_LOG_INFO("P2-SELFTEST end fail=%d modules=%d", failures, modules);

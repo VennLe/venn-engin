@@ -4435,6 +4435,24 @@ const Entry kZh[] = {
     {"Display far (m)", "显示远距（米）"},
     {"Enable 'Advanced' to edit jitter, distance range and seed.",
      "勾选“高级设置”后可编辑随机、距离范围与随机种子"},
+
+    // ---- 材质节点图 P0（2026-11-23）----
+    // "Source" 已在主菜单段登记，这里刻意不重复（C 组会判重复 en 键）。
+    {"Material Graph", "材质节点图"},
+    {"Node library", "节点库"},
+    {"Graph", "节点图"},
+    {"Properties", "属性"},
+    {"Read-only (P0)", "只读（P0）"},
+    {"Validation", "校验"},
+    {"Digest", "指纹"},
+    {"Nodes", "节点数"},
+    {"Edges", "连线数"},
+    {"Cost", "成本"},
+    {"Output slots", "输出槽"},
+    {"No material open", "未打开材质"},
+    {"Open a .vmat from the Content Browser", "从内容浏览器双击一个 .vmat 文件"},
+    {"Valid", "通过"},
+    {"Invalid", "未通过"},
 };
 
 // 跨 TU 拿不到 sizeof(kZh)（这里是不完整类型），所以长度单独导出。

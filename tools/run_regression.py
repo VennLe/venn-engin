@@ -3056,6 +3056,22 @@ TRIGGERS = {
     # 「期望 affected 集合精确相等」断言。
     "verify_water_flood": ["engine/water/WaterFlood.h",
                            "tools/verify_water_flood.py"],
+    # ---- 材质编辑器 P0：只读可视化 + IR 骨架（2026-11-23）----
+    # 沿用 verify_cutscene_wizard / verify_grass_gpu / verify_water_flood
+    # 的纪律：专项不进 196 例 DEFAULT，只登记影响面。
+    # 只登记独有新文件；EditorApp.cpp / ContentBrowser.cpp /
+    # EditorContext.h / ZhTable.cpp 都是横切或已被既有用例登记，
+    # 重复登记会破坏 check_regression_map 的「期望 affected 集合精确相等」。
+    "verify_material_graph_p0": [
+        "engine/material/MaterialGraph.h",
+        "engine/material/MaterialGraph.cpp",
+        "engine/material/MaterialGraphSelfTest.cpp",
+        "engine/material/MaterialNodeRegistry.h",
+        "editor/GraphCanvas.*",
+        "editor/MaterialGraphPanel.*",
+        "editor/AssetEditorHost.*",
+        "tools/verify_material_graph_p0.py",
+    ],
     # ---- #318：曲线编辑器 ----
     # 登记五类**非横切**的实现主体：
     #   · `editor/CurveEditorPanel.*` 面板本体（画布 / 手势 / 注入脚本）

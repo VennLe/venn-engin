@@ -677,6 +677,9 @@ ALLOW_EXACT = {
     # `--list-selftests` 的展示表里；正规入口是 `--selftest=<suite>`。
     "MYVK_COMPONENT_SCHEMA_TEST",
     "MYVK_SETTINGS_TEST",
+    # 材质编辑器 P0 的 GUI 验收注入口：与 ContentBrowser 双击 .vmat
+    # 走同一个 requestMaterialGraph()，不是用户可配置项，不进 Preferences。
+    "MYVK_MATGRAPH_OPEN",
     # P1-② 单一 profile 的内部路径重定向。engine/ui 不能反向 include
     # editor/，所以由 SettingsRegistry 注入 env；用户的入口是 `--profile`，
     # 这个变量本身不是可配置项，不该出现在 Preferences 里。

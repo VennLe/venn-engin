@@ -10,6 +10,7 @@
 #include "BoneCurvePanel.h"
 #include "NlaPanel.h"
 #include "UiEditorWindow.h"
+#include "AssetEditorHost.h"
 #include "CommandRegistry.h"
 // ---- P0 能力契约层（默认关闭，只在 --agent / --batch 下启用）----
 #include "AgentChannel.h"
@@ -610,6 +611,11 @@ std::vector<PanelDesc> EditorApp::buildPanelTable() {
         // 求值器真的输出的权重与姿势摘要，不是可编辑资产。
         {"animdebugger", "Animation debugger", PanelGroup::Debug, "", "chart",
          false, true, kSlotNone, &EditorApp::panelDrawAnimDebugger},
+        // 2026-11-23（材质编辑器 P0）：只读节点图。归 Authoring、浮动、
+        // 无快捷键，与 State machine 同一档 —— 一开就要看全的一张图。
+        // ContentBrowser 双击 .vmat 是它的主入口。
+        {"matgraph", "Material Graph", PanelGroup::Authoring, "", "nodes",
+         false, true, kSlotNone, &EditorApp::panelDrawMaterialGraph},
     };
 }
 
@@ -664,6 +670,8 @@ void EditorApp::panelDrawTimelineEditor(EditorApp& a) { (void)a; }
 void EditorApp::panelDrawCutsceneWizard(EditorApp& a) { (void)a; }
 // 同上（#312）：drawUiEditorWindow 每帧无条件被调用。
 void EditorApp::panelDrawUiEditor(EditorApp& a) { (void)a; }
+// 同上（材质编辑器 P0）：drawAssetEditorHostWindow 每帧无条件被调用。
+void EditorApp::panelDrawMaterialGraph(EditorApp& a) { (void)a; }
 // 同上（R6）：drawCurveEditorWindow 每帧无条件被调用。
 void EditorApp::panelDrawCurveEditor(EditorApp& a) { (void)a; }
 // 同上（R8）：drawDopeSheetWindow 每帧无条件被调用。
@@ -2292,6 +2300,8 @@ void EditorApp::onInit() {
     m_cutWizard = std::make_unique<CutsceneWizardWindow>(*m_ctx);
     // #312 UI 编辑器（同上）
     m_uiEditor = std::make_unique<UiEditorWindow>(*m_ctx);
+    // 材质编辑器 P0：只读资产编辑器外壳（不持有 Renderer / 场景指针）。
+    m_assetHost = std::make_unique<AssetEditorHost>();
     // R6 曲线编辑器（同上）。它不持 Renderer：画布是 ImGui 自绘，
     // 与渲染器无关 —— 这也是它能被单独自动化起来的原因。
     m_curveEditor = std::make_unique<CurveEditorPanel>(*m_ctx);
@@ -6331,6 +6341,7 @@ void EditorApp::onImGui() {
     drawDialogueEditorWindow();
     drawCutsceneWizardWindow();
     drawUiEditorWindow();
+    drawAssetEditorHostWindow();
     // 2026-11-05：Timeline / Curve / Dope / BoneCurve / NLA 五张搬进底部
     // 动画坞（drawAnimationDock），不再在这里每帧无条件画 —— 坞只画"当前
     // 那一页"，而这五张各自都是独立窗口对象，同时提交会重叠在坞的矩形上。
@@ -12805,6 +12816,52 @@ void EditorApp::drawUiEditorWindow() {
     // ---- ④ 画 ----
     bool keep = true;
     m_uiEditor->draw(keep);
+    if (!keep) setPanelOpen(idx, false);
+}
+
+// ---------------------------------------------------------------- 材质节点图 P0
+//
+// 与 drawUiEditorWindow() 四段式同构。⚠ MYVK_MATGRAPH_OPEN 是 GUI 验收
+// 的注入口，它**不绕过** ContentBrowser 双击那条路：两边都落到
+// EditorContext::requestMaterialGraph()，所以自动化验的就是用户那条链。
+void EditorApp::drawAssetEditorHostWindow() {
+    if (!m_assetHost) return;
+    const int idx = panelIndexOf("matgraph");
+    if (idx < 0) return;
+
+    static bool envChecked = false;
+    if (!envChecked) {
+        envChecked = true;
+        if (const char* p = std::getenv("MYVK_MATGRAPH_OPEN")) {
+            if (*p) m_ctx->requestMaterialGraph(p);
+        }
+    }
+
+    // ---- ① 请求 → 打开标签 + 置表 ----
+    std::string req;
+    if (m_ctx->takeMaterialGraphRequest(req)) {
+        m_assetHost->openMaterial(req);
+        setPanelOpen(idx, true);
+        panelTrayHiddenRef(idx) = false;
+    }
+
+    // ---- ② 托盘收起 ----
+    if (panelTrayHiddenRef(idx) && panelOpen(idx)) return;
+
+    // ---- ③ 表 → 窗口（显隐唯一真源是面板表那一格）----
+    bool& open = panelOpenRef("matgraph");
+    if (!open) {
+        if (m_assetHost->isOpen()) m_assetHost->close();
+        return;
+    }
+    if (!m_assetHost->isOpen()) {
+        m_assetHost->openEmpty();
+        VK_LOG_INFO("PANEL matgraph open=1 reason=menu");
+    }
+
+    // ---- ④ 画 ----
+    bool keep = true;
+    m_assetHost->draw(keep);
     if (!keep) setPanelOpen(idx, false);
 }
 

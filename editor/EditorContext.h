@@ -1005,6 +1005,22 @@ public:
         return true;
     }
 
+    // ---------------------------------------------------------- 材质节点图（P0）
+    // 与 UI 编辑器同一套模式：ContentBrowser 双击 .vmat / env 注入 /
+    // 菜单空手开窗都落到这一个出口，EditorApp 每帧取一次。刻意不新增
+    // 第二条旁路，否则 GUI 验收验的就不是用户真正走的那条链。
+    void requestMaterialGraph(const std::string& path) {
+        m_matGraphPath = path;
+        m_matGraphRequest = true;
+    }
+    bool takeMaterialGraphRequest(std::string& path) {
+        if (!m_matGraphRequest) return false;
+        m_matGraphRequest = false;
+        path = m_matGraphPath;
+        m_matGraphPath.clear();
+        return true;
+    }
+
     // ---------------------------------------------------------- 反射探针（R5-1）
     // Inspector 的 "Capture" 按钮请求**立刻重捕一次**全部探针。
     // 与角色窗口同一个套路：本类不认识 Renderer（那要拖进整条渲染头
@@ -1250,6 +1266,10 @@ private:
     // 待打开 UI 编辑器的资产路径（见 requestUiEditor）
     bool m_uiEditorRequest = false;
     std::string m_uiEditorPath;
+
+    // 待打开材质节点图的 .vmat 路径（见 requestMaterialGraph）
+    bool m_matGraphRequest = false;
+    std::string m_matGraphPath;
 
     // R5-1：待处理的"立刻重捕反射探针"请求（Inspector 的 Capture 按钮）
     bool m_probeCaptureRequest = false;
