@@ -1,6 +1,7 @@
 # 材质编辑器系统设计方案 · 2026-11-23
 
-> 范围：`venn` 引擎（`/e/code/cpp/venn-engin`），HEAD `de64583`。
+> 范围：`venn` 引擎（`/e/code/cpp/venn-engin`），初稿 HEAD `de64583`；P0/P1 落地后当前 HEAD `783c249`（`b0d84ba` → `783c249`）。
+> **阅读顺序提示**：§4~§6 是初稿按理想架构写的规格，含 20 处虚构符号/过时行号/错误归因；实现 P2 前**必须先读 §8 的「P2 落地校正」**，以该章节的可执行边界为准。
 > 目标：把「材质编辑器」定义成 **UI 编辑层 + 节点图 IR + 代码生成 + 编译/变体管线 + 资产与运行时绑定** 五层合起来的系统，给出从一次鼠标操作到屏幕上像素变化的完整链路。
 > 本文是**设计方案**，不含实现；文中所有路径、符号、行号均以当前仓库源码为准（已逐项核对，不引用过时的路线图结论）。
 
@@ -23,7 +24,7 @@
 
 1. **变体位宽已经用满**：`engine/render/ShaderKeywords.h:95-128` 的 `ShaderKeyword` 是 8 位，`kKeywordAll` 已占满 bit0..7，`static_assert(kKeywordCount == VENN_KEYWORD_COUNT)`（L134-141）与 CMake `SHADER_KEYWORDS`（`CMakeLists.txt:620-635`）、`pbr.frag` 的 `#if` 三处逐位对齐。把「用了哪张图」塞进关键字位会立刻引爆 `2^N`。
 2. **变体族共用一份 `VkPipelineLayout`**：`engine/render/VariantPipelines.h:17-23` 明确所有变体共享 `m_base.sharedLayout`，所以任何生成代码都**不能新增 set / binding**，也不能改 push 常量大小（`RenderTypes.h:282-293` 的 128 B 已满）。
-3. **逐材质标量只有一条通道**：`engine/render/Bindless.h:94-137` 的 `GpuMaterialPage`（**112 B，7×16 B**）是「全引擎唯一能放逐材质浮点的地方」，且前 32 B 被 `tools/verify_material_page.py` 的逐像素恒等判据钉死为逐字节兼容。
+3. **逐材质标量只有一条通道**：`engine/render/Bindless.h:94-139` 的 `GpuMaterialPage`（**112 B = 7×16 B**，`Bindless.h:130-139` 有 `sizeof` 与 7 个 `offsetof` 的 `static_assert`）是「全引擎唯一能放逐材质浮点的地方」。**前 32 B 与 32 B 时代逐字节相同**是真实且被源码注释（`Bindless.h:95-97`）钉死的设计约束；~~但把它归因成「被 `tools/verify_material_page.py` 的逐像素恒等判据钉死为逐字节兼容」是错的~~ **（P2 校正 C1：该脚本是端到端截图/像素判据，不读页表内存字节，不存在「字节→脚本」的因果关系；逐字节兼容应靠 `static_assert` 与 `.spv` 哈希基线证明）。详见 §8「P2 落地校正」C1**。
 
 所以本方案的主张是：
 
@@ -515,6 +516,79 @@ Editor Ctrl+S
 - C：真场景日志 `MAT-GRAPH-COMPILE` / `MAT-GRAPH-FALLBACK` / `MAT-GRAPH-AB`，零 Vulkan validation error。
 - D：像素证据——生成式 vs 基线有可测差异，解释式 vs 生成式逐像素一致（容差内），A/B 切回原图逐像素还原。
 - E：DDC 命中不重编；`generatorVersion` 变化使全部图失效并重建。
+
+> **P2 落地校正（2026-11-24 · HEAD `783c249` · 基于任务 #530 的真实契约勘察）**
+>
+> 本文 §4~§6 是**设计时按理想架构写的规格**，逐条回查源码后发现 **20 处虚构符号 / 过时行号 / 错误归因**。P2 是「真正的分水岭」，在动第一行代码前先把可执行边界钉死。以下编号即实现时的整改清单；原文不删，以本校正为准。
+>
+> **A 类 · 符号在仓库中不存在（按虚构 API 写会直接编译失败）**
+>
+> | # | 原文位置 | 虚构/错误描述 | 仓库真实契约 |
+> | --- | --- | --- | --- |
+> | A1 | §4.1 | `classify()`、六个 Pass（`bindOutputs/dce/constantFold/cse/textureBind/packParams`） | 实装只有 `classifyGraph(const MaterialGraph&)`（`engine/material/MaterialGraphEdit.cpp:74-79`），**恒返回 `MGCompilePath::FoldToParams`**，六个优化 Pass 全仓不存在、需从零实现。**复核修正（#537）**：`EmitGLSL` 枚举值**已存在**（`MaterialGraphEdit.h:47`，注释「P2 才启用」；`MaterialGraphEdit.cpp:71` 有 `compilePathName()` 转换），只是当前 `classifyGraph()` 从不返回它 —— P2 要做的是「让分派真正用上它」，不是新建枚举 |
+> | A2 | §4.2 L311 | 局部 `struct matParams`，hook 只改它，后续 BRDF 一行不动 | **`matParams` 全仓不存在**。`pbr.frag` 的材质取值分散在 `push.baseColorFactor/pbr/emissive`、`texture(albedoMap, ...)` 与 `#if VENN_BINDLESS` 下的 `gMat.*`；没有单一可 hook 的 struct |
+> | A3 | §5.1 L359 | `struct PipelineKey { kw, graph }` 已在 `VariantPipelines.h` | **不存在**。当前是 `std::unordered_map<KeywordMask, std::unique_ptr<rhi::Pipeline>> m_pipelines` + `const rhi::Pipeline& get(KeywordMask)`。改键必须同步 `createdList()` 与 `Renderer::watchShaderFiles()` |
+> | A4 | §5.3/§5.4 | `watchGraphVariants()`、`MaterialCompiler`、`CompileDiagnostic` | 三者全仓不存在，均需从零实现 |
+> | A5 | §6.1 | `kMaterialDocVersion`、`migrateMaterialDoc()`、`graphKey()`、`resolveMaterial()` 读 `version` | 四者全仓不存在；`SceneSerializer::resolveMaterial()` **完全不读 `.vmat` 的 `version` 字段**，v2 分支要从零接线 |
+> | A6 | §5.2/§6.2 | `AssetC --bake-material-graphs` / `--material-graph-info` | 全仓不存在；`assetc/main.cpp` 既有 `--info` 打材质（L269-274）可作挂点 |
+> | A7 | §5.1 L368 | `variantShaderFile()` 增加可选 graph 参数 | 函数确实在 `ShaderKeywords.cpp:52-67`，但签名只有 `(baseName, KeywordMask)`，产出 `pbr.k<mask>.frag.spv`，**没有 graph 维度** |
+>
+> **B 类 · 路径、行号、变体族数量错**
+>
+> | # | 原文位置 | 错误 | 真实值 |
+> | --- | --- | --- | --- |
+> | B1 | §4.2 L300 | `main()` L1517、`gMat` L1520 取值 | `main()` **L1516**，首次材质采样 **L1573**；`gMat` **只在 `#if VENN_BINDLESS` 分支声明**，非 bindless 编译单元没有 `gMat` |
+> | B2 | §4.2 L308 | hook 直接以 `gMat` 为参数 | 必须整体包进 `#if VENN_BINDLESS`；新增宏 `VENN_MATERIAL_GRAPH` 必须 `#ifndef / #define 0` **默认关闭** |
+> | B3 | §4.2 L312、§5.2 L376 | 生成片段落 `build/bin/shaders/` + `-I build/bin/shaders` | **不成立**。构建期 glslc 只带 `-I${SHADER_SRC_DIR}`（即 `assets/shaders`），`SHADER_INCLUDES` 的 `GLOB assets/shaders/*.glsl` 只进 `DEPENDS`、不单独编译。生成片段必须落 **`assets/shaders/`** 才会被 include 找到 |
+> | B4 | §5.2 L373 | 主族是 `pbr 24 + skin 24 + toon 12 = 60`（把三个着色模型当成三个文件族） | **复核确认（#537）**：`CMakeLists.txt:665` 确有 `set(SHADING_MODELS pbr skin toon)`，但 `SHADER_MODELS_pbr.frag` 把三者合进**同一份 `pbr.frag`**，靠 `-DVENN_SHADING_SKIN/TOON` 区分，`collect_variants()` 只产出 `pbr.k<mask>.frag.spv` 一族。实产 `pbr.k*.spv` **60** 份 + `pbr.bindless.k*.spv` **60** 份 = 120 份（`build/bin/shaders/` 实测 `pbr*.spv` 共 123 个，另 3 个是其它命名）。所以偏差在「三个文件族」的归类，不在 60 这个数字 |
+> | B5 | §4.3/§6.3 | 引用 `Bindless.cpp:294`、`pbr.frag:1520` 等行号 | **复核修正（#537）**：§0 L26 的「112 B，7×16 B」**本来就是对的** —— `engine/render/Bindless.h:130-139` 的 `static_assert(sizeof(GpuMaterialPage) == 112, "...（7 × 16B）")` 与 7 个 `offsetof` 断言逐位钉死了这个布局，不构成偏差。本行原写「是 96 B /『7×16 B』」属**校正稿自身的过度断言，已撤回**；真正待核对的只有 §6.3 引用的 `Bindless.cpp:197-294` 行号区间 |
+>
+> **C 类 · 判据归因错（最危险，会误导验收口径）**
+>
+> | # | 原文位置 | 错误 | 校正 |
+> | --- | --- | --- | --- |
+> | C1 | §0 L26、§4.3 L317、§8 P2-B | 「前 32 B 被 `tools/verify_material_page.py` 的逐像素恒等判据钉死为逐字节兼容」「前 112 B 逐字节不变 ⇒ 恒等类判据继续 PASS，不改判据」 | **`verify_material_page.py` 是端到端截图/像素判据，不是字节布局判据**，它不读 `GpuMaterialPage` 的内存字节，两者无因果关系。零渲染变化应改用「hook 默认关闭 + 全部既有 `.spv` 哈希逐位不变」证明。**阶段 A 定稿（2026-11-24）**：基线已归档为 `docs/evidence/p2_spv_baseline.json`（**185 个 `.spv`**）；唯一权威摘要口径为「按文件名升序，对每项拼 `key=hash\n` 后取 SHA-256，截前 16 位十六进制」，canonical `digest-of-digests=30eb3d10eeb6126d`。旧值 `29ed5020b4ad361`、`VALONLY/INSERTORDER=eabe18a5a9ef1c77` 因排序或分隔符口径不同**作废，仅留作历史**，后续验收一律以「185 条逐项比对」+ 本 canonical 值为准 |
+> | C2 | §4.3 L327 | 「向后追加即可，`static_assert(sizeof == 256)`」 | 112→256 B 必须**四处同步**：C++ `GpuMaterialPage`、GLSL 侧 `pages[]` 的 std430 布局、页表 buffer size、`Bindless.h:130` 的 static_assert。漏一处即 GPU 读错偏移 |
+>
+> **D 类 · 工程纪律约束（原文未写或写反，P0/P1 已用血泪验证）**
+>
+> | # | 约束 | 说明 |
+> | --- | --- | --- |
+> | D1 | §5.3 L386「不改 `ShaderKeywords.h` ⇒ 不会触发 196 例全量」**只对一半** | `assets/shaders/pbr.frag` 与 `common.glsl` 本身就在 `GLOBAL_GLOBS`，`check_regression_map.py:120-121` 的 fixture `run("pbr.frag（横切）→ 全量", ..., want=None)` 已钉死「横切文件 → 全量」。**只要动 hook 就必然被 `impact_analysis()` 判全量**。合规替代：`--explain` 干跑 + 定点单跑 + 专项 + CTest 8/8 + 五项静态闸门 + runner self-test 38/0；**`--all` 196 例必须单独授权** |
+> | D2 | 自检输出格式 | `--selftest=p2` 必须**恰好 10 行** `^[A-Z0-9]+-TOTAL`、`P2-TOTAL fail=0 modules=9`、`EDITOR-SELFTEST-TOTAL suites=20`（`CMakeLists.txt:1366` 与多份脚本钉死）。P2 新增纯 CPU 自检只能输出 **`MGRAPH-P2-SUMMARY`**（`*-SUMMARY`），在 `editor/EngineP2SelfTest.cpp` 里 `failures += ...` 但**不 `++modules`、不新增 selftest suite**。专项脚本自己的 `MGRAPHP2-TOTAL` 是 Python 侧收尾行，不参与 10 行计数 |
+> | D3 | 特性开关 | 沿用 P1 结论，**不动 `engine/render/FeatureRegistry.*`**（GLOBAL_GLOBS）；走 `check_feature_surface.py` D 组裸 env 白名单 + 面板开关 |
+> | D4 | 专项登记 | `verify_material_graph_p2.py` **只在 `TRIGGERS` 登记影响面**，不进 196 例 `DEFAULT`，`check_component_schema.py:184` 的 196 基线不动 |
+> | D5 | CMake 可完全避开 | `VennEngine`/`VennEditor`/`VennAssetC` 三个 target 都是 `GLOB_RECURSE ... CONFIGURE_DEPENDS`，新增 `engine/material/*.cpp`、`editor/*.cpp`、`assetc/*.cpp` **自动纳入，无需改 CMake**。但 §6.2 L430 要给 `VENN_ALWAYS_ASSET_DIRS` 加目录就得改 CMake（横切），单独评估 |
+> | D6 | P1 被钉死的断言必须同步放开 | P2 支持运算节点要改 `MaterialGraphEdit.cpp` 三处：`addNode()` 的 `isFoldableNodeType` 门禁、`connect()` 的硬阻塞（只允许 `e.toNode == Output` 且源类型 == `slotNodeType(slot)`）、`classifyGraph()` 恒返回。同时 P1 自检里两条明写「P2 时要改」的断言（`testClassifyAndFold` 塞 `"Add"` 后仍断言 `FoldToParams`、`check(addNode(g,"Add",...) == 0, "P2 op nodes are refused in P1")`）与 `verify_material_graph_p1.py` B3 判据都要同步更新，否则 `MGRAPH-P1-SUMMARY pass=49` / `MGRAPHP1-TOTAL pass=57` 会红 |
+> | D7 | 不可用的资源位 | `PushConstants` **128 B 已满**（`RenderTypes.h`），`graphKey` **不能进 push 常量**；所有变体共用一份 `VkPipelineLayout`，生成代码不得新增 `layout(set=, binding=)`（§4.2 的静态扫描规则仍有效） |
+> | D8 | 工具链与热重载 | `glslc` 在 `/e/code/vulkan/core/Bin/glslc`（`VULKAN_SDK=E:\code\vulkan\core`）；`ShaderHotReload` **只监听 `.spv`、不监听源码**；`pollShaderReload()` 是 `waitIdle + createPipelines()` 全量重建 |
+>
+> **校正后的可执行边界：拆成两个独立交付单元**
+>
+> | | **Unit-1 · 零渲染风险离线侧（推荐先交）** | **Unit-2 · 运行时绑定侧（需单独授权）** |
+> | --- | --- | --- |
+> | 范围 | L3 优化器 + GLSL 片段生成 + 常量折叠/CSE/DCE + DDC + 离线编译诊断；`classifyGraph()` 分派、`addNode/connect` 门禁放开；新增 `MGRAPH-P2-SUMMARY` 自检；`verify_material_graph_p2.py` | `pbr.frag` hook（默认 0）、`GpuMaterialPage` 112→256 B 四处同步、`PipelineKey{kw,graph}` + `createdList()` + `watchShaderFiles()`、`.vmat` v2 + `resolveMaterial()` 读 version、AssetC 烘焙、CMake 资产目录 |
+> | **明确不碰** | `pbr.frag`、`common.glsl`、`GpuMaterialPage`、`Bindless.*`、`VariantPipelines.*`、`ShaderKeywords.*`、`CMakeLists.txt`、`FeatureRegistry.*` | — |
+> | 验收证据 | 全目标构建 `BUILD_RC=0`、CTest 8/8、五项静态闸门、P0/P1 零回归、新自检与专项、**185 个 `.spv` 哈希与基线逐位一致（0 变化）** | 上述全部 + 像素 A/B 证据 + 零 validation error；因改 `pbr.frag` 触发横切，需 `--all` 196 例授权或明确接受定点证据替代 |
+> | 可独立提交 | 是 | 否（依赖 Unit-1） |
+>
+> **动代码前必须拍板的四个决策**（#537 复核补入 ⓪，它最早发生）：
+>
+> - **⓪ 是否允许 P2 改动 P1 已钉死的判据/自检断言**（**最先拍板，Unit-1 阶段就会撞上**）。D6 指出放开运算节点会让 `MaterialGraphEdit.cpp:369-385` 两条自检（`classify is always FoldToParams in P1` / `classify still FoldToParams even for non-foldable input`）与 `verify_material_graph_p1.py` B3 判据转红，于是「同步改判据」看起来是唯一解。但这与仓库既有纪律「**不改既有 `verify_*.py` 判据/阈值、`DEFAULT` 恒 196**」直接冲突，也不是纯粹的脚本 bug 修正（P1 判据是刻意钉死 P1 契约的）。可选路径：(a) **推荐** —— P1 的既有判据与自检断言一字不改，把 P2 的运算节点能力做成 `MYVK_MATERIAL_GRAPH_P2=1` opt-in；默认路径仍只开放 5 个可折叠常量节点，P1 的门禁/断言/专项全部继续 PASS，P2 新行为由 `verify_material_graph_p2.py` 单独覆盖；(b) 明确授权修改 P1 自检与 B3 判据，并把 `MGRAPH-P1-SUMMARY pass=49` / `MGRAPHP1-TOTAL pass=57` 这两个已发布数字同步改口径（会动 P0/P1 交付文档与日志的历史结论）。**不选 (b) 就不要动 P1 任何既有判据。**
+> - ① `--all` 196 例是否授权（Unit-2 改 `pbr.frag` 后按纪律不能擅自跑；不授权则用 `--explain` 干跑 + 定点单跑 + 专项 + CTest + 五项静态闸门 + runner self-test 作为证据）。
+> - ② `GpuMaterialPage` 是否扩容到 256 B（二进制布局变更，影响全部 bindless 材质，需 C++/GLSL/buffer size/static_assert 四处同步）。
+> - ③ P2 是一次性交 Unit-1+Unit-2，还是分两个提交单元（**推荐后者**，Unit-1 可独立验证、独立提交、独立回滚）。
+
+> **阶段 B 决策记录（2026-11-24 · 用户「按推荐的执行顺序完成」授权）**
+>
+> | 决策 | 拍板结果 | 落地边界 |
+> | --- | --- | --- |
+> | **⓪** | **(a) opt-in，不改 P1 判据** | P2 运算节点仅由 `MYVK_MATERIAL_GRAPH_P2=1` 开启；`addNode()/connect()` 的 P1 默认门禁与 `MaterialGraphEdit.cpp:369-385` 两条自检、`verify_material_graph_p1.py` B3 判据**一字不改**。P2 新增独立 `addNodeP2()/connectP2()` 与 `classifyGraph()` 分派，默认仍只开放 5 个可折叠常量节点。 |
+> | **①** | **不授权 `--all` 196** | 用 `--explain` 干跑、定点单跑、专项、CTest 8/8、五项静态闸门、runner self-test 与 185 个 `.spv` 哈希零变化作为证据；Unit-2 改 `pbr.frag` 前不碰全量。 |
+> | **②** | **`GpuMaterialPage` 不扩容** | 本轮完全不碰 `Bindless.*` / `GpuMaterialPage` 112 B 布局；256 B 留到 Unit-2 单独评估并四处同步。 |
+> | **③** | **拆两个提交单元** | 只交 **Unit-1（零渲染风险离线侧）**，可独立构建/验证/提交/回滚；**D（全量回归授权门）与 E（Unit-2 运行时绑定）一律不动**。 |
+>
+> 以上四项的推荐选项即本轮执行契约；C 阶段任何实现若需要改 P1 既有判据、扩容页表、动 `pbr.frag` 或跑 `--all`，都视为越界，必须先回到本表重新拍板。
 
 ### P3 · 发布与变体治理（规模 M）
 
