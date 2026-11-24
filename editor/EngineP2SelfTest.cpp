@@ -7,6 +7,7 @@
 #include "core/Logger.h"
 #include "i18n/Plural.h"
 #include "material/MaterialGraph.h"
+#include "material/MaterialGraphCompile.h"
 #include "material/MaterialGraphEdit.h"
 #include "nav/RVO.h"
 #include "net/Net.h"
@@ -43,6 +44,9 @@ int runEngineP2SelfTest() {
     // P1 的编辑态 / 分类 / .vmat 写回自检。与 P0 同样并入既有 P2，
     // 不 ++modules、输出 MGRAPH-P1-SUMMARY（不带 "-TOTAL"）。
     failures += materialgraph::runMaterialGraphEditSelfTest();
+    // P2 / Unit-1 的 L3 优化器与 GLSL 生成自检。同样并入既有 P2：
+    // 不 ++modules、输出 MGRAPH-P2-SUMMARY（不带 "-TOTAL"）。
+    failures += materialgraph::runMaterialGraphCompileSelfTest();
     // P1 撤销命令自检同样并入 P2，不 ++modules、输出 MGEDIT-SUMMARY。
     failures += editor::runMaterialGraphEditCommandSelfTest();
 

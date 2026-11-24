@@ -686,6 +686,9 @@ ALLOW_EXACT = {
     # test= 指向 DEFAULT，而专项按纪律不进 196 例）。
     "MYVK_MATERIAL_GRAPH",
     "MYVK_MATGRAPH_P1_AUTO",
+    # 材质编辑器 P2 / Unit-1 的 opt-in 运算节点开关：不是用户可配置项，
+    # 正式入口是面板开关；专项脚本以新进程设 env=1 覆盖分派路径。
+    "MYVK_MATERIAL_GRAPH_P2",
     # P1-② 单一 profile 的内部路径重定向。engine/ui 不能反向 include
     # editor/，所以由 SettingsRegistry 注入 env；用户的入口是 `--profile`，
     # 这个变量本身不是可配置项，不该出现在 Preferences 里。

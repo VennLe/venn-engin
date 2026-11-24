@@ -3083,6 +3083,14 @@ TRIGGERS = {
         "editor/MaterialGraphEditCommand.*",
         "tools/verify_material_graph_p1.py",
     ],
+    # ---- 材质编辑器 P2 / Unit-1：L3 优化器 + GLSL 生成（2026-11-24）----
+    # 只登记 Unit-1 独有新文件：MaterialGraphEdit.* / EngineP2SelfTest.cpp
+    # 已由 P1 与其它用例登记，重复登记会破坏 check_regression_map 的
+    # 「期望 affected 集合精确相等」断言。专项按纪律不进 196 例 DEFAULT。
+    "verify_material_graph_p2": [
+        "engine/material/MaterialGraphCompile.*",
+        "tools/verify_material_graph_p2.py",
+    ],
     # ---- #318：曲线编辑器 ----
     # 登记五类**非横切**的实现主体：
     #   · `editor/CurveEditorPanel.*` 面板本体（画布 / 手势 / 注入脚本）

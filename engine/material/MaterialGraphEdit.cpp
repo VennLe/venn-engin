@@ -1,5 +1,6 @@
 #include "material/MaterialGraphEdit.h"
 
+#include "material/MaterialGraphCompile.h"
 #include "material/MaterialGraphVmatIo.h"
 
 #include <nlohmann/json.hpp>
@@ -72,10 +73,11 @@ const char* compilePathName(MGCompilePath p) {
 }
 
 MGCompilePath classifyGraph(const MaterialGraph& g) {
-    (void)g;
-    // P1 契约：恒返回 FoldToParams。P2 在这里接优化器，按「是否全为
-    // 可折叠节点」决定走快回路还是生成 GLSL。此处不偷偷改成条件返回，
-    // 否则 P1 就不再是「零 shader 风险」了。
+    // P2（决策⓪a）：运算节点能力只由 MYVK_MATERIAL_GRAPH_P2=1 opt-in。
+    // 默认路径一行不改，仍是 P1 的「零 shader 风险」契约 ——
+    // P1 自检的两条断言与 verify_material_graph_p1.py B3 判据继续 PASS。
+    if (materialGraphP2Enabled())
+        return classifyGraphP2(g);
     return MGCompilePath::FoldToParams;
 }
 
