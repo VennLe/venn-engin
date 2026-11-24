@@ -2301,7 +2301,7 @@ void EditorApp::onInit() {
     // #312 UI 编辑器（同上）
     m_uiEditor = std::make_unique<UiEditorWindow>(*m_ctx);
     // 材质编辑器 P0：只读资产编辑器外壳（不持有 Renderer / 场景指针）。
-    m_assetHost = std::make_unique<AssetEditorHost>();
+    m_assetHost = std::make_unique<AssetEditorHost>(*m_ctx);
     // R6 曲线编辑器（同上）。它不持 Renderer：画布是 ImGui 自绘，
     // 与渲染器无关 —— 这也是它能被单独自动化起来的原因。
     m_curveEditor = std::make_unique<CurveEditorPanel>(*m_ctx);
@@ -6087,10 +6087,16 @@ void EditorApp::handleShortcuts() {
             // Ctrl+Shift+S = 另存为（弹原生对话框）；Ctrl+S = 存回当前路径。
             // 两者必须互斥 —— 原来 Ctrl+S 没排除 Shift，按 Ctrl+Shift+S 会
             // 先悄悄存一次旧路径，然后才弹框。
-            if (io.KeyShift)
+            if (io.KeyShift) {
                 m_toolbar->saveSceneAsDialog();
-            else
+            } else if (m_assetHost && m_assetHost->isOpen() &&
+                       m_assetHost->isDirty() && panelOpenRef("matgraph")) {
+                // P1：材质图有未保存编辑时，Ctrl+S 存的是 .vmat 资产，
+                // 不是场景。只在 dirty 时拦截，避免抢走常规存场景。
+                m_assetHost->save();
+            } else {
                 saveSceneNow();
+            }
         }
         // Ctrl+A = 全选。⚠ 只在**没有文本输入焦点**时算"选场景对象"：
         // 重命名实体 / 在控制台敲字时，Ctrl+A 必须是 ImGui 自己的"选中
@@ -11847,6 +11853,21 @@ void EditorApp::registerEditorCommands() {
         c.category = "Build";
         c.shortcut = "Ctrl+Shift+R";
         c.run = [this]() { reloadShaders(); };
+        reg.add(std::move(c));
+    }
+    {
+        // P1：命令面板入口与 ContentBrowser 双击走同一个
+        // requestMaterialGraph()，不另开旁路。
+        CommandDesc c;
+        c.id = "material.openGraphEditor";
+        c.label = "Material: Open Graph Editor";
+        c.category = "Material";
+        c.keywords = "material graph node vmat editor";
+        c.run = [this]() {
+            const int idx = panelIndexOf("matgraph");
+            if (idx >= 0) setPanelOpen(idx, true);
+            m_ctx->requestMaterialGraph("materials/crate.vmat");
+        };
         reg.add(std::move(c));
     }
 

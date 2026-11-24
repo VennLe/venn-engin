@@ -680,6 +680,12 @@ ALLOW_EXACT = {
     # 材质编辑器 P0 的 GUI 验收注入口：与 ContentBrowser 双击 .vmat
     # 走同一个 requestMaterialGraph()，不是用户可配置项，不进 Preferences。
     "MYVK_MATGRAPH_OPEN",
+    # 材质编辑器 P1 的 opt-in 编辑开关与 GUI 验收注入口。两者都不是
+    # 用户可配置项，正式入口是面板里的「Enable editing」复选框与
+    # ContentBrowser 双击，故走白名单而非 FEATURES 离线表（E 组要求
+    # test= 指向 DEFAULT，而专项按纪律不进 196 例）。
+    "MYVK_MATERIAL_GRAPH",
+    "MYVK_MATGRAPH_P1_AUTO",
     # P1-② 单一 profile 的内部路径重定向。engine/ui 不能反向 include
     # editor/，所以由 SettingsRegistry 注入 env；用户的入口是 `--profile`，
     # 这个变量本身不是可配置项，不该出现在 Preferences 里。

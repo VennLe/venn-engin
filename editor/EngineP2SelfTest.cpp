@@ -1,4 +1,5 @@
 #include "EngineP2SelfTest.h"
+#include "MaterialGraphEditCommand.h"
 
 #include "audio/Dsp.h"
 #include "core/InputMap.h"
@@ -6,6 +7,7 @@
 #include "core/Logger.h"
 #include "i18n/Plural.h"
 #include "material/MaterialGraph.h"
+#include "material/MaterialGraphEdit.h"
 #include "nav/RVO.h"
 #include "net/Net.h"
 #include "net/Replication.h"
@@ -38,6 +40,11 @@ int runEngineP2SelfTest() {
     // ^[A-Z0-9]+-TOTAL 恰好 10 行是另一条硬断言）。这里与
     // #W-OPTICS / #W-FLOOD 并入 WATER 模块是同一种做法。
     failures += materialgraph::runMaterialGraphSelfTest();
+    // P1 的编辑态 / 分类 / .vmat 写回自检。与 P0 同样并入既有 P2，
+    // 不 ++modules、输出 MGRAPH-P1-SUMMARY（不带 "-TOTAL"）。
+    failures += materialgraph::runMaterialGraphEditSelfTest();
+    // P1 撤销命令自检同样并入 P2，不 ++modules、输出 MGEDIT-SUMMARY。
+    failures += editor::runMaterialGraphEditCommandSelfTest();
 
     std::printf("P2-TOTAL fail=%d modules=%d\n", failures, modules);
     VK_LOG_INFO("P2-SELFTEST end fail=%d modules=%d", failures, modules);

@@ -495,9 +495,15 @@ Editor Ctrl+S
 
 **做什么**：节点增删连线、框选/复制/自动排布/注释框、`MaterialGraphEditCommand` 撤销、`Material::Params` 写回、预览球、A/B 对比、i18n + 字体图集、命令面板与 4 条 Agent 命令、`MYVK_MATERIAL_GRAPH` 特性开关登记。
 
-**关键约束**：此期 `classify()` 恒返回 `FoldToParams`，即**所有图最终都退化成参数**，P0/P1 不产生任何 `.spv`。这样 E24 的「参数化够用」结论仍然成立，而编辑体验已经完整。
+> **P1 落地校正（2026-11-24，本文初稿 4 处与实装不符，已按仓库真实约束收窄）**：
+> 1. **预览球不是离屏 RT**：`Renderer::m_previewTarget` 是全局单例且与 `CharacterWindow` 互抢，MDI 开启时 `recordOffscreenTarget()` 整体跳过。实装改为**纯 CPU 双圆 A/B 色块**（`ImGui` draw list 画 `baseColor` 圆 + metallic/roughness 调制高光环），P2 再谈真材质球。
+> 2. **不动 `FeatureRegistry.cpp`**：它属于 `GLOBAL_GLOBS`，一改触发全量 196 例。`MYVK_MATERIAL_GRAPH` 实装走「面板 `Enable editing` 开关 + `check_feature_surface.py` 裸 env 白名单」，刻意不登记进特性注册表；§9 第 4 行同理只做白名单登记。
+> 3. **专项不进 196 例 DEFAULT**：沿用 P0 与 `verify_cutscene_wizard`/`verify_grass_gpu`/`verify_water_flood` 纪律，`verify_material_graph_p0/p1/p2` 只在 `TRIGGERS` 登记影响面，不递增 `DEFAULT`、`check_component_schema.py:184` 的 196 基线不动；§9 第 3 行「196 基线 +3」不适用。
+> 4. **`.vmat` 格式保持 v1**：写回以原文档为基准、只覆盖 13 槽，保留 `type/version/id/library` 及所有未知 key；`.vmat` v2 的 `graph` 引用是 P2 的事，P1 不新增 `.mg.json`。
 
-**验收**：`verify_material_graph_p1.py` 扩 A~E；Undo/Redo 逐位还原、连续拖动合并、digest 不变时不重算；`verify_i18n_coverage.py` / `check_font_coverage.py` / `check_feature_surface.py` 全绿。
+**关键约束**：此期 `classify()` 恒返回 `FoldToParams`，即**所有图最终都退化成参数**，P0/P1 不产生任何 `.spv`。这样 E24 的「参数化够用」结论仍然成立，而编辑体验已经完整。P1 节点库只开放 `ConstScalar/Vec3/Color/String/Bool` 五个可折叠常量节点，`Add/Mul/Lerp/Fresnel/Noise/TextureSample/VertexOffset` 标 `(P2)`/`(P4)` 且禁止添加。
+
+**验收**：`verify_material_graph_p1.py` 扩 A~E（实装 `MGRAPHP1-TOTAL pass=57 fail=0`）；Undo/Redo 逐位还原、连续拖动合并、digest 不变时不重算；`verify_i18n_coverage.py` / `check_font_coverage.py` / `check_feature_surface.py` 全绿。
 
 ### P2 · 代码生成 + 稀疏编译（规模 L，本方案的真正分水岭）
 
@@ -530,8 +536,8 @@ Editor Ctrl+S
 | --- | --- |
 | 新增 `engine/material/*`、`editor/MaterialGraph*`、`editor/AssetEditorHost.*`、`editor/GraphCanvas.*` | `tools/run_regression.py` `TRIGGERS`(L1667) 加 `verify_material_graph_p0/p1/p2` → 新文件路径；`check_regression_map.py` fixtures 补条目，否则 A/C 组红 |
 | 新增 `engine/render/*` 文件（如 `MaterialCompiler` 放在 render 下） | `RENDER_MODULES`(L1602) 或 `GLOBAL_GLOBS`(L1542) 登记，否则 F 组报漏登记；**建议放 `engine/material/` 避开横切** |
-| 新增 3 个 `verify_*.py` | `DEFAULT`(L123，现 196 例) + `TRIGGERS`；收尾行必须打 `OK_RE` 认得的「结果: PASS」；同步 `tools/check_component_schema.py:184` 的 **196 基线 +3**；`check_feature_surface.py` E 组 `test=` 指向 DEFAULT |
-| 新增 `MYVK_MATERIAL_GRAPH*` | `engine/render/FeatureRegistry.*` 登记 + `check_feature_surface.py` C/D 组（裸 env 白名单） |
+| 新增 3 个 `verify_*.py` | `TRIGGERS` 登记独有新文件（**P1 落地校正**：专项不进 `DEFAULT`，196 基线不动、不做「+3」；收尾行仍须打 `OK_RE` 认得的「结果: PASS」）。横切文件重复登记会破坏 `check_regression_map` 的「期望 affected 集合精确相等」 |
+| 新增 `MYVK_MATERIAL_GRAPH*` | `check_feature_surface.py` 裸 env 白名单（D 组）+ 面板 `Enable editing` 开关。**P1 落地校正**：刻意不动 `engine/render/FeatureRegistry.*`——它在 `GLOBAL_GLOBS`，登记会触发全量 196 例 |
 | 新增中文词条 | `engine/i18n/ZhTable.cpp` → `tools/gen_sdf_atlas.py` 重生成 `assets/ui/fonts/noto_sc_sdf.{png,json}` → **同步 `build/bin/assets/ui/fonts/`** → `check_font_coverage.py` / `verify_i18n_coverage.py` |
 | 改 `assets/shaders/pbr.frag` / `common.glsl` | ⚠ 二者在 `GLOBAL_GLOBS`，**一改触发全量 196 例**。hook 应一次性加好、默认 `#if` 关闭，避免多次全量 |
 | 新增 `assets/shaders/material_graph.glsl` | `CMakeLists.txt:565-584` 的 `SHADER_GLSL_SOURCES`/`SHADER_INCLUDES` 是 `CONFIGURE_DEPENDS GLOB`，**自动纳入，无需改 CMake**；但要注册进 `Renderer::watchShaderFiles()` 的依赖 |

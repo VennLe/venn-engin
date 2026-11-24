@@ -1,6 +1,7 @@
 #include "GraphCanvas.h"
 
 #include "DebugRects.h"
+#include "Localization.h"
 
 #include <imgui.h>
 
@@ -28,6 +29,9 @@ const ImU32 kValue   = IM_COL32(158, 198, 238, 255);
 const ImU32 kLink    = IM_COL32(130, 178, 226, 255);
 const ImU32 kPort    = IM_COL32(196, 214, 240, 255);
 const ImU32 kOutput  = IM_COL32(232, 178, 108, 255);
+const ImU32 kComment = IM_COL32(88, 74, 52, 90);
+const ImU32 kBox     = IM_COL32(120, 180, 240, 255);
+const ImU32 kPending = IM_COL32(232, 178, 108, 255);
 
 std::string tagIndex(const char* prefix, int i) {
     char buf[64];
@@ -35,23 +39,56 @@ std::string tagIndex(const char* prefix, int i) {
     return std::string(buf);
 }
 
+bool selected(const std::vector<std::uint32_t>& sel, std::uint32_t id) {
+    return std::find(sel.begin(), sel.end(), id) != sel.end();
+}
+
 }  // namespace
 
 void GraphCanvas::clear() {
     m_nodes.clear();
     m_edges.clear();
+    m_comments.clear();
+    m_selection.clear();
     m_selected = -1;
     m_hover = -1;
     m_fitOnce = false;
+    m_dragNode = -1;
+    m_boxSelect = false;
+    m_linkFromNode = -1;
 }
 
 void GraphCanvas::setGraph(std::vector<GraphCanvasNode> nodes,
                            std::vector<GraphCanvasEdge> edges) {
     m_nodes = std::move(nodes);
     m_edges = std::move(edges);
+    m_comments.clear();
+    m_selection.clear();
     m_selected = -1;
     m_hover = -1;
     m_fitOnce = false;
+}
+
+void GraphCanvas::applyGraph(const std::vector<GraphCanvasNode>& nodes,
+                             const std::vector<GraphCanvasEdge>& edges) {
+    // 保留选中态：按 id 重新映射，不重置 pan/zoom。
+    m_nodes = nodes;
+    m_edges = edges;
+    m_selected = -1;
+    for (std::size_t i = 0; i < m_nodes.size(); ++i)
+        if (!m_selection.empty() && m_nodes[i].id == m_selection.front())
+            m_selected = static_cast<int>(i);
+    m_dragNode = -1;
+    m_boxSelect = false;
+}
+
+void GraphCanvas::setSelection(const std::vector<std::uint32_t>& ids) {
+    m_selection = ids;
+    m_selected = -1;
+    if (!ids.empty()) {
+        for (std::size_t i = 0; i < m_nodes.size(); ++i)
+            if (m_nodes[i].id == ids.front()) { m_selected = static_cast<int>(i); break; }
+    }
 }
 
 ImVec2 GraphCanvas::toScreen(const ImVec2& origin, const ImVec2& p) const {
@@ -93,19 +130,168 @@ GraphCanvas::Layout GraphCanvas::layoutOf(const ImVec2& origin,
     return l;
 }
 
+bool GraphCanvas::hitPort(const ImVec2& origin,
+                          const std::vector<Layout>& layouts,
+                          const ImVec2& screen, int& nodeIdx,
+                          std::uint32_t& port, bool& isOutput) const {
+    (void)origin;
+    const float r = kPortRadius * m_zoom + 5.0f;
+    for (int i = static_cast<int>(layouts.size()) - 1; i >= 0; --i) {
+        const Layout& l = layouts[i];
+        for (std::size_t p = 0; p < l.inPts.size(); ++p) {
+            const ImVec2& q = l.inPts[p];
+            if (std::fabs(screen.x - q.x) <= r && std::fabs(screen.y - q.y) <= r) {
+                nodeIdx = i; port = static_cast<std::uint32_t>(p);
+                isOutput = false; return true;
+            }
+        }
+        for (std::size_t p = 0; p < l.outPts.size(); ++p) {
+            const ImVec2& q = l.outPts[p];
+            if (std::fabs(screen.x - q.x) <= r && std::fabs(screen.y - q.y) <= r) {
+                nodeIdx = i; port = static_cast<std::uint32_t>(p);
+                isOutput = true; return true;
+            }
+        }
+    }
+    return false;
+}
+
 void GraphCanvas::fit() {
     if (m_nodes.empty()) return;
-    float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+    float minX = 1e9f, minY = 1e9f;
     for (const GraphCanvasNode& n : m_nodes) {
         minX = std::min(minX, n.pos.x);
         minY = std::min(minY, n.pos.y);
-        maxX = std::max(maxX, n.pos.x + kNodeW);
-        maxY = std::max(maxY, n.pos.y + nodeHeight(n));
     }
     m_zoom = 1.0f;
     m_pan = ImVec2(-minX + 24.0f, -minY + 24.0f);
-    (void)maxX; (void)maxY;
     m_fitOnce = true;
+}
+
+// ------------------------------------------------------------
+// 编辑态输入：多选 / 框选 / 拖动 / 端口连线 / 右键菜单
+// ------------------------------------------------------------
+void GraphCanvas::drawEditableInput(const ImVec2& origin,
+                                    const ImVec2& itemMin,
+                                    const ImVec2& itemMax,
+                                    const std::vector<Layout>& layouts) {
+    ImGuiIO& io = ImGui::GetIO();
+    (void)itemMin; (void)itemMax;
+
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+        int pi = -1;
+        std::uint32_t pp = 0;
+        bool isOut = false;
+        const bool onPort = hitPort(origin, layouts, io.MousePos, pi, pp, isOut);
+
+        if (onPort && isOut) {
+            m_linkFromNode = pi;
+            m_linkFromPort = pp;
+        } else if (onPort && !isOut && m_linkFromNode >= 0) {
+            if (m_linkFromNode != pi && m_cb.onConnect)
+                m_cb.onConnect(m_nodes[m_linkFromNode].id, m_linkFromPort,
+                               m_nodes[pi].id, pp);
+            m_linkFromNode = -1;
+        } else if (m_hover >= 0) {
+            const std::uint32_t id = m_nodes[m_hover].id;
+            if (io.KeyCtrl) {
+                auto it = std::find(m_selection.begin(), m_selection.end(), id);
+                if (it != m_selection.end()) m_selection.erase(it);
+                else m_selection.push_back(id);
+            } else if (!selected(m_selection, id)) {
+                m_selection.assign(1, id);
+            }
+            m_selected = m_hover;
+            m_dragNode = m_hover;
+            m_dragOffset = ImVec2(
+                io.MousePos.x - layouts[m_hover].min.x,
+                io.MousePos.y - layouts[m_hover].min.y);
+            m_dragMoved = false;
+            if (m_cb.onSelection) m_cb.onSelection(m_selection);
+        } else {
+            m_selection.clear();
+            m_selected = -1;
+            m_linkFromNode = -1;
+            m_boxSelect = true;
+            m_boxStart = io.MousePos;
+            m_boxEnd = io.MousePos;
+            if (m_cb.onSelection) m_cb.onSelection(m_selection);
+        }
+    }
+
+    if (ImGui::IsItemActive()) {
+        if (m_dragNode >= 0) {
+            // 用 IsItemActive 而不是 IsMouseDragging：拖到画布外时前者
+            // 仍然成立，后者会中途断开（节点卡在边界上）。
+            const ImVec2 p = toCanvas(origin,
+                ImVec2(io.MousePos.x - m_dragOffset.x,
+                       io.MousePos.y - m_dragOffset.y));
+            const glm::vec2 old = m_nodes[m_dragNode].pos;
+            if (std::fabs(p.x - old.x) > 0.01f ||
+                std::fabs(p.y - old.y) > 0.01f) {
+                m_nodes[m_dragNode].pos = glm::vec2(p.x, p.y);
+                m_dragMoved = true;
+            }
+        } else if (m_boxSelect) {
+            m_boxEnd = io.MousePos;
+        }
+    }
+
+    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        if (m_dragNode >= 0 && m_dragMoved && m_cb.onNodeMove) {
+            const GraphCanvasNode& n = m_nodes[m_dragNode];
+            m_cb.onNodeMove(n.id, n.pos);
+        }
+        if (m_boxSelect) {
+            const float x0 = std::min(m_boxStart.x, m_boxEnd.x);
+            const float y0 = std::min(m_boxStart.y, m_boxEnd.y);
+            const float x1 = std::max(m_boxStart.x, m_boxEnd.x);
+            const float y1 = std::max(m_boxStart.y, m_boxEnd.y);
+            m_selection.clear();
+            if (x1 - x0 > 3.0f || y1 - y0 > 3.0f) {
+                for (std::size_t i = 0; i < layouts.size(); ++i) {
+                    const Layout& l = layouts[i];
+                    if (l.min.x <= x1 && l.max.x >= x0 &&
+                        l.min.y <= y1 && l.max.y >= y0)
+                        m_selection.push_back(m_nodes[i].id);
+                }
+            }
+            m_selected = m_selection.empty() ? -1
+                       : nodeIndexById(m_selection.front());
+            if (m_cb.onSelection) m_cb.onSelection(m_selection);
+        }
+        m_dragNode = -1;
+        m_dragMoved = false;
+        m_boxSelect = false;
+    }
+
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        m_contextPos = toCanvas(origin, io.MousePos);
+        ImGui::OpenPopup("##mg_canvas_ctx");
+    }
+}
+
+void GraphCanvas::drawContextMenu(const ImVec2& origin) {
+    (void)origin;
+    if (!ImGui::BeginPopup("##mg_canvas_ctx")) return;
+    if (ImGui::BeginMenu(TR("Add node"))) {
+        for (const GraphCanvasPaletteItem& item : m_palette)
+            if (ImGui::MenuItem(item.label.c_str()) && m_cb.onAddNode)
+                m_cb.onAddNode(item.key, glm::vec2(m_contextPos.x,
+                                                   m_contextPos.y));
+        ImGui::EndMenu();
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem(TR("Delete selection")) && m_cb.onAction)
+        m_cb.onAction(GraphCanvasAction::DeleteSelection);
+    if (ImGui::MenuItem(TR("Duplicate selection")) && m_cb.onAction)
+        m_cb.onAction(GraphCanvasAction::DuplicateSelection);
+    ImGui::Separator();
+    if (ImGui::MenuItem(TR("Auto layout")) && m_cb.onAction)
+        m_cb.onAction(GraphCanvasAction::AutoLayout);
+    if (ImGui::MenuItem(TR("Reset view")) && m_cb.onAction)
+        m_cb.onAction(GraphCanvasAction::ResetView);
+    ImGui::EndPopup();
 }
 
 void GraphCanvas::draw(const char* canvasId, const ImVec2& size) {
@@ -127,7 +313,6 @@ void GraphCanvas::draw(const char* canvasId, const ImVec2& size) {
                         ImVec2(origin.x + size.x, origin.y + y), kGrid);
     }
 
-    // 只读画布：只接收缩放/平移/点选，不接收任何编辑手势。
     ImGui::InvisibleButton(
         canvasId, size,
         ImGuiButtonFlags_MouseButtonLeft |
@@ -158,7 +343,6 @@ void GraphCanvas::draw(const char* canvasId, const ImVec2& size) {
     for (const GraphCanvasNode& n : m_nodes)
         layouts.push_back(layoutOf(origin, n));
 
-    // 命中测试（只读：只改选中态，不改图）。
     m_hover = -1;
     if (hovered) {
         for (int i = static_cast<int>(layouts.size()) - 1; i >= 0; --i) {
@@ -170,12 +354,24 @@ void GraphCanvas::draw(const char* canvasId, const ImVec2& size) {
             }
         }
     }
-    if (hovered && ImGui::IsItemClicked(ImGuiMouseButton_Left))
+
+    if (m_editable) {
+        drawEditableInput(origin, itemMin, itemMax, layouts);
+    } else if (hovered && ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+        // P0 只读分支逐行保持原样：单选、不进撤销、不回调。
         m_selected = m_hover;
+    }
 
     dl->PushClipRect(itemMin, itemMax, true);
 
-    // 连线：三次贝塞尔，控制点沿水平方向推开。
+    // 注释框（纯视觉，画在最底层）
+    for (const GraphCanvasComment& c : m_comments) {
+        const ImVec2 a = toScreen(origin, ImVec2(c.pos.x, c.pos.y));
+        const ImVec2 b(a.x + c.size.x * m_zoom, a.y + c.size.y * m_zoom);
+        dl->AddRectFilled(a, b, kComment, 4.0f);
+        dl->AddText(ImVec2(a.x + 8.0f, a.y + 6.0f), kValue, c.text.c_str());
+    }
+
     for (const GraphCanvasEdge& e : m_edges) {
         const int fi = nodeIndexById(e.from);
         const int ti = nodeIndexById(e.to);
@@ -192,17 +388,26 @@ void GraphCanvas::draw(const char* canvasId, const ImVec2& size) {
                            kLink, 1.8f * m_zoom);
     }
 
+    // 正在拖的连线预览
+    if (m_editable && m_linkFromNode >= 0 &&
+        m_linkFromNode < static_cast<int>(layouts.size()) &&
+        m_linkFromPort < layouts[m_linkFromNode].outPts.size()) {
+        dl->AddLine(layouts[m_linkFromNode].outPts[m_linkFromPort],
+                    io.MousePos, kPending, 2.0f);
+    }
+
     int portTag = 0;
     bool firstNodeTagged = false;
     bool firstPortTagged = false;
     for (std::size_t i = 0; i < m_nodes.size(); ++i) {
         const GraphCanvasNode& n = m_nodes[i];
         const Layout& l = layouts[i];
-        const bool selected = (static_cast<int>(i) == m_selected);
+        const bool isSel = m_editable ? selected(m_selection, n.id)
+                                     : (static_cast<int>(i) == m_selected);
         dl->AddRectFilled(l.min, l.max,
-                          selected ? kNodeSel : kNodeBg, 6.0f * m_zoom);
+                          isSel ? kNodeSel : kNodeBg, 6.0f * m_zoom);
         dl->AddRect(l.min, l.max, kNodeEdge, 6.0f * m_zoom, 0,
-                    selected ? 2.2f : 1.2f);
+                    isSel ? 2.2f : 1.2f);
 
         if (m_zoom > 0.5f) {
             dl->AddText(ImVec2(l.min.x + 9.0f, l.min.y + 6.0f),
@@ -249,6 +454,18 @@ void GraphCanvas::draw(const char* canvasId, const ImVec2& size) {
         }
     }
     dl->PopClipRect();
+
+    if (m_editable) {
+        if (m_boxSelect) {
+            ImGui::GetWindowDrawList()->AddRect(
+                ImVec2(std::min(m_boxStart.x, m_boxEnd.x),
+                       std::min(m_boxStart.y, m_boxEnd.y)),
+                ImVec2(std::max(m_boxStart.x, m_boxEnd.x),
+                       std::max(m_boxStart.y, m_boxEnd.y)),
+                kBox, 0.0f, 0, 1.5f);
+        }
+        drawContextMenu(origin);
+    }
 }
 
 }  // namespace editor

@@ -27,6 +27,8 @@
 #include "core/CrashHandler.h"
 #include "core/Dpi.h"        // P0：逻辑/物理像素换算
 #include "core/Logger.h"
+#include "material/MaterialGraph.h"      // P1：材质图 IR
+#include "material/MaterialGraphEdit.h"  // P1：classify / fold
 #include "ui/DebugRects.h"   // P0：控件几何契约（widget.* 查询面）
 #include "core/Version.h"
 #include "rhi/DeviceLoss.h"
@@ -44,6 +46,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -1534,12 +1539,176 @@ void registerSchemaCommands() {
     }
 }
 
+// ============================================================
+// P1 材质节点图：4 条 Agent 命令
+//
+// 权限按设计方案 §2.1：open / compile 为 Write，digest / list 为 Read。
+// ⚠ P1 的 classify() 恒返回 FoldToParams，所以 compile 这一期**不会**
+//   真的编译任何 .spv；它返回 needsCompile=false 与快回路 digest。
+//   permission 仍写 Write，是因为 P2 接上稀疏编译后这条命令会真的
+//   触发磁盘写入，契约提前留好，避免届时改权限造成调用方不兼容。
+// ============================================================
+namespace {
+
+std::string readVmatText(const std::string& rel, std::string& used) {
+    namespace fs = std::filesystem;
+    const std::string candidates[] = {
+        rel, "assets/" + rel, "../" + rel, "../assets/" + rel,
+    };
+    for (const std::string& p : candidates) {
+        std::error_code ec;
+        if (!fs::is_regular_file(p, ec)) continue;
+        std::ifstream f(p, std::ios::binary);
+        if (!f) continue;
+        std::ostringstream ss;
+        ss << f.rdbuf();
+        used = p;
+        return ss.str();
+    }
+    used.clear();
+    return std::string();
+}
+
+}  // namespace
+
+void registerMaterialGraphCommands() {
+    auto& reg = EngineCommandRegistry::get();
+
+    // ------------------------------------------------ material.graph.list (Read)
+    {
+        auto c = base("material.graph.list", "Material",
+                      "List .vmat assets that can be opened in the graph editor.");
+        c.supportsDryRun = true;
+        c.run = [](const Json&, CmdContext&) -> CmdResult {
+            namespace fs = std::filesystem;
+            Json files = Json::array();
+            std::error_code ec;
+            const fs::path root("assets/materials");
+            if (fs::is_directory(root, ec)) {
+                std::vector<std::string> paths;
+                for (const auto& e : fs::recursive_directory_iterator(root, ec))
+                    if (e.is_regular_file() && e.path().extension() == ".vmat")
+                        paths.push_back(
+                            e.path().lexically_relative(root).generic_string());
+                std::sort(paths.begin(), paths.end());
+                for (const std::string& p : paths) files.push_back(p);
+            }
+            CmdResult r = CmdResult::success("material graph assets listed");
+            r.data["count"] = static_cast<int>(files.size());
+            r.data["files"] = std::move(files);
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ---------------------------------------------- material.graph.digest (Read)
+    {
+        auto c = base("material.graph.digest", "Material",
+                      "Fold a .vmat into the P1 graph IR and report its digest.");
+        c.params.push_back(param("path", "string", true,
+                                 "path relative to assets/, e.g. materials/crate.vmat"));
+        c.supportsDryRun = true;
+        c.run = [](const Json& p, CmdContext&) -> CmdResult {
+            if (!p.contains("path") || !p["path"].is_string())
+                return CmdResult::fail(CmdErrorCode::InvalidParams,
+                                       "path must be a string");
+            const std::string rel = p["path"].get<std::string>();
+            std::string used, text = readVmatText(rel, used);
+            if (text.empty())
+                return CmdResult::fail(CmdErrorCode::Unavailable,
+                                       "vmat not found: " + rel);
+            materialgraph::MaterialParamsView v;
+            if (!materialgraph::paramsFromVmatJson(text, v))
+                return CmdResult::fail(CmdErrorCode::Failed,
+                                       "not a material document: " + rel);
+            const materialgraph::MaterialGraph g =
+                materialgraph::graphFromParams(v, rel);
+            CmdResult r = CmdResult::success("digest computed");
+            r.data["path"] = rel;
+            r.data["digest"] = materialgraph::graphDigestHex(g);
+            r.data["nodes"] = static_cast<int>(g.nodes.size());
+            r.data["edges"] = static_cast<int>(g.edges.size());
+            r.data["valid"] = materialgraph::validateGraph(g).ok;
+            r.data["compilePath"] = materialgraph::compilePathName(
+                materialgraph::classifyGraph(g));
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // ------------------------------------------------ material.graph.open (Write)
+    {
+        auto c = base("material.graph.open", "Material",
+                      "Open a .vmat in the graph editor (same path as ContentBrowser double-click).");
+        c.permission = CmdPermission::Write;
+        c.undo = CmdUndo::NotUndoable;
+        c.supportsDryRun = true;
+        c.params.push_back(param("path", "string", true,
+                                 "path relative to assets/"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            if (!cx.ctx)
+                return CmdResult::fail(CmdErrorCode::Unavailable,
+                                       "no editor context");
+            if (!p.contains("path") || !p["path"].is_string())
+                return CmdResult::fail(CmdErrorCode::InvalidParams,
+                                       "path must be a string");
+            const std::string rel = p["path"].get<std::string>();
+            cx.ctx->requestMaterialGraph(rel);
+            CmdResult r = CmdResult::success("graph editor requested");
+            r.data["path"] = rel;
+            r.affected.push_back(rel);
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // --------------------------------------------- material.graph.compile (Write)
+    {
+        auto c = base("material.graph.compile", "Material",
+                      "P1 fast path: classify + fold to params. Never emits .spv in P1.");
+        c.permission = CmdPermission::Write;   // P2 会真的写 DDC / spv
+        c.supportsDryRun = true;
+        c.params.push_back(param("path", "string", true,
+                                 "path relative to assets/"));
+        c.run = [](const Json& p, CmdContext&) -> CmdResult {
+            if (!p.contains("path") || !p["path"].is_string())
+                return CmdResult::fail(CmdErrorCode::InvalidParams,
+                                       "path must be a string");
+            const std::string rel = p["path"].get<std::string>();
+            std::string used, text = readVmatText(rel, used);
+            if (text.empty())
+                return CmdResult::fail(CmdErrorCode::Unavailable,
+                                       "vmat not found: " + rel);
+            materialgraph::MaterialParamsView v;
+            if (!materialgraph::paramsFromVmatJson(text, v))
+                return CmdResult::fail(CmdErrorCode::Failed,
+                                       "not a material document: " + rel);
+            const materialgraph::MaterialGraph g =
+                materialgraph::graphFromParams(v, rel);
+            materialgraph::MaterialParamsView folded;
+            const bool ok = materialgraph::foldGraphToParams(g, folded);
+            CmdResult r = CmdResult::success(
+                ok ? "fast path: folded to params" : "graph not foldable");
+            r.data["path"] = rel;
+            r.data["compilePath"] = materialgraph::compilePathName(
+                materialgraph::classifyGraph(g));
+            r.data["needsCompile"] = false;      // P1 恒为快回路
+            r.data["spv"] = false;
+            r.data["foldable"] = ok;
+            r.data["digest"] = materialgraph::graphDigestHex(g);
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+}
+
 void registerBuiltinEngineCommands() {
     registerAgentCoreCommands();
     registerAgentImportCommands();
     registerWidgetGeometryCommands();
     registerLayoutCommands();
     registerSchemaCommands();
+    registerMaterialGraphCommands();
 }
 
 }  // namespace editor

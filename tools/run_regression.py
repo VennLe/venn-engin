@@ -3072,6 +3072,17 @@ TRIGGERS = {
         "editor/AssetEditorHost.*",
         "tools/verify_material_graph_p0.py",
     ],
+    # ---- 材质编辑器 P1：可编辑 + 快回路（2026-11-24）----
+    # 与 P0 同纪律：专项不进 196 例 DEFAULT，只登记**P1 独有新文件**。
+    # GraphCanvas / MaterialGraphPanel / AssetEditorHost 已由 P0 登记，
+    # EditorApp.cpp / AgentCommands.cpp / ZhTable.cpp 属横切或已登记，
+    # 重复登记会破坏 check_regression_map 的「期望 affected 精确相等」。
+    "verify_material_graph_p1": [
+        "engine/material/MaterialGraphEdit.*",
+        "engine/material/MaterialGraphVmatIo.*",
+        "editor/MaterialGraphEditCommand.*",
+        "tools/verify_material_graph_p1.py",
+    ],
     # ---- #318：曲线编辑器 ----
     # 登记五类**非横切**的实现主体：
     #   · `editor/CurveEditorPanel.*` 面板本体（画布 / 手势 / 注入脚本）

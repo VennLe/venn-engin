@@ -4453,6 +4453,23 @@ const Entry kZh[] = {
     {"Open a .vmat from the Content Browser", "从内容浏览器双击一个 .vmat 文件"},
     {"Valid", "通过"},
     {"Invalid", "未通过"},
+
+    // ---- 材质节点图 P1（2026-11-24）：可编辑 + 快回路 ----
+    // 已有词条（Editing / Duplicate / Delete / Save / Preview / Value /
+    // Reset view 等）刻意不重复登记，C 组会判重复 en 键。
+    {"Enable editing", "启用编辑"},
+    {"Read only", "只读"},
+    {"Add constant", "添加常量"},
+    {"Auto layout", "自动排布"},
+    {"Comment", "注释框"},
+    {"A/B", "A/B 对比"},
+    {"Node properties", "节点属性"},
+    {"Select a node to edit", "选中一个节点以编辑"},
+    {"Add node", "添加节点"},
+    {"Delete selection", "删除选中"},
+    {"Duplicate selection", "复制选中"},
+    // 纯数值读数：译文保持同一组占位符，F 组会逐项比对。
+    {"A: %.3f  B: %.3f", "A: %.3f  B: %.3f"},
 };
 
 // 跨 TU 拿不到 sizeof(kZh)（这里是不完整类型），所以长度单独导出。
