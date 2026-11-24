@@ -1,0 +1,30 @@
+{
+  "type": "material",
+  "version": 1,
+  "id": "data/tutorial_house/materials/cement",
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "doubleSided": false,
+  "normalScale": 0.0,
+  "ao": 1.0,
+  "alphaCutoff": 0.5,
+  "alphaMode": "opaque",
+  "shadingModel": "default",
+  "baseColor": [
+    0.91,
+    0.91,
+    0.91,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.95,
+  "albedo": {
+    "kind": "file",
+    "name": "cement_diff",
+    "path": "textures/materials/tutorial_house/cement_diff.png",
+    "srgb": true
+  }
+}

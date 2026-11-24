@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "generator": "tutorial house: stage 0 empty",
+  "camera": {
+    "target": [
+      0.0,
+      0.0,
+      1.15
+    ],
+    "yaw": 1.5707963267948966,
+    "pitch": 0.2847304385227122,
+    "distance": 8.54400374531753,
+    "fov": 55.0
+  },
+  "light": {
+    "direction": [
+      0.35,
+      0.55,
+      -0.76
+    ],
+    "color": [
+      1.0,
+      0.96,
+      0.89
+    ],
+    "intensity": 3.1,
+    "castsShadow": true,
+    "ambientScale": 1.0
+  },
+  "entities": []
+}

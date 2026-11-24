@@ -1,0 +1,758 @@
+{
+  "version": 1,
+  "generator": "tutorial house: final",
+  "camera": {
+    "target": [
+      0.0,
+      0.0,
+      1.15
+    ],
+    "yaw": 1.5707963267948966,
+    "pitch": 0.2847304385227122,
+    "distance": 8.54400374531753,
+    "fov": 55.0
+  },
+  "light": {
+    "direction": [
+      0.35,
+      0.55,
+      -0.76
+    ],
+    "color": [
+      1.0,
+      0.96,
+      0.89
+    ],
+    "intensity": 3.1,
+    "castsShadow": true,
+    "ambientScale": 1.0
+  },
+  "entities": [
+    {
+      "name": "Floor_Wood",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          -0.06
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          8.2,
+          6.2,
+          0.12
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "floor_wood"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/wood_floor.vmat",
+        "name": "data/tutorial_house/materials/wood_floor",
+        "id": "data/tutorial_house/materials/wood_floor"
+      }
+    },
+    {
+      "name": "Wall_Outer_Back",
+      "transform": {
+        "position": [
+          0.0,
+          3.05,
+          1.55
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          8.4,
+          0.3,
+          3.1
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_outer_back"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/cement.vmat",
+        "name": "data/tutorial_house/materials/cement",
+        "id": "data/tutorial_house/materials/cement"
+      }
+    },
+    {
+      "name": "Wall_Inner_Back",
+      "transform": {
+        "position": [
+          0.0,
+          2.86,
+          1.5
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          8.0,
+          0.06,
+          2.9
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_inner_back"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/white_plaster.vmat",
+        "name": "data/tutorial_house/materials/white_plaster",
+        "id": "data/tutorial_house/materials/white_plaster"
+      }
+    },
+    {
+      "name": "Wall_Outer_Left",
+      "transform": {
+        "position": [
+          -4.05,
+          0.0,
+          1.55
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.3,
+          6.4,
+          3.1
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_outer_left"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/cement.vmat",
+        "name": "data/tutorial_house/materials/cement",
+        "id": "data/tutorial_house/materials/cement"
+      }
+    },
+    {
+      "name": "Wall_Inner_Left",
+      "transform": {
+        "position": [
+          -3.88,
+          0.0,
+          1.5
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.06,
+          6.0,
+          2.9
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_inner_left"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/white_plaster.vmat",
+        "name": "data/tutorial_house/materials/white_plaster",
+        "id": "data/tutorial_house/materials/white_plaster"
+      }
+    },
+    {
+      "name": "Wall_Outer_Right",
+      "transform": {
+        "position": [
+          4.05,
+          0.0,
+          1.55
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.3,
+          6.4,
+          3.1
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_outer_right"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/cement.vmat",
+        "name": "data/tutorial_house/materials/cement",
+        "id": "data/tutorial_house/materials/cement"
+      }
+    },
+    {
+      "name": "Wall_Inner_Right",
+      "transform": {
+        "position": [
+          3.88,
+          0.0,
+          1.5
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.06,
+          6.0,
+          2.9
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_inner_right"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/white_plaster.vmat",
+        "name": "data/tutorial_house/materials/white_plaster",
+        "id": "data/tutorial_house/materials/white_plaster"
+      }
+    },
+    {
+      "name": "Table_Top_Marble",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.76
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.75,
+          0.75,
+          0.05
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cylinder",
+        "size": 1.0,
+        "name": "table_top_marble",
+        "segments": 48
+      },
+      "primitive": {
+        "kind": "cylinder",
+        "size": 1.0,
+        "segments": 48
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/marble.vmat",
+        "name": "data/tutorial_house/materials/marble",
+        "id": "data/tutorial_house/materials/marble"
+      }
+    },
+    {
+      "name": "Table_Pedestal_Marble",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.36
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.12,
+          0.12,
+          0.35
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cylinder",
+        "size": 1.0,
+        "name": "table_pedestal_marble",
+        "segments": 32
+      },
+      "primitive": {
+        "kind": "cylinder",
+        "size": 1.0,
+        "segments": 32
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/marble.vmat",
+        "name": "data/tutorial_house/materials/marble",
+        "id": "data/tutorial_house/materials/marble"
+      }
+    },
+    {
+      "name": "Table_Base_Marble",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.03
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.32,
+          0.32,
+          0.03
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cylinder",
+        "size": 1.0,
+        "name": "table_base_marble",
+        "segments": 32
+      },
+      "primitive": {
+        "kind": "cylinder",
+        "size": 1.0,
+        "segments": 32
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/marble.vmat",
+        "name": "data/tutorial_house/materials/marble",
+        "id": "data/tutorial_house/materials/marble"
+      }
+    },
+    {
+      "name": "Bench_A_Seat",
+      "transform": {
+        "position": [
+          -1.55,
+          0.0,
+          0.48
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.46,
+          2.4,
+          0.1
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "bench_a_seat"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/wood_bench.vmat",
+        "name": "data/tutorial_house/materials/wood_bench",
+        "id": "data/tutorial_house/materials/wood_bench"
+      }
+    },
+    {
+      "name": "Bench_A_Back",
+      "transform": {
+        "position": [
+          -1.82,
+          0.0,
+          0.78
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.08,
+          2.4,
+          0.46
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "bench_a_back"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/wood_bench.vmat",
+        "name": "data/tutorial_house/materials/wood_bench",
+        "id": "data/tutorial_house/materials/wood_bench"
+      }
+    },
+    {
+      "name": "Bench_A_Leg_0",
+      "transform": {
+        "position": [
+          -1.55,
+          -0.95,
+          0.21
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.1,
+          0.1,
+          0.42
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "bench_a_leg_0"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/wood_bench.vmat",
+        "name": "data/tutorial_house/materials/wood_bench",
+        "id": "data/tutorial_house/materials/wood_bench"
+      }
+    },
+    {
+      "name": "Bench_A_Leg_1",
+      "transform": {
+        "position": [
+          -1.55,
+          0.95,
+          0.21
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.1,
+          0.1,
+          0.42
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "bench_a_leg_1"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/wood_bench.vmat",
+        "name": "data/tutorial_house/materials/wood_bench",
+        "id": "data/tutorial_house/materials/wood_bench"
+      }
+    },
+    {
+      "name": "Bench_B_Seat",
+      "transform": {
+        "position": [
+          1.55,
+          0.0,
+          0.48
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.46,
+          2.4,
+          0.1
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "bench_b_seat"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/wood_bench.vmat",
+        "name": "data/tutorial_house/materials/wood_bench",
+        "id": "data/tutorial_house/materials/wood_bench"
+      }
+    },
+    {
+      "name": "Bench_B_Back",
+      "transform": {
+        "position": [
+          1.82,
+          0.0,
+          0.78
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.08,
+          2.4,
+          0.46
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "bench_b_back"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/wood_bench.vmat",
+        "name": "data/tutorial_house/materials/wood_bench",
+        "id": "data/tutorial_house/materials/wood_bench"
+      }
+    },
+    {
+      "name": "Bench_B_Leg_0",
+      "transform": {
+        "position": [
+          1.55,
+          -0.95,
+          0.21
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.1,
+          0.1,
+          0.42
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "bench_b_leg_0"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/wood_bench.vmat",
+        "name": "data/tutorial_house/materials/wood_bench",
+        "id": "data/tutorial_house/materials/wood_bench"
+      }
+    },
+    {
+      "name": "Bench_B_Leg_1",
+      "transform": {
+        "position": [
+          1.55,
+          0.95,
+          0.21
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.1,
+          0.1,
+          0.42
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "bench_b_leg_1"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/wood_bench.vmat",
+        "name": "data/tutorial_house/materials/wood_bench",
+        "id": "data/tutorial_house/materials/wood_bench"
+      }
+    }
+  ]
+}

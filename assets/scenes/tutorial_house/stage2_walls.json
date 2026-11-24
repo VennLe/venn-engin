@@ -1,0 +1,312 @@
+{
+  "version": 1,
+  "generator": "tutorial house: stage 2 walls",
+  "camera": {
+    "target": [
+      0.0,
+      0.0,
+      1.15
+    ],
+    "yaw": 1.5707963267948966,
+    "pitch": 0.2847304385227122,
+    "distance": 8.54400374531753,
+    "fov": 55.0
+  },
+  "light": {
+    "direction": [
+      0.35,
+      0.55,
+      -0.76
+    ],
+    "color": [
+      1.0,
+      0.96,
+      0.89
+    ],
+    "intensity": 3.1,
+    "castsShadow": true,
+    "ambientScale": 1.0
+  },
+  "entities": [
+    {
+      "name": "Floor_Wood",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          -0.06
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          8.2,
+          6.2,
+          0.12
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "floor_wood"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/wood_floor.vmat",
+        "name": "data/tutorial_house/materials/wood_floor",
+        "id": "data/tutorial_house/materials/wood_floor"
+      }
+    },
+    {
+      "name": "Wall_Outer_Back",
+      "transform": {
+        "position": [
+          0.0,
+          3.05,
+          1.55
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          8.4,
+          0.3,
+          3.1
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_outer_back"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/cement.vmat",
+        "name": "data/tutorial_house/materials/cement",
+        "id": "data/tutorial_house/materials/cement"
+      }
+    },
+    {
+      "name": "Wall_Inner_Back",
+      "transform": {
+        "position": [
+          0.0,
+          2.86,
+          1.5
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          8.0,
+          0.06,
+          2.9
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_inner_back"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/white_plaster.vmat",
+        "name": "data/tutorial_house/materials/white_plaster",
+        "id": "data/tutorial_house/materials/white_plaster"
+      }
+    },
+    {
+      "name": "Wall_Outer_Left",
+      "transform": {
+        "position": [
+          -4.05,
+          0.0,
+          1.55
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.3,
+          6.4,
+          3.1
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_outer_left"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/cement.vmat",
+        "name": "data/tutorial_house/materials/cement",
+        "id": "data/tutorial_house/materials/cement"
+      }
+    },
+    {
+      "name": "Wall_Inner_Left",
+      "transform": {
+        "position": [
+          -3.88,
+          0.0,
+          1.5
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.06,
+          6.0,
+          2.9
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_inner_left"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/white_plaster.vmat",
+        "name": "data/tutorial_house/materials/white_plaster",
+        "id": "data/tutorial_house/materials/white_plaster"
+      }
+    },
+    {
+      "name": "Wall_Outer_Right",
+      "transform": {
+        "position": [
+          4.05,
+          0.0,
+          1.55
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.3,
+          6.4,
+          3.1
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_outer_right"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/cement.vmat",
+        "name": "data/tutorial_house/materials/cement",
+        "id": "data/tutorial_house/materials/cement"
+      }
+    },
+    {
+      "name": "Wall_Inner_Right",
+      "transform": {
+        "position": [
+          3.88,
+          0.0,
+          1.5
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.06,
+          6.0,
+          2.9
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "wall_inner_right"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "vmat",
+        "path": "data/tutorial_house/materials/white_plaster.vmat",
+        "name": "data/tutorial_house/materials/white_plaster",
+        "id": "data/tutorial_house/materials/white_plaster"
+      }
+    }
+  ]
+}

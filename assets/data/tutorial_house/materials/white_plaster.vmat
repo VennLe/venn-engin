@@ -1,0 +1,30 @@
+{
+  "type": "material",
+  "version": 1,
+  "id": "data/tutorial_house/materials/white_plaster",
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "doubleSided": false,
+  "normalScale": 0.0,
+  "ao": 1.0,
+  "alphaCutoff": 0.5,
+  "alphaMode": "opaque",
+  "shadingModel": "default",
+  "baseColor": [
+    0.97,
+    0.97,
+    0.95,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.92,
+  "albedo": {
+    "kind": "file",
+    "name": "white_plaster_diff",
+    "path": "textures/materials/tutorial_house/white_plaster_diff.png",
+    "srgb": true
+  }
+}
