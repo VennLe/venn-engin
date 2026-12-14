@@ -1,0 +1,49 @@
+# teleport.vks —— 模板：传送门（配合 prefabs/portal.vprefab.json）
+#
+# 为什么传送必须回脚本
+# ====================
+# 规则动作的 tween **只作用于交互体自己**（见 `InteractionRuntime::applyRule`），
+# 没有「移动别的实体」这个 kind。这不是遗漏：给规则一个"能改任意实体"的口子，
+# 声明式规则就退化成第二个脚本语言（循环 / 复杂逻辑会一点点长回来）。
+#
+# 怎么接上
+# =========
+# 1. 把这份脚本挂到**传送门实体**上；
+# 2. 落点实体改名成 `PortalTarget`（或改下面两处 `find` 的参数）；
+# 3. portal 预制件的规则已经写了 `"call": "teleport"` —— 命中时按名字调这里。
+#
+# ⚠ 落点实体**不需要**是交互体；它只是个带 Transform 的普通物体。
+#
+# ⚠⚠ `.vks` **没有 `return` 语句**（语句只有 if / while / let / foreach / 赋值 /
+#   表达式 / wait 家族）。写 `return` 会让整份脚本 not runnable，而且**不崩不红**、
+#   print 一行都不打 —— 看起来像"宿主没跑起来"。所以下面的"提前返回"一律用
+#   **嵌套 if** 表达。
+#
+# ⚠ `find()` 找不到时返回**空句柄**（`exists()` 为假），不报错 —— 所以必须先判
+#   `exists`，否则 `setPos(player(), pos(空句柄))` 会把玩家送到原点，而日志一行
+#   错都没有。
+
+let cooldown = 0
+
+on update {
+    # 帧协程：只做冷却递减。⚠ 具名钩子与帧协程是**两份**协程，各自的 `wait`
+    #   不会互相踩（共用一份的症状是"卡在 wait 里再也不更新"）。
+    if (cooldown > 0) {
+        cooldown = cooldown - 1
+    }
+}
+
+on call teleport {
+    # 冷却中：什么都不做（嵌套 if 代替 return）。
+    if (cooldown == 0) {
+        cooldown = 30
+
+        if (exists(find("PortalTarget"))) {
+            setPos(player(), pos(find("PortalTarget")))
+            print("TELEPORT to", name(find("PortalTarget")))
+        } else {
+            # 落点不存在：说清楚，别静默把玩家送到原点。
+            print("TELEPORT-FAIL no PortalTarget in scene")
+        }
+    }
+}

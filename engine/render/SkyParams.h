@@ -86,6 +86,21 @@ struct SkyParams {
     float horizonGlow = 0.35f;               // → misc.w   太阳光晕强度
 
     // ------------------------------------------------------------
+    // 6) 大气散射（2026-12-11）
+    // ------------------------------------------------------------
+    // 0 = 纯美术三段渐变（老行为，逐像素不变）；
+    // 1 = 解析大气散射（Rayleigh + Mie 单次散射近似，无 ray-march）。
+    // 中间值是线性混合 —— 调参时能同时看到两套结果。
+    float atmosphere = 0.0f;                 // → atmo.x
+    // Mie 散射强度倍率（浊度）。1 = 干净空气；越大越"雾蒙蒙"，
+    // 太阳周围的光晕越大。
+    float mieScale = 1.0f;                   // → atmo.y
+    // Rayleigh 散射强度倍率。1 = 地球大气；越大天越蓝、越暗（消光也越强）。
+    float rayleighScale = 1.0f;              // → atmo.z
+    // 散射整体强度。22 是"晴天正午看起来对"的经验值（与美术预设同量级）。
+    float atmosphereIntensity = 22.0f;       // → atmo.w
+
+    // ------------------------------------------------------------
     // GPU 镜像：与 sky_model.glsl 的 VennSkyPush 逐字段一致
     // ------------------------------------------------------------
     struct Gpu {
@@ -97,6 +112,10 @@ struct SkyParams {
         glm::vec4 starParams;
         glm::vec4 sunParams;
         glm::vec4 misc;
+        // 第 9 个 vec4 —— 大气散射。**128 字节的额度到此用完**：
+        // 天空管线的 push 范围因此是 144 字节（它有自己独立的管线布局，
+        // 见 Renderer 里 m_pipelineSky 的创建），而主前向管线仍然是 128。
+        glm::vec4 atmo;
     };
 
     Gpu toGpu() const {
@@ -117,6 +136,8 @@ struct SkyParams {
         g.sunParams = glm::vec4(sd, sunIntensity);
 
         g.misc = glm::vec4(starBrightness, time, cloudEdgeSharpness, horizonGlow);
+        g.atmo = glm::vec4(atmosphere, mieScale, rayleighScale,
+                           atmosphereIntensity);
         return g;
     }
 
@@ -236,6 +257,105 @@ struct SkyParams {
     }
 
     // ------------------------------------------------------------
+    // 昼夜循环（2026-12-11）：按"几点钟"生成一整套参数
+    //
+    // 关键帧 = 四套预设按一天里的时刻排开，段间**线性插值**。
+    // 为什么不用物理模型算颜色：预设是美术调过的，插值出来的中间态
+    // 至少两端都"对"；自己推一套颜色公式的结果是两端都不对。
+    // 太阳方向则**不插值** —— 它按时刻解析计算（6 点日出、18 点日落），
+    // 否则插值出来的太阳会在天上"抄近路"。
+    //
+    // ⚠ 返回值会覆盖调用方手里的**全部**字段。面板上"用户手调过"的
+    // 天空参数在开启昼夜后会被冲掉 —— 这是刻意的：昼夜本身就是"用时间
+    // 驱动天空"，两者不能同时成立。
+    // ------------------------------------------------------------
+    static SkyParams fromTimeOfDay(float hours) {
+        struct Key {
+            float hour;
+            SkyParams p;
+        };
+        static const Key kKeys[] = {
+            {0.0f, night()},
+            {4.5f, night()},
+            {6.0f, dusk()},     // 日出：与黄昏同色（地平线烧起来）
+            {8.5f, clearDay()},
+            {15.5f, clearDay()},
+            {18.0f, dusk()},    // 日落
+            {19.5f, night()},
+            {24.0f, night()},
+        };
+        const int n = static_cast<int>(sizeof(kKeys) / sizeof(kKeys[0]));
+        float h = hours;
+        if (!(h >= 0.0f)) h = 0.0f;          // 顺手吃掉 NaN
+        h = std::fmod(h, 24.0f);
+        if (h < 0.0f) h += 24.0f;
+
+        int i = 0;
+        while (i + 2 < n && kKeys[i + 1].hour <= h) ++i;
+        const Key& a = kKeys[i];
+        const Key& b = kKeys[i + 1];
+        const float span = std::max(b.hour - a.hour, 1e-4f);
+        const float t = std::clamp((h - a.hour) / span, 0.0f, 1.0f);
+
+        const SkyParams& p0 = a.p;
+        const SkyParams& p1 = b.p;
+        SkyParams r = p0;
+        r.zenith = glm::mix(p0.zenith, p1.zenith, t);
+        r.horizon = glm::mix(p0.horizon, p1.horizon, t);
+        r.ground = glm::mix(p0.ground, p1.ground, t);
+        r.exposure = p0.exposure + (p1.exposure - p0.exposure) * t;
+        r.cloudColor = glm::mix(p0.cloudColor, p1.cloudColor, t);
+        r.cloudThickness = p0.cloudThickness +
+                           (p1.cloudThickness - p0.cloudThickness) * t;
+        r.cloudCoverage = p0.cloudCoverage +
+                          (p1.cloudCoverage - p0.cloudCoverage) * t;
+        r.cloudScale = p0.cloudScale + (p1.cloudScale - p0.cloudScale) * t;
+        r.cloudHeight = p0.cloudHeight +
+                        (p1.cloudHeight - p0.cloudHeight) * t;
+        r.cloudSpeed = p0.cloudSpeed + (p1.cloudSpeed - p0.cloudSpeed) * t;
+        r.cloudShadow = p0.cloudShadow + (p1.cloudShadow - p0.cloudShadow) * t;
+        r.starColor = glm::mix(p0.starColor, p1.starColor, t);
+        r.starAmount = p0.starAmount + (p1.starAmount - p0.starAmount) * t;
+        r.starBrightness = p0.starBrightness +
+                           (p1.starBrightness - p0.starBrightness) * t;
+        r.sunIntensity = p0.sunIntensity +
+                         (p1.sunIntensity - p0.sunIntensity) * t;
+        r.sunAngularRadius = p0.sunAngularRadius +
+                             (p1.sunAngularRadius - p0.sunAngularRadius) * t;
+        r.cloudEdgeSharpness = p0.cloudEdgeSharpness +
+                               (p1.cloudEdgeSharpness -
+                                p0.cloudEdgeSharpness) * t;
+        r.horizonGlow = p0.horizonGlow +
+                        (p1.horizonGlow - p0.horizonGlow) * t;
+        // 大气散射三件套照抄**当前关键帧**（不插值）—— 它们是"这套预设
+        // 长什么样"的一部分，逐项插值会把两套预设的观感搅成第三种。
+        r.atmosphere = p0.atmosphere;
+        r.mieScale = p0.mieScale;
+        r.rayleighScale = p0.rayleighScale;
+        r.atmosphereIntensity = p0.atmosphereIntensity;
+
+        // ---- 太阳方向：解析计算 ----
+        // 6 点在正东地平线、12 点最高（65°）、18 点在正西地平线。
+        // 夜间太阳在地平线下 → 场景里那盏"方向光"改由月亮接管（见
+        // Renderer::tickTimeOfDay），天空里的 sunParams 仍然给一个
+        // 月亮方向，画出月盘。
+        const float dayFrac = (h - 6.0f) / 12.0f;      // 0..1 覆盖 6→18 点
+        if (dayFrac >= 0.0f && dayFrac <= 1.0f) {
+            const float elev = 65.0f * std::sin(dayFrac * 3.14159265f);
+            const float az = 90.0f + 180.0f * dayFrac;  // 东(90°) → 西(270°)
+            r.sunDirection = directionFromAngles(az, elev);
+        } else {
+            // 夜间：月亮与太阳相对（午夜最高）
+            float nh = h < 6.0f ? h + 24.0f : h;        // 18..30
+            const float nightFrac = (nh - 18.0f) / 12.0f;
+            const float elev = 50.0f * std::sin(nightFrac * 3.14159265f);
+            const float az = 90.0f + 180.0f * nightFrac;
+            r.sunDirection = directionFromAngles(az, elev);
+        }
+        return r;
+    }
+
+    // ------------------------------------------------------------
     // 角度 ↔ 方向的换算（面板用高度角/方位角，shader 用笛卡尔）
     //
     // 约定：方位角 0° 指向 +X，逆时针（俯视）增大；高度角 0° 在地平线，
@@ -264,8 +384,8 @@ struct SkyParams {
 
 // 编译期守住"8 个 vec4 = 128 字节"这条契约 —— 改了结构体却忘了
 // 同步 shader 的 uniform block，就是在这里红的。
-static_assert(sizeof(SkyParams::Gpu) == 128,
-              "SkyParams::Gpu 必须正好 128 字节（= push constant 额度，"
-              "与 sky_model.glsl 的 VennSkyPush 逐字段对应）");
+static_assert(sizeof(SkyParams::Gpu) == 144,
+              "SkyParams::Gpu 必须正好 144 字节（9 × vec4，与 sky_model.glsl "
+              "的 VennSkyPush 逐字段对应；天空管线按这个尺寸声明 push 范围）");
 
 } // namespace render

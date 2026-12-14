@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "generator": "verify_sky: 空场景，只为了让天空占满视口",
+  "camera": {
+    "target": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "yaw": 0.6,
+    "pitch": 0.3,
+    "distance": 8.0
+  },
+  "entities": []
+}

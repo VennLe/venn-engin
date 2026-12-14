@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <unordered_map>
 
 namespace physics {
@@ -192,6 +193,56 @@ std::vector<glm::uvec2> edgesOf(const ConvexShape& shape) {
 bool meshAabb(const assets::Mesh& mesh, glm::vec3& mn, glm::vec3& mx) {
     if (mesh.vertices().empty()) return false;
     meshBounds(mesh, mn, mx);
+    return true;
+}
+
+bool chooseColliderShape(const assets::Mesh& mesh, ecs::ColliderShape& shape,
+                         std::string* reason) {
+    shape = ecs::ColliderShape::Capsule;   // 缺省即最省的形状
+    if (mesh.vertices().empty()) {
+        if (reason) *reason = "empty-mesh";
+        return false;
+    }
+
+    glm::vec3 mn, mx;
+    meshBounds(mesh, mn, mx);
+    const glm::vec3 half = 0.5f * (mx - mn);
+
+    // ① 薄板：AABB 任一维厚度 < 2cm（与 buildHullCollider 的薄板兜底
+    //    阈值同源）。凸包在这种输入上会退化成薄片，胶囊更稳。
+    constexpr float kMinThickness = 0.02f;
+    for (int a = 0; a < 3; ++a) {
+        if (half[a] * 2.0f < kMinThickness) {
+            if (reason) *reason = "thin-plate";
+            return true;
+        }
+    }
+
+    // ② 细长体：胶囊拟合出 halfHeight >= 2×radius（角色 / 柱子 / 长条
+    //    道具）—— 胶囊贴合且最省，凸包在这里并不省多少。
+    int axis = 2;
+    if (half.x > half[axis]) axis = 0;
+    if (half.y > half[axis]) axis = 1;
+    float r2 = 0.0f;
+    for (int k = 0; k < 3; ++k)
+        if (k != axis) r2 += half[k] * half[k];
+    const float r = std::max(std::sqrt(r2), 1e-3f);
+    const float hh = std::max(half[axis] - r, 0.0f);
+    if (hh >= 2.0f * r) {
+        if (reason) *reason = "slender";
+        return true;
+    }
+
+    // ③ 高顶点数：UV 球 1225 点（ConvexHull.h 的 1150 量级）—— QuickHull
+    //    点一次会卡一下，胶囊 O(N) 无压力。
+    if (mesh.vertices().size() > 1150) {
+        if (reason) *reason = "high-poly";
+        return true;
+    }
+
+    // ④ 其余：凸包最紧，适合不规则静态道具。
+    shape = ecs::ColliderShape::ConvexHull;
+    if (reason) *reason = "tight-hull";
     return true;
 }
 

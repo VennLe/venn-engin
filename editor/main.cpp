@@ -51,6 +51,7 @@
 #include "sequence/CutsceneRecipe.h"  // 过场一键装配：配方数据层自检
 #include "foliage/HairFurSettings.h"  // 毛发/草坪参数数据层自检
 #include "foliage/GrassField.h"       // #472 草实例数据层自检（并入 hairfur 套件）
+#include "assets/Mesh.h"             // P1 植被 LOD 数据层自检（同上）
 #include "editor/GestureFeel.h"       // #471：Blender 式操作手感判定自检
 #include "ui2/Ui2SelfTest.h"
 
@@ -109,7 +110,10 @@ int stCutRecipe()   { return recipe::runCutsceneRecipeSelfTest() == 0 ? 0 : 1; }
 int stHairFur()     {
     const int a = fur::runHairFurSelfTest();
     const int b = grassfield::runGrassFieldSelfTest();
-    return (a == 0 && b == 0) ? 0 : 1;
+    // P1：植被 LOD 链的数据层（三角形递减 / 锚定度跨级一致）—— 与草同属
+    // 一条工作流，同样并进来而不是新开套件。
+    const int c = assets::runFoliageLodSelfTest();
+    return (a == 0 && b == 0 && c == 0) ? 0 : 1;
 }
 int stGesture()     { return editor::gesture::runGestureFeelSelfTest() == 0 ? 0 : 1; }
 

@@ -422,6 +422,10 @@ const Entry kZh[] = {
     {"Add Collision Body", "添加碰撞体"},
     {"Convex Hull (QuickHull)", "凸包（QuickHull）"},
     {"Capsule", "胶囊"},
+    {"Smart Collider", "自动碰撞体"},
+    {"Added smart collider", "已添加自动碰撞体"},
+    {"Auto-pick capsule or convex hull from the mesh.\nThin / slender / high-poly meshes use a capsule; others a hull.",
+     "根据模型自动选择胶囊或凸包。\n细片 / 细长 / 高模用胶囊，其余用凸包。"},
     {"Solid", "实心"},
     {"Solid (blocks other colliders)", "实心（阻挡其它碰撞体）"},
     {"Show Wireframe", "显示线框"},
@@ -811,6 +815,27 @@ const Entry kZh[] = {
     {"Selection method lives in the viewport's tool menu (the arrow at its top-left) or the Tab wheel. W/E/R move, rotate and scale; Q returns the selector. Everything else is in Inspector.",
      "选择方式在视口工具条（左上那颗箭头）的下拉里，也可以在视口里按住 Tab "
      "打开圆盘。W/E/R 平移 / 旋转 / 缩放，Q 回到选择；其余参数都在 Inspector。"},
+
+    // ---- 框选遮挡开关（2026-11-25）----
+    // Note: reuse glyphs already present in the SDF atlas.
+    // check_font_coverage.py scans EVERY non-ASCII char in this file,
+    // including comments -- so even a new char in a comment fails the gate.
+    {"Include occluded objects", "包含被遮挡物体"},
+    {"When off, objects hidden behind others are not selected by the box.",
+     "关掉时，被其它物体挡住的物体不会被框选选中"},
+
+    // ---- Ctrl+J Join（2026-11-25）----
+    {"Joined ", "已合并 "},
+    {"Select at least two mesh objects to join", "至少选中两个网格物体才能合并"},
+    {"Joining objects with children is not supported",
+     "不支持合并带子物体的物体"},
+    {"Skinned meshes cannot be joined", "蒙皮网格不能合并"},
+    {"Joined objects: each part keeps its own material",
+     "已合并物体，各部分保留各自的材质"},
+
+    // ---- 统一添加角色入口（2026-11-25）----
+    {"Sets one spawn point. Choose first or third person in the Character panel.",
+     "只添加一个出生点，第一 / 第三人称在角色面板中设置"},
 
     // ============================================================ 编辑模式
     // 顶栏那颗下拉（UE 的 Selection Mode 位）。未实现的几项在 UI 上压暗 +
@@ -4476,6 +4501,14 @@ const Entry kZh[] = {
     // 不引入新字形，check_font_coverage.py 无需重烤 SDF 图集。
     {"Compile path", "编译路径"},
     {"GLSL preview / Unit-1 writes no .spv", "GLSL 预览 / Unit-1 不生成 .spv"},
+
+    // ---- 材质节点图 P3/P4：GPU 指令流的应用/清除（2026-11-25）----
+    // 译文只用词典/图集已有字符（应用 / 到 / 清除 / 显卡 / 关闭），
+    // 且 "GPU #%u" 的占位符与英文原文逐字一致（F 组会比对）。
+    {"Apply to GPU", "应用到显卡"},
+    {"Clear GPU", "清除显卡"},
+    {"GPU #%u", "显卡 #%u"},
+    {"GPU off", "显卡已关闭"},
 };
 
 // 跨 TU 拿不到 sizeof(kZh)（这里是不完整类型），所以长度单独导出。

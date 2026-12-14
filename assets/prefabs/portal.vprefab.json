@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "name": "Portal",
+  "//": "传送门：走进去触发，把玩家送到 `PortalTarget` 所在位置。⚠ 传送**必须回脚本**：规则动作的 tween 只作用于交互体自己（见 InteractionRuntime::applyRule），没有「移动别的实体」这个 kind —— 强行加一个会把「规则能改任意实体」的口子打开，声明式规则就退化成第二个脚本语言（方案 §8 风险 2）。所以这里用 `call` 逃生舱：给传送门挂一份脚本并实现 `on call teleport`，把 `PortalTarget` 改名成你的落点实体名即可（落点不需要是交互体）。⚠ 刻意**不**用状态机做「防重复」：autoTrigger 每次进入都触发，而两条规则（idle→firing / firing→idle）会让它**每隔一次才生效**。防刷屏交给 cooldown（1 秒）。",
+  "entities": [
+    {
+      "localId": "portal",
+      "parent": -1,
+      "name": "Portal",
+      "transform": {
+        "position": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "interactable": {
+        "shape": "sphere",
+        "radius": 1.0,
+        "auto": true,
+        "state": "idle",
+        "cooldown": 1.0,
+        "rules": [
+          {
+            "on": "interact",
+            "call": "teleport",
+            "actions": [
+              { "kind": "emit", "name": "portal.used" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "localId": "target",
+      "parent": -1,
+      "name": "PortalTarget",
+      "transform": {
+        "position": [0.0, 0.0, 10.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      }
+    }
+  ]
+}

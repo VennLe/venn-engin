@@ -29,7 +29,8 @@ void toStateList(const gameplay::StatusSet& set, std::vector<gameplay::StatusSta
     out.reserve(set.size());
     for (std::size_t i = 0; i < set.size(); ++i) {
         const gameplay::StatusInstance& inst = set.at(i);
-        out.push_back(gameplay::toStatusState(inst.def, inst.turnsLeft, inst.stacks));
+        out.push_back(gameplay::toStatusState(inst.def, inst.turnsLeft, inst.stacks,
+                                          inst.secondsLeft, inst.tickAccum));
     }
 }
 
@@ -70,7 +71,8 @@ void GameplayRuntime::load(ecs::Entity e, gameplay::AttributeSet& attrs,
     if (!c) return;
     gameplay::buildAttributes(c->attributes, c->statuses, attrs);
     for (const gameplay::StatusState& s : c->statuses) {
-        statuses.restore(gameplay::toStatusDef(s), s.turnsLeft, s.stacks);
+        statuses.restore(gameplay::toStatusDef(s), s.turnsLeft, s.stacks,
+                               s.secondsLeft, s.tickAccum);
     }
 }
 
@@ -230,7 +232,8 @@ std::string GameplayRuntime::tickTurn() {
             gameplay::StatusSet statuses;
             gameplay::buildAttributes(c.attributes, c.statuses, attrs);
             for (const gameplay::StatusState& s : c.statuses) {
-                statuses.restore(gameplay::toStatusDef(s), s.turnsLeft, s.stacks);
+                statuses.restore(gameplay::toStatusDef(s), s.turnsLeft, s.stacks,
+                               s.secondsLeft, s.tickAccum);
             }
 
             // ① 先收集 dot（**用回合末之前的属性结算**：本回合到期的增益仍然
@@ -265,6 +268,68 @@ std::string GameplayRuntime::tickTurn() {
                                  static_cast<double>(totalDot),
                                  detail.empty() ? "" : " detail=", detail.c_str());
     VK_LOG_INFO("%sTICK %s", kLogPrefix, line.c_str());
+    return line;
+}
+
+std::string GameplayRuntime::tickTime(float dt) {
+    if (!m_scene) return std::string("FAIL: not attached");
+    if (dt <= 0.0f) return std::string("FAIL: dt <= 0");
+
+    int units = 0;
+    int dots = 0;
+    float totalDot = 0.0f;
+    std::string detail;
+
+    // ⚠ 与 `tickTurn()` 一样不需要排序：dot 的 `canCrit = false`，
+    //   **不消耗随机流**，所以结算顺序不影响结果（`each` 的顺序随组件池的
+    //   swap-remove 变化）。判定框那边会消耗随机，那一层**必须**排序。
+    m_scene->world().each<ecs::GameplayComponent>(
+        [&](ecs::Entity e, ecs::GameplayComponent& c) {
+            ++units;
+            gameplay::AttributeSet attrs;
+            gameplay::StatusSet statuses;
+            gameplay::buildAttributes(c.attributes, c.statuses, attrs);
+            for (const gameplay::StatusState& s : c.statuses) {
+                statuses.restore(gameplay::toStatusDef(s), s.turnsLeft, s.stacks,
+                                 s.secondsLeft, s.tickAccum);
+            }
+
+            // ① 先收集 dot（用推进**之前**的属性结算，与 `tickTurn()` 同语义）。
+            const std::vector<gameplay::StatusSet::DotTick> list = statuses.tickTime(dt);
+
+            // ② 逐条结算 —— 与 `tickTurn()` 走同一条 `resolveDamage`。
+            //    "毒伤吃不吃护盾 / 抗性"是伤害系统的规则，不能在这里另写一套。
+            for (const gameplay::StatusSet::DotTick& d : list) {
+                gameplay::DamageSpec spec;
+                spec.amount = d.amount;
+                spec.type = elementToType(d.element);
+                spec.canCrit = false;      // dot 不暴击（否则一秒能跳十次的毒能秒人）
+                spec.source = "status:" + d.statusId;
+                const gameplay::DamageResult r =
+                    gameplay::resolveDamage(attrs, attrs, spec, m_streams.gameplay);
+                ++dots;
+                totalDot += r.dealt;
+                detail += fmt(" %s=%.1f", d.statusId.c_str(),
+                              static_cast<double>(r.dealt));
+            }
+
+            // ③ 写回：hp 可能变了、秒级寿命可能到期了。
+            gameplay::storeBases(attrs, c.attributes);
+            toStateList(statuses, c.statuses);
+        });
+
+    m_lastDots = dots;
+    const std::string line = fmt("tick units=%d dots=%d dotDamage=%.1f%s%s", units, dots,
+                                 static_cast<double>(totalDot),
+                                 detail.empty() ? "" : " detail=", detail.c_str());
+    // ⚠ 与 `tickTurn()` 不同：这里**只在真的有跳伤时**打一行。
+    //   `tickTurn()` 一个回合才调一次，一行一条正好；`tickTime()` 是**每帧**
+    //   都调，无条件打日志会把一帧一行的噪音灌满（实测 392 帧刷了 392 行，
+    //   把 `GP-DAMAGE` 都淹掉了）。"实时层在跑"由宿主的 1 秒节流遥测负责。
+    if (dots > 0) {
+        VK_LOG_INFO("%sTICK-TIME dt=%.4f %s", kLogPrefix, static_cast<double>(dt),
+                    line.c_str());
+    }
     return line;
 }
 
@@ -615,20 +680,87 @@ std::string GameplayRuntime::addAttr(ecs::Entity e, const std::string& name,
     return line;
 }
 
-ecs::Entity GameplayRuntime::firstOtherGameplayEntity(ecs::Entity exclude) const {
-    ecs::Entity found;
-    if (!m_scene) return found;
+ecs::Entity GameplayRuntime::firstEnemyOf(ecs::Entity exclude) const {
+    // 复用 `enemiesOf`：它已经处理了"没有阵营区分 → 别人就是敌人"的退化，
+    // 而且遍历顺序与旧实现一致（同一个 `each`），所以既有场景的目标选择
+    // 逐字节不变。
+    //
+    // ⚠ 旧实现用 `found.valid()` 判"已经有候选了"，**不能**写成
+    //   `found.id != 0`：`ecs::Entity` 的默认 id 是 `kInvalidEntity`
+    //   （0xFFFFFFFF）而不是 0，写成 `!= 0` 会让函数永远返回无效实体 ——
+    //   症状是"单体攻击牌打出去 0 伤害、missed=1"，而牌正常进弃牌堆。
+    //   现在改成"收齐再取 front"，这个坑在结构上就不存在了。
+    const std::vector<ecs::Entity> enemies = enemiesOf(exclude);
+    return enemies.empty() ? ecs::Entity{} : enemies.front();
+}
+
+// ------------------------------------------------------------ 阵营（P0-1）
+
+int GameplayRuntime::teamOf(ecs::Entity e, int fallback) const {
+    if (!m_scene) return fallback;
+    const ecs::GameplayComponent* c =
+        m_scene->world().get<ecs::GameplayComponent>(e);
+    return c ? c->team : fallback;
+}
+
+bool GameplayRuntime::hasTeamDistinction() const {
+    if (!m_scene) return false;
+    std::vector<int> teams;
     m_scene->world().each<ecs::GameplayComponent>(
-        [&](ecs::Entity e, ecs::GameplayComponent&) {
-            // ⚠ "已经有候选了"必须用 `valid()` 判，**不能**写 `found.id != 0`：
-            //   `ecs::Entity` 的默认 id 是 `kInvalidEntity`（0xFFFFFFFF），不是
-            //   0 —— 写成 `!= 0` 会让**一进门就 return**，函数永远返回无效实体。
-            //   症状是"单体攻击牌打出去 0 伤害、missed=1"，而牌正常进弃牌堆。
-            if (found.valid()) return;
-            if (e.id == exclude.id) return;
-            found = e;
+        [&](ecs::Entity, ecs::GameplayComponent& c) { teams.push_back(c.team); });
+    return gameplay::teamsAreDistinguished(teams);
+}
+
+gameplay::TeamRelation GameplayRuntime::relationOf(ecs::Entity a,
+                                                   ecs::Entity b) const {
+    // ⚠ "自己"按**实体 id** 判，不是按 team —— 同 team 的另一个单位是友军，
+    //   把它当"自己"会让 `enemiesOf` 把友军漏掉 / 让"打自己"绕过校验。
+    if (a.id == b.id) return gameplay::TeamRelation::Ally;
+    // 没有阵营区分时"敌方"没有定义 → 退化成旧语义"别人就是敌人"。
+    if (!hasTeamDistinction()) return gameplay::TeamRelation::Enemy;
+    return gameplay::teamRelation(teamOf(a), teamOf(b));
+}
+
+bool GameplayRuntime::isEnemyOf(ecs::Entity a, ecs::Entity b) const {
+    if (a.id == b.id) return false;
+    return relationOf(a, b) == gameplay::TeamRelation::Enemy;
+}
+
+bool GameplayRuntime::isAllyOf(ecs::Entity a, ecs::Entity b) const {
+    return relationOf(a, b) == gameplay::TeamRelation::Ally;
+}
+
+std::vector<ecs::Entity> GameplayRuntime::enemiesOf(ecs::Entity e) const {
+    std::vector<ecs::Entity> out;
+    if (!m_scene) return out;
+    // ⚠ `distinguished` 只问一次：逐个实体调 `relationOf` 会让每次比较都
+    //   重扫一遍场景（O(n²)），单位数几十时无所谓，但这是白花的。
+    const bool distinguished = hasTeamDistinction();
+    const int myTeam = distinguished ? teamOf(e) : 0;
+    m_scene->world().each<ecs::GameplayComponent>(
+        [&](ecs::Entity o, ecs::GameplayComponent& c) {
+            if (o.id == e.id) return;
+            if (distinguished && c.team == myTeam) return;
+            out.push_back(o);
         });
-    return found;
+    return out;
+}
+
+std::vector<ecs::Entity> GameplayRuntime::alliesOf(ecs::Entity e) const {
+    std::vector<ecs::Entity> out;
+    if (!m_scene) return out;
+    if (!hasTeamDistinction()) {
+        // 没有阵营区分 → "我方"就是自己一个人（与旧的 `Self` / `AllAllies`
+        // 行为逐字节一致）。
+        out.push_back(e);
+        return out;
+    }
+    const int myTeam = teamOf(e);
+    m_scene->world().each<ecs::GameplayComponent>(
+        [&](ecs::Entity o, ecs::GameplayComponent& c) {
+            if (c.team == myTeam) out.push_back(o);
+        });
+    return out;
 }
 
 std::string GameplayRuntime::castCard(ecs::Entity owner, int handIndex,
@@ -684,11 +816,11 @@ std::string GameplayRuntime::castCard(ecs::Entity owner, int handIndex,
     // 在 `each()` 回调里再调它们等于"边遍历边改组件"——这套 API 允许，但
     // 一旦将来有人在这里加了 `world().add<>()` 就会变成遍历中增删。
     // 收成 vector 之后这个问题不存在。
-    std::vector<ecs::Entity> pool;
-    m_scene->world().each<ecs::GameplayComponent>(
-        [&](ecs::Entity e, ecs::GameplayComponent&) {
-            if (e.id != owner.id) pool.push_back(e);
-        });
+    //
+    // P0-1（2026-12-14）：从"除自己以外的全部"改成**敌方**
+    // （`enemiesOf`）。没有阵营区分时它退化成"除自己以外的全部"，
+    // 所以既有场景的 `AllEnemies` / `Random` 逐字节不变。
+    const std::vector<ecs::Entity> pool = enemiesOf(owner);
 
     int fx = 0;
     int missed = 0;
@@ -748,7 +880,11 @@ std::string GameplayRuntime::castCard(ecs::Entity owner, int handIndex,
         std::vector<ecs::Entity> targets;
         switch (tgt) {
         case gameplay::CardTarget::Enemy:
-            if (target.valid() && comp(target) && target.id != owner.id) {
+            // P0-1：除了"有组件 / 不是自己"，还必须是**敌方**。传进来的
+            // 目标由调用方解析（面板 / 脚本都走 `firstEnemyOf`），这里再
+            // 校验一次是因为 `castCard` 是**公开入口** —— 脚本可以显式传
+            // 任何实体，不校验的话"友军被打"会静默发生。
+            if (target.valid() && comp(target) && isEnemyOf(owner, target)) {
                 targets.push_back(target);
             }
             break;
@@ -761,11 +897,13 @@ std::string GameplayRuntime::castCard(ecs::Entity owner, int handIndex,
             break;
         }
         case gameplay::CardTarget::Self:
-        case gameplay::CardTarget::AllAllies:
-            // 本引擎还没有阵营概念 → "我方"就是自己一个人。
-            // ⚠ 这条假设写在 docs/cards.md 的"已知边界"里：加阵营时**这里**
-            //   是唯一要改的地方（卡牌效果不各自判目标）。
             targets.push_back(owner);
+            break;
+        case gameplay::CardTarget::AllAllies:
+            // P0-1（2026-12-14）：以前这里是"我方 = 自己一个人"，因为当时
+            // 没有阵营概念。现在走 `alliesOf` —— 有阵营区分时是同 team 的
+            // 全部（含自己），没有区分时**仍然只有自己**（旧行为逐字节不变）。
+            targets = alliesOf(owner);
             break;
         case gameplay::CardTarget::None:
         default:

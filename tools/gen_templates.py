@@ -18,11 +18,13 @@
    Preferences ▸ Bindings 的"恢复默认"变成"恢复这份拷贝"。
    引擎在文件缺失时用 `InputMap::makeDefault()`，这是**正常状态**。
 
-② **模板材质全部用 `kind: "procedural"`**，不引用任何 `.vmat`。
+② **小镇地形材质用 `kind: "procedural"`**，不引用任何引擎自带 `.vmat`。
    D6 要求"模板不允许引用 build/bin/assets 里的模型/材质"，并建议用
-   "扫模板里所有 path 字段"来自检。用 procedural 更彻底：模板里
+   "扫模板里所有 path 字段"来自检。用 procedural 更彻底：那部分
    **一个路径都没有**，自检不必猜哪些路径算"工程外"。
-   场景因此完全自包含 —— 把 build/bin/assets 整个改名，模板工程照样能开。
+   2026-11-24 起第一人称起始场景改成了封闭小屋：它自带的 8 个 `.vmat`
+   与 8 张 PNG **连同场景一起拷进模板 assets/**，仍然是工程内自包含，
+   不依赖 build/bin/assets —— 把 build/bin/assets 整个改名照样能开。
 
 ③ **模板不写 `config/render.json` 的开关集合**，只放一个 `{}`。
    E03 的纪律是"无文件 = 零动作、默认全关"。画质由创建向导的 Step 3
@@ -67,6 +69,22 @@ REPO_ROOT = REPO
 #   每个新工程。在意体积就改这一行指向自己的轻量模型 —— 模板机制
 #   不认格式，`.vmesh` / `.glb` / `.gltf` / `.fbx` 都能拷。
 PLAYER_MODEL_REL = "assets/ue/mannequin/SKM_Manny_Simple.glb"
+
+# 2026-11-24：第一人称模板的起始场景 = 材质编辑器小屋案例。
+# 源文件由 `tools/gen_material_editor_house_demo.py` 生成；这里只做**拷入模板**，
+# 不重新实现一遍小屋摆放，避免两处几何/材质清单各自漂移。
+HOUSE_START_SCENE_REL = "assets/scenes/tutorial_house/first_person_start.json"
+HOUSE_MATERIAL_DIR_REL = "assets/data/tutorial_house/materials"
+HOUSE_TEXTURE_DIR_REL = "assets/textures/materials/tutorial_house"
+HOUSE_MATERIALS = (
+    "ceiling_lamp.vmat", "cement.vmat", "door_handle.vmat", "door_wood.vmat",
+    "marble.vmat", "white_plaster.vmat", "wood_bench.vmat", "wood_floor.vmat",
+)
+HOUSE_TEXTURES = (
+    "cement_diff.png", "door_handle_diff.png", "door_wood_diff.png",
+    "lamp_diffuser_diff.png", "marble_diff.png", "white_plaster_diff.png",
+    "wood_bench_diff.png", "wood_floor_diff.png",
+)
 
 # 玩家用的四段 clip（+ 空中两段）。**必须与模型里 animation 的名字逐字一致**：
 # 对不上时运行期打 `GAME-ANIM-MISSING`，角色停在上一段动画上（不崩，但走路
@@ -500,6 +518,19 @@ TEMPLATE_GROUND_MAT = {
 }
 
 
+def start_scene(kind):
+    """模板清单 / game.json 共用的**起始场景**口径（相对 assets/）。
+
+    ⚠ 两处必须逐字一致：`template.json.startScene` 是给 C++ 创建流程写
+      `venn.project.json` 用的；`assets/game.json.scene` 是运行时直接打开
+      场景用的。过去两处都硬编码 "scenes/main.json"，现在只有第一人称
+      换成了小屋，所以必须由这一个函数统一给出。
+    """
+    if kind == "first_person":
+        return HOUSE_START_SCENE_REL[len("assets/"):]
+    return "scenes/main.json"
+
+
 def build_scene(kind, spec):
     """**新建工程的初始场景**：二次元小镇 + 出生点。
 
@@ -880,7 +911,7 @@ def build_game_json(kind, spec):
                     "优先级: 命令行 > 环境变量(MYVK_RUNTIME_*) > 本文件 > 内置默认。"
                     "language: auto = 跟随系统界面语言（en / zh 可写死）。"
                     "画质不在这里 —— 见 config/render.json。",
-        "scene": "scenes/main.json",
+        "scene": start_scene(kind),
         "title": "__PROJECT_NAME__",
         "width": 1280,
         "height": 720,
@@ -938,7 +969,7 @@ def build_template_json(kind, spec):
         "label": spec["label"],
         "summary": spec["summary"],
         "gameType": kind,
-        "startScene": "scenes/main.json",
+        "startScene": start_scene(kind),
         "placeholders": ["__PROJECT_NAME__", "__TEMPLATE_ID__"],
         "files": [
             "README.md",
@@ -948,6 +979,12 @@ def build_template_json(kind, spec):
             "assets/scripts/pickup.vks",
             "assets/scripts/portal.vks",
         ]
+        # 第一人称起始场景用完整的小屋资产（场景 + 8 个 .vmat + 8 张贴图）。
+        # 清单里的路径逐条对应新工程里的真实文件；K11 会逐个对账。
+        + ([HOUSE_START_SCENE_REL]
+           + [HOUSE_MATERIAL_DIR_REL + "/" + n for n in HOUSE_MATERIALS]
+           + [HOUSE_TEXTURE_DIR_REL + "/" + n for n in HOUSE_TEXTURES]
+           if kind == "first_person" else [])
         # 2026-11-03：第三人称自带一个**能看见的角色**。
         # ⚠ 只列进清单、不在这里造内容 —— 模型是二进制，由 main() 拷。
         #   2026-11-07 起模板**不再带状态机**：玩家走硬编码四态 + 空中三态，
@@ -982,19 +1019,14 @@ README_TEMPLATE = '''\
 在启动器里打开这个工程（或直接打开 `venn.project.json`），按 Play：
 
 1. `WASD` 移动，`Shift` 疾跑，`Space` 跳跃（这是默认绑定）
-2. 出生点在**街心**：引擎按场景里的 `GameStart` 生成玩家，Console 打印
-   `GAME-READY` / `GAME-MODE`
-3. 这一版**没有**摆玩法道具 —— 起始场景是一条街 + 12 栋房子 + 树。
-   想加东西直接拖进视口；`scripts/pickup.vks` / `scripts/portal.vks` 是
-   现成可抄的示例（收集物 / 终点），挂到新实体上就会跑
-{{PLAYER_PLAY}}{{VIEW_ITEM}}
+{{SPAWN_LINE}}{{START_PLAY}}{{PLAYER_PLAY}}{{VIEW_ITEM}}
 
-{{VIEW_SECTION}}## 目录结构
+{{START_SECTION}}{{VIEW_SECTION}}## 目录结构
 
 | 路径 | 作用 |
 |---|---|
 | `venn.project.json` | 工程身份（名字 / 类型 / 起始场景 / 代码模式），启动器写，别手改 |
-| `assets/scenes/main.json` | **初始场景**：二次元小镇（街道 / 12 栋房子 / 树 / 灌木）+ `GameStart` 出生点 |
+{{START_ROW}}| `assets/scenes/main.json` | **{{START_MAIN_LABEL}}**：二次元小镇（街道 / 12 栋房子 / 树 / 灌木）+ `GameStart` 出生点 |
 | `assets/scenes/terrain.json` | 地形样例：一块 257×257 的土黄地形 + 出生点，想看"地形怎么用"就打开它 |
 | `assets/scripts/main.vks` | **游戏逻辑主脚本**（挂在 `GameStart` 上，管流程与世界状态） |
 | `assets/scripts/pickup.vks` | 收集物逻辑（挂到任意实体上即生效，可多份实例各自持状态） |
@@ -1048,6 +1080,45 @@ README_TEMPLATE = '''\
 # （工程名 `__PROJECT_NAME__` 是创建期才替换的另一套）。这两节一旦只写进
 # 模板目录，`gen_templates.py --check` 就永远红着，下一次谁重跑生成器就
 # 把它们抹掉 —— 2026-11-07 换角色模型时踩过一次，靠 `git diff` 才发现。
+TP_SPAWN_LINE = '''\
+2. 出生点在**街心**：引擎按场景里的 `GameStart` 生成玩家，Console 打印
+   `GAME-READY` / `GAME-MODE`
+'''
+FP_SPAWN_LINE = '''\
+2. 出生点在**封闭小屋门内侧**，面朝大理石圆桌与屋顶自然灯；引擎按
+   `GameStart` 生成第一人称玩家，Console 打印 `GAME-READY` / `GAME-MODE`
+'''
+TP_START_PLAY = '''\
+3. 这一版**没有**摆玩法道具 —— 起始场景是一条街 + 12 栋房子 + 树。
+   想加东西直接拖进视口；`scripts/pickup.vks` / `scripts/portal.vks` 是
+   现成可抄的示例（收集物 / 终点），挂到新实体上就会跑
+'''
+FP_START_PLAY = '''\
+3. 这一版**没有**摆玩法道具 —— 起始场景是一间封闭小屋。想加东西直接
+   拖进视口；`scripts/pickup.vks` / `scripts/portal.vks` 是现成可抄的示例
+   （收集物 / 终点），挂到新实体上就会跑
+'''
+TP_START_ROW = ""   # 第三人称仍以 main.json 为起始场景，目录表里不额外加行
+FP_START_ROW = '''\
+| `assets/scenes/tutorial_house/first_person_start.json` | **初始场景**：封闭小屋（木地板 / 白内墙 / 水泥外墙 / 大理石圆桌 / 两张木长椅 / 带把手木门 / 屋顶自然灯）+ 门内侧 `GameStart` |
+| `assets/data/tutorial_house/materials/` | 小屋自带的 8 个 `.vmat`（编辑器材质编辑器可直接打开） |
+| `assets/textures/materials/tutorial_house/` | 小屋自带的 8 张程序化贴图 |
+'''
+FP_START_SECTION = '''\
+## 起始场景：封闭小屋
+
+新建工程的 `venn.project.json` 与 `assets/game.json` 都指向
+`scenes/tutorial_house/first_person_start.json` —— 一打开就是那间封闭小屋：
+门在身后、桌子在正前方、屋顶灯在头顶。八种材质（大理石 / 木地板 / 木椅 /
+白灰泥 / 水泥 / 黄褐木门 / 金属把手 / 灯罩）连同贴图一起拷进工程，
+可以直接在材质编辑器里打开改参数，不依赖引擎安装目录。`GameStart` 的
+`fovFirst` 在这份场景里显式写成了 **55**（与案例截图同一视角），下面说的
+"默认 80"是其它场景不写这个字段时的引擎默认值。
+
+想回到原来的小镇起点：在编辑器里打开 `assets/scenes/main.json` 即可，那份
+场景仍然随第一人称模板一起发布。
+
+'''
 FP_VIEW_SECTION = '''\
 ## 视角与眼位（对标 UE5 的 FirstPerson 模板）
 
@@ -1189,6 +1260,16 @@ def build_readme(kind, spec):
     text = text.replace("{{KIND}}", kind)
     text = text.replace("{{LABEL}}", spec["label"])
     text = text.replace("{{SUMMARY}}", spec["summary"])
+    text = text.replace("{{SPAWN_LINE}}",
+                        FP_SPAWN_LINE if kind == "first_person" else TP_SPAWN_LINE)
+    text = text.replace("{{START_PLAY}}",
+                        FP_START_PLAY if kind == "first_person" else TP_START_PLAY)
+    text = text.replace("{{START_MAIN_LABEL}}",
+                        "备用场景" if kind == "first_person" else "初始场景")
+    text = text.replace("{{START_ROW}}",
+                        FP_START_ROW if kind == "first_person" else TP_START_ROW)
+    text = text.replace("{{START_SECTION}}",
+                        FP_START_SECTION if kind == "first_person" else "")
     # 2026-11-03：第三人称模板自带可见角色。README 里必须**说清楚它在哪、
     # 怎么换** —— 否则"我的工程里有个黑色小人"会被当成 bug。
     if kind == "third_person":
@@ -1272,6 +1353,14 @@ def generate_texts():
         files[base + "/assets/scenes/main.json"] = dump_json(build_scene(kind, spec))
         files[base + "/assets/scenes/terrain.json"] = \
             dump_json(build_terrain_scene(kind, spec))
+        if kind == "first_person":
+            # 小屋起始场景与其 8 个材质是**文本资产**：读仓库生成物原样拷入。
+            # 源文件由 gen_material_editor_house_demo.py 产出，避免两处漂移。
+            files[base + "/" + HOUSE_START_SCENE_REL] = read_repo_text(
+                HOUSE_START_SCENE_REL).replace("\r\n", "\n")
+            for name in HOUSE_MATERIALS:
+                rel = HOUSE_MATERIAL_DIR_REL + "/" + name
+                files[base + "/" + rel] = read_repo_text(rel).replace("\r\n", "\n")
         files[base + "/assets/game.json"] = dump_json(build_game_json(kind, spec))
         files[base + "/config/render.json"] = "{}\n"
         # ⚠ 两个类型的脚本内容**逐字相同**（差异在场景的 player/camera 段）：
@@ -1341,6 +1430,25 @@ def main():
             shutil.copyfile(src, p)
         else:
             print("⚠ 缺少角色模型源文件: " + src_rel, file=sys.stderr)
+
+    # ---- 小屋贴图（二进制，与第一人称起始场景配套）----
+    # 8 张 512×512 PNG 总量很小，--check 也逐字节比对：贴图悄悄换掉而
+    # .vmat 没动时，画面会变但模板校验不该装作没看见。
+    for name in HOUSE_TEXTURES:
+        src = os.path.join(REPO_ROOT, HOUSE_TEXTURE_DIR_REL, name)
+        dst = os.path.join(OUT_ROOT, "first_person", HOUSE_TEXTURE_DIR_REL, name)
+        if args.check:
+            if not (os.path.isfile(src) and os.path.isfile(dst)):
+                drift.append("first_person/" + HOUSE_TEXTURE_DIR_REL + "/" +
+                             name + " (missing)")
+            elif open(src, "rb").read() != open(dst, "rb").read():
+                drift.append("first_person/" + HOUSE_TEXTURE_DIR_REL + "/" +
+                             name + " (bytes differ)")
+        elif os.path.isfile(src):
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)
+        else:
+            print("⚠ 缺少小屋贴图源文件: " + src, file=sys.stderr)
 
     # ---- 清掉"上一版生成过、这一版不再生成"的文件 ----
     # ⚠ 必须清：`createFromTemplate` 是 `copyTree(模板目录)` —— **整目录**

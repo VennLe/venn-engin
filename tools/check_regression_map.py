@@ -164,9 +164,10 @@ run("editor/InspectorPanel.cpp → 面板块全家族", OLD,
           "verify_material_library",
           # 2026-10-24：GameStart 升级成"出生参数"，Inspector 新增
           # `drawGameStartSection`（`INS-GAMESTART-HEADER/MODE/SPAWN/ENABLED`）。
-          # 那段是**编辑期唯一**能改视角模式（第一/第三人称）的落点，
-          # 所以 verify_gamestart_edit 的 [1b] 组必须跟着它跑。
-          "verify_gamestart_edit",
+          # 2026-11-25 起视角模式在**两处**可改：这里与角色面板，所以
+          # verify_gamestart_edit 仍是这里的 owner，另外还要带上新的
+          # 静态契约闸门（它断言这段控件没有被删）。
+          "verify_gamestart_edit", "verify_editor_feat_2026_11_25",
           # 2026-10-24（第六轮）：Layer materials 上方新增"材质包目录 + 档位
           # + Refresh"两行（`INS-MATSRC-DIR/TIER/REFRESH/STATUS`）。
           # 这条用例走的就是那几个控件，改 `drawMaterialSourceRow` 必重跑。
@@ -271,7 +272,11 @@ run("editor/InspectorPanel.cpp → 面板块全家族", OLD,
           # P1（2026-11-10）：Animation 页签新增 graphPath / boneMapPath
           # 两个输入框（INS-ANIM-GRAPH / INS-ANIM-BONEMAP 锚点），
           # verify_p1_animgraph 的 D 组验的就是它们真的画得出来。
-          "verify_p1_animgraph"})
+          "verify_p1_animgraph",
+          # 2026-12-05：每个可编辑属性后面的「重置」小按钮就画在本文件
+          # 的 Transform / Visibility / Mesh / Light / Collision 五段里，
+          # 新闸门验的是按钮锚点 + 真写了默认值 + 撤销可回退。
+          "verify_property_reset"})
 # 2026-10-28（#317）：分栏 → 视口几何。
 # `editor/SplitLayout.*` 管的是"左栏多宽"，而视口的左右边界就是它算出来的：
 #   · verify_viewport      —— CONVERGED_VP / V1d2 / V3 骨架全跟着分栏走；
@@ -297,6 +302,8 @@ run("editor/SplitLayout.cpp → 分栏与视口几何", OLD,
 run("editor/EditorContext.cpp → 选择集（多选）", OLD,
     with_change("editor/EditorContext.cpp"),
     want={"verify_audio", "verify_char_locomotion", "verify_editor_play_terrain",
+          # 2026-11-25：框选遮挡开关的状态本体 + setter 日志落在这个文件里。
+          "verify_editor_feat_2026_11_25",
           "verify_i18n_coverage", "verify_material_import",
           "verify_multiselect", "verify_play_mouse_capture",
           "verify_player_feel", "verify_prefab", "verify_script_editor",
@@ -835,6 +842,8 @@ run("editor/CharacterWindow.cpp → 预览与地形并存", OLD,
     # 这个文件 —— 删掉它，约束在画面上就"完全不生效"，但所有数值断言还绿
     # （自检不走编辑器），只有 verify_constraints 的 B 组会红。
     want={"verify_character_import", "verify_character_window",
+          # 2026-11-25：视角模式下拉（CHAR-VIEW-MODE）搬进了这个面板。
+          "verify_editor_feat_2026_11_25",
           "verify_i18n_coverage", "verify_preview_terrain",
           "verify_char_locomotion", "verify_char_preview",
           "verify_pose_mode", "verify_dope_sheet", "verify_rig_edit",
@@ -888,6 +897,9 @@ run("editor/EditorScene.cpp → 默认角色装配", OLD,
           # 时才生成玩家实体（PLAYER-SPAWN 锚点），
           # verify_editor_play_terrain 的 T1b 就是断它。
           "verify_editor_play_terrain",
+          # 2026-12-04：createPrimitive 里新增"创建即挂胶囊碰撞体"
+          # （EDIT-AUTO-COLLIDER 锚点），静态闸门必须跟着这个文件的改动走。
+          "verify_collision_feat_2026_12_04",
           "verify_i18n_coverage", "verify_model_scale", "verify_player",
           "verify_player_feel"})
 # ⚠ 按键翻译表 `engine/ui/KeyCodes.*` **故意不做夹具**：`engine/ui/**` 在

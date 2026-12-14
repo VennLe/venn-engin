@@ -86,6 +86,10 @@ double Input::scrollDelta() {
     return g_uiMouse ? 0.0 : g_scrollDelta;
 }
 
+double Input::scrollDeltaRaw() {
+    return g_scrollDelta;   // 不查 g_uiMouse，见 Input.h 的说明
+}
+
 void Input::cursorPos(double* x, double* y) {
     if (x) *x = g_cursorX;
     if (y) *y = g_cursorY;

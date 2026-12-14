@@ -55,43 +55,32 @@ layout(location = 4) in vec4 inTint;       // rgb = 颜色变体
 
 layout(location = 0) out vec3 outColor;
 layout(location = 1) out float outH;
+// 2026-12-11：世界坐标与法线，供 grass.frag 采 CSM / GI。
+layout(location = 2) out vec3 vWorldPos;
+layout(location = 3) out vec3 vNormal;
+
+// 草叶的世界坐标变换（几何 + 风场），与 grass.shadow.vert 共用同一份。
+#include "venn_grass_blade.glsl"
 
 void main() {
-    const float h     = clamp(inBlade.y, 0.0, 1.0);
-    const float len   = max(inPosLength.w, 0.001);
-    const float width = max(inRotPhase.w, 0.001);
-    const float yaw   = inRotPhase.x;
-    const float c = cos(yaw);
-    const float s = sin(yaw);
-
-    // 草叶是 X-Y 平面上的一片渐细薄片，绕 Y 轴旋到实例朝向。
-    vec3 local = vec3(inBlade.x * width, h * len, 0.0);
-    vec3 rotated = vec3(local.x * c, local.y, local.x * s);
-    // 初始倾斜：strandAt 的 leanRad，让整片草不会齐刷刷朝上。
-    rotated.xz += vec2(c, s) * (inRotPhase.y * h * len);
-
-    vec3 world = inPosLength.xyz + rotated;
-
-    // ---------------- 风场 ----------------
-    // 全局方向风 + 相位错开的高频布朗抖动，阻尼越大越稳。
-    // 按 h^1.6 加权：根部严格不动，尖端摆得最多。
-    const float strength = max(gp.params.x, 0.0);
-    if (strength > 0.0 && h > 0.0) {
-        const vec3  dir   = normalize(gp.dirTime.xyz);
-        const float t     = gp.dirTime.w;
-        const float damp  = clamp(gp.params.z, 0.0, 1.0);
-        const float brown = max(gp.params.y, 0.0);
-        const float amp   = strength * (1.0 - damp * 0.5);
-        const float spatial = (inPosLength.x * dir.x +
-                               inPosLength.z * dir.z) * 0.35;
-        const float slow = sin(inRotPhase.z + t * 2.3 + spatial);
-        const float fast = sin(inRotPhase.z * 1.7 + t * 5.1);
-        const float gust = 0.62 * slow + 0.38 * (1.0 - damp) * fast * brown;
-        const float bend = pow(h, 1.6);
-        world += dir * (amp * gust * bend * len);
-    }
+    // 草叶的世界坐标变换（几何 + 风场）抽在 venn_grass_blade.glsl 里，
+    // grass.shadow.vert 共用同一份 —— 两处各写一遍的话，影子与草叶会按
+    // 两套公式摆，自阴影条纹刷满草地且不报错。
+    float h;
+    const vec3 world = vennGrassBladeWorld(inBlade, inPosLength, inRotPhase, h);
 
     gl_Position = ubo.proj * ubo.view * vec4(world, 1.0);
     outColor = mix(gp.rootColor.rgb, gp.tipColor.rgb, h) * inTint.rgb;
     outH = h;
+
+    // ---------------- 2026-12-11：接光照要的世界坐标与法线 ----------------
+    vWorldPos = world;
+    // 法线**朝世界 +Z**（引擎 Z-up），不是草叶的面法线。
+    // 草叶是双面薄片（cullMode = NONE）：用面法线的话，一半草叶背对太阳
+    // 会直接黑掉，逆光时整片草地发黑。这与 FoliageMesh.cpp 的 kUpCard
+    // （"薄片法线统一朝上"）是同一条约定。
+    // ⚠ 草叶几何本身沿 +Y 生长（上面那段是既有实现），那是一处历史不一致，
+    //   本次不动 —— 改了会动到 verify_grass_gpu 的既有像素判据。法线只
+    //   影响受光方向，不改几何。
+    vNormal = vec3(0.0, 0.0, 1.0);
 }

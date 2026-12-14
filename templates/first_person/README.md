@@ -7,13 +7,26 @@
 在启动器里打开这个工程（或直接打开 `venn.project.json`），按 Play：
 
 1. `WASD` 移动，`Shift` 疾跑，`Space` 跳跃（这是默认绑定）
-2. 出生点在**街心**：引擎按场景里的 `GameStart` 生成玩家，Console 打印
-   `GAME-READY` / `GAME-MODE`
-3. 这一版**没有**摆玩法道具 —— 起始场景是一条街 + 12 栋房子 + 树。
-   想加东西直接拖进视口；`scripts/pickup.vks` / `scripts/portal.vks` 是
-   现成可抄的示例（收集物 / 终点），挂到新实体上就会跑
+2. 出生点在**封闭小屋门内侧**，面朝大理石圆桌与屋顶自然灯；引擎按
+   `GameStart` 生成第一人称玩家，Console 打印 `GAME-READY` / `GAME-MODE`
+3. 这一版**没有**摆玩法道具 —— 起始场景是一间封闭小屋。想加东西直接
+   拖进视口；`scripts/pickup.vks` / `scripts/portal.vks` 是现成可抄的示例
+   （收集物 / 终点），挂到新实体上就会跑
 4. `V` 键切到第三人称再切回来（`ToggleView`，手柄是 Y），镜头是一段
    **过渡**不是硬切 —— 见下面「视角与眼位」
+
+## 起始场景：封闭小屋
+
+新建工程的 `venn.project.json` 与 `assets/game.json` 都指向
+`scenes/tutorial_house/first_person_start.json` —— 一打开就是那间封闭小屋：
+门在身后、桌子在正前方、屋顶灯在头顶。八种材质（大理石 / 木地板 / 木椅 /
+白灰泥 / 水泥 / 黄褐木门 / 金属把手 / 灯罩）连同贴图一起拷进工程，
+可以直接在材质编辑器里打开改参数，不依赖引擎安装目录。`GameStart` 的
+`fovFirst` 在这份场景里显式写成了 **55**（与案例截图同一视角），下面说的
+"默认 80"是其它场景不写这个字段时的引擎默认值。
+
+想回到原来的小镇起点：在编辑器里打开 `assets/scenes/main.json` 即可，那份
+场景仍然随第一人称模板一起发布。
 
 ## 视角与眼位（对标 UE5 的 FirstPerson 模板）
 
@@ -91,7 +104,10 @@ UE 的两个角色模板在这一点上**互斥**，别把第三人称的手感�
 | 路径 | 作用 |
 |---|---|
 | `venn.project.json` | 工程身份（名字 / 类型 / 起始场景 / 代码模式），启动器写，别手改 |
-| `assets/scenes/main.json` | **初始场景**：二次元小镇（街道 / 12 栋房子 / 树 / 灌木）+ `GameStart` 出生点 |
+| `assets/scenes/tutorial_house/first_person_start.json` | **初始场景**：封闭小屋（木地板 / 白内墙 / 水泥外墙 / 大理石圆桌 / 两张木长椅 / 带把手木门 / 屋顶自然灯）+ 门内侧 `GameStart` |
+| `assets/data/tutorial_house/materials/` | 小屋自带的 8 个 `.vmat`（编辑器材质编辑器可直接打开） |
+| `assets/textures/materials/tutorial_house/` | 小屋自带的 8 张程序化贴图 |
+| `assets/scenes/main.json` | **备用场景**：二次元小镇（街道 / 12 栋房子 / 树 / 灌木）+ `GameStart` 出生点 |
 | `assets/scenes/terrain.json` | 地形样例：一块 257×257 的土黄地形 + 出生点，想看"地形怎么用"就打开它 |
 | `assets/scripts/main.vks` | **游戏逻辑主脚本**（挂在 `GameStart` 上，管流程与世界状态） |
 | `assets/scripts/pickup.vks` | 收集物逻辑（挂到任意实体上即生效，可多份实例各自持状态） |

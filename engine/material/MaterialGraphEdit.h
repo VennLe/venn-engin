@@ -58,6 +58,10 @@ bool          foldGraphToParams(const MaterialGraph& g,
 const char*   slotNodeType(MGSlot s);
 // 给定节点类型，返回它的默认参数值；未知类型返回 Float(0)。
 MGValue       defaultNodeValue(const std::string& type);
+// Blender 对齐节点允许“每个输入一个内联参数”：未连线时直接取该参数，
+// 因此数值/向量不必先建一个常量节点。顺序与 MGNodeDesc::inputs 一致。
+std::vector<MGValue> defaultNodeParams(const std::string& type);
+const char*          nodeParamLabel(const MGNode& n, std::size_t index);
 
 // ------------------------------------------------------------
 // 编辑操作（都直接改 g；失败时 g 保持不变）
@@ -72,6 +76,10 @@ bool          removeNodes(MaterialGraph& g,
                           const std::vector<std::uint32_t>& ids);
 bool          setNodeParam(MaterialGraph& g, std::uint32_t id,
                            const MGValue& v);
+// 多参数节点（Math / Vector / Color / Texture）的第 index 个内联输入。
+// setNodeParam() 等价于 setNodeParamAt(..., 0, v)，P1 语义不变。
+bool          setNodeParamAt(MaterialGraph& g, std::uint32_t id,
+                             std::size_t index, const MGValue& v);
 bool          setNodePos(MaterialGraph& g, std::uint32_t id,
                          const glm::vec2& p);
 bool          setNodeComment(MaterialGraph& g, std::uint32_t id,

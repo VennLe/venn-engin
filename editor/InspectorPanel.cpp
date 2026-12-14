@@ -88,6 +88,98 @@ bool removeButton() {
     return clicked;
 }
 
+// ---------------------------------------------------------------- 属性重置按钮
+//
+// 重置日志的值字符串化：模板 T 可能是 float / bool / glm::vec3，
+// 统一走重载，避免模板里 static_cast<double> 编译失败。
+inline std::string resetValStr(float v) {
+    char b[64]; std::snprintf(b, sizeof(b), "%.4f", static_cast<double>(v)); return b;
+}
+inline std::string resetValStr(bool v) { return v ? "1" : "0"; }
+inline std::string resetValStr(const glm::vec3& v) {
+    char b[96];
+    std::snprintf(b, sizeof(b), "(%.4f,%.4f,%.4f)", static_cast<double>(v.x),
+                  static_cast<double>(v.y), static_cast<double>(v.z));
+    return b;
+}
+
+// 2026-12-05：每个可编辑属性后面跟一个"重置"小按钮，把该字段恢复到
+// **出厂默认值**（组件构造默认值），与分区标题右键菜单的 Reset to Default
+// 同一语义，只是粒度从"整段组件"降到"单个字段"。
+//
+// 设计要点：
+//   · 走 RawBytesEditCommand（与 fieldEdit/discreteEdit 同一条撤销链），
+//     当前值已经是默认时不入栈——不污染历史、也不标脏。
+//   · `enable` 由调用点传（Locked / 运行态 / 只读资产要禁用），禁用时按钮
+//     照常画并 logRect，验收脚本读得到锚点，但点了不会改值。
+//   · tag 同时是 logRect 标签（"INS-RESET <tag>"）和 ImGui ID 后缀，所以
+//     同名的 Intensity 在 Point / Spot 下不会撞；`TRL("Reset##ins-reset-")`
+//     的可见文字走词典 "Reset"→"重置"，后缀只做 ID。
+//   · 默认值必须是**局部左值**：RawBytesEditCommand 按字节拷贝，传临时量的
+//     地址在这里是安全的（构造时立即拷走），但传 nullptr 不行。
+template <typename T>
+bool resetFieldButton(EditorContext& ctx, const char* tag, const char* label,
+                      T* target, const T& def, bool enable = true,
+                      bool newLine = false) {
+    if (newLine) {
+        // Transform 的 DragFloat3 三列 + 标签 + "Reset" 塞不进约 250px 的
+        // 面板可用宽：同行时数值被压成 "3.0("。改为另起一行右对齐，
+        // 数值恢复原宽度，按钮也完整显示。
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                             ImGui::GetContentRegionAvail().x - 76.0f);
+    } else {
+        ImGui::SameLine();
+    }
+    ImGui::BeginDisabled(!enable);
+    const std::string id = std::string("Reset##ins-reset-") + tag;
+    const bool clicked = ImGui::SmallButton(TRL(id.c_str()));
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip(TR("Reset '%s' to default (%s)"), label, tag);
+    logRect((std::string("INS-RESET ") + tag).c_str(),
+            ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    ImGui::EndDisabled();
+
+    if (!clicked || !enable || !ctx.isEditing()) return false;
+    if (std::memcmp(target, &def, sizeof(T)) == 0) return false;
+    T before = *target;
+    *target = def;
+    ctx.commands().pushAlreadyApplied(std::make_unique<RawBytesEditCommand>(
+        std::string("Reset ") + label, target, &before, target, sizeof(T)));
+    ctx.setStatus(std::string("Reset ") + label);
+    ctx.dirty() = true;
+    // 验证锚点：把"点过 + 真写了值"变成可读证据。截图看不出 R 按钮
+    // 是否生效（早先 Transform 的 R 就是只压命令不赋值），日志能。
+    if (std::getenv("MYVK_LOG_RECTS")) {
+        const std::string bs = resetValStr(before), as = resetValStr(def);
+        VK_LOG_INFO("INS-RESET-APPLIED %s before=%s after=%s", tag,
+                    bs.c_str(), as.c_str());
+    }
+    return true;
+}
+
+// std::string 字段（灯光的 IES / Light Function）不能走 RawBytesEditCommand
+// ——按字节回滚一个带 SSO 的字符串是未定义行为。走 structuralEdit 的场景
+// 快照，与既有 defaultClip / graphPath 的写法一致。
+inline bool resetStringButton(EditorContext& ctx, const char* tag,
+                              const char* label, std::string* target,
+                              const char* def, bool enable = true) {
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!enable);
+    const std::string id = std::string("Reset##ins-reset-") + tag;
+    const bool clicked = ImGui::SmallButton(TRL(id.c_str()));
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip(TR("Reset '%s' to default (%s)"), label, tag);
+    logRect((std::string("INS-RESET ") + tag).c_str(),
+            ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    ImGui::EndDisabled();
+    if (!clicked || !enable || !ctx.isEditing()) return false;
+    const std::string d(def);
+    if (*target == d) return false;
+    ctx.structuralEdit(std::string("Reset ") + label,
+                       [&]() { *target = d; });
+    return true;
+}
+
 // E11 字段拖拽微调：按住 Shift 时拖拽速度降到 1/10，方便精修小数值
 // （ImGui 原生 DragFloat 没有"慢速修饰键"，所以在调用点把 speed 包一层）。
 float sp(float base) { return ImGui::GetIO().KeyShift ? base * 0.1f : base; }
@@ -615,7 +707,7 @@ void InspectorPanel::drawTabContent(ecs::Entity e) {
         case InspTab::Animation: drawTabAnimation(e); break;
         case InspTab::Sequence:  drawTabSequence(e); break;
         case InspTab::Dialogue:  drawTabDialogue(e); break;
-        case InspTab::Gameplay:  drawTabGameplay(e); break;
+        case InspTab::Gameplay:  drawTabGameplay(e); drawInteractableSection(e); break;
         case InspTab::All:       drawTabAll(e); break;
         case InspTab::Count:     break;
     }
@@ -2087,6 +2179,425 @@ void InspectorPanel::drawTriggerSection(ecs::Entity e) {
             m_ctx.editorScene().world().remove<ecs::TriggerComponent>(e);
         });
         VK_LOG_INFO("INS-PHYS-TRIGGER-REMOVE entity=%u", e.id);
+    }
+    ImGui::EndDisabled();
+}
+
+// ---------------------------------------------------------------- 交互体（P0-4 / P1-1）
+//
+// 面板分三段：体积与触发方式（P0-4）→ 规则表可视化编辑（P1-1）→ 删除组件。
+//
+// ⚠ 这一段刻意与 `drawTriggerSection` 并列而不是合并：触发体的事件只在物理
+//   世界里产出（编辑器 Play 根本没有 ContactTracker），而交互体是纯几何、
+//   编辑器与运行时逐位一致。两者放在一起只会让作者以为它们是同一件事。
+
+// 规则表问题的人话解释（面板按它标红；`code` 才是给日志 / 判据用的稳定标识）。
+static const char* ruleIssueHint(interaction::RuleIssueCode c) {
+    switch (c) {
+        case interaction::RuleIssueCode::DeadFrom:
+            return "this 'from' state is never reached: it is not the current "
+                   "state and no rule sets it, so the rule can never fire";
+        case interaction::RuleIssueCode::EmptyEventName:
+            return "an 'event' rule with no name never fires (an empty emit is "
+                   "dropped by the event bus)";
+        case interaction::RuleIssueCode::EmptyActionName:
+            return "this action has no name, so it does nothing";
+        case interaction::RuleIssueCode::UnknownCondOp:
+            return "unknown comparison: the condition is always false (a state "
+                   "condition only accepts == / !=)";
+        case interaction::RuleIssueCode::Shadowed:
+            return "an earlier rule has the same trigger and the same "
+                   "conditions, and the first match wins - this one never fires";
+        case interaction::RuleIssueCode::NoEffect:
+            return "no 'to' state, no actions and no call hook: matching this "
+                   "rule changes nothing";
+    }
+    return "";
+}
+
+// 断链问题的人话解释（面板按它标红；`code` 才是给日志 / 判据用的稳定标识）。
+static const char* linkIssueHint(interaction::LinkIssueCode c) {
+    switch (c) {
+        case interaction::LinkIssueCode::MissingTarget:
+            return "this 'call' action points at an entity name that does not "
+                   "exist in the scene, so the hook can never run";
+        case interaction::LinkIssueCode::MissingHook:
+            return "the target entity has a script, but no 'on call' hook with "
+                   "this name";
+        case interaction::LinkIssueCode::MissingSelfHook:
+            return "this interactable has a script, but no 'on call' hook with "
+                   "this name";
+        case interaction::LinkIssueCode::OrphanEvent:
+            return "this rule listens for an event that nothing in the scene "
+                   "emits (no 'emit' action and no emitEvent() call)";
+    }
+    return "";
+}
+
+void InspectorPanel::drawInteractableSection(ecs::Entity e) {
+    if (!e.valid()) return;
+    ecs::World& w = m_ctx.editorScene().world();
+    auto* ia = w.get<ecs::InteractableComponent>(e);
+    if (!ia) return;
+
+    const bool open = sectionHeader("Interactable", true, e);
+    logRect("INS-IA-HEADER", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    if (!open) return;
+
+    hint("Pure geometry: whoever has a Character Controller and overlaps this "
+         "volume gets an Enter / Exit. No physics world needed - this works "
+         "identically in the editor and in the shipped game.");
+
+    ImGui::BeginDisabled(!m_ctx.isEditing());
+    bool en = ia->volume.enabled;
+    if (ImGui::Checkbox(TR("Enabled"), &en)) {
+        ia->volume.enabled = en;
+        discreteEdit(m_ctx, "Interactable Enabled", &ia->volume.enabled, !en);
+    }
+
+    // ---- 形状 ----
+    int shape = static_cast<int>(ia->volume.shape);
+    ImGui::SetNextItemWidth(kPhysParamW);
+    if (ImGui::Combo(TR("Shape"), &shape, "Sphere\0Capsule\0")) {
+        const int prev = static_cast<int>(ia->volume.shape);
+        ia->volume.shape = shape == 1 ? interaction::VolumeShape::Capsule
+                                      : interaction::VolumeShape::Sphere;
+        discreteEdit(m_ctx, "Interactable Shape", &ia->volume.shape,
+                     static_cast<interaction::VolumeShape>(prev));
+    }
+    const float r0 = ia->volume.radius;
+    ImGui::SetNextItemWidth(kPhysParamW);
+    ImGui::SliderFloat(TRL("Radius"), &ia->volume.radius, 0.1f, 6.0f, TR("%.2f m"));
+    fieldEdit(m_ctx, "Interactable Radius", &ia->volume.radius, r0);
+    if (ia->volume.shape == interaction::VolumeShape::Capsule) {
+        const float hh0 = ia->volume.halfHeight;
+        ImGui::SetNextItemWidth(kPhysParamW);
+        ImGui::SliderFloat(TRL("Half Height"), &ia->volume.halfHeight, 0.0f, 4.0f,
+                           TR("%.2f m"));
+        fieldEdit(m_ctx, "Interactable Half Height", &ia->volume.halfHeight, hh0);
+    }
+
+    // ---- 交互方式 ----
+    bool autoTrig = ia->autoTrigger;
+    if (ImGui::Checkbox(TR("Auto Trigger"), &autoTrig)) {
+        ia->autoTrigger = autoTrig;
+        discreteEdit(m_ctx, "Interactable Auto", &ia->autoTrigger, !autoTrig);
+    }
+    ImGui::SetItemTooltip(TRL("On = fires the moment something walks in "
+                              "(pickups / portals). Off = needs the input "
+                              "action below (doors / levers)."));
+
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "%s", ia->inputAction.c_str());
+    ImGui::SetNextItemWidth(kPhysParamW);
+    if (ImGui::InputText(TR("Input Action"), buf, sizeof(buf))) {
+        ia->inputAction = buf;
+    }
+    ImGui::SetItemTooltip(TRL("An InputMap action name, not a key code "
+                              "(the default is Interact)."));
+
+    const float cd0 = ia->cooldown;
+    ImGui::SetNextItemWidth(kPhysParamW);
+    ImGui::SliderFloat(TRL("Cooldown"), &ia->cooldown, 0.0f, 10.0f, TR("%.2f s"));
+    fieldEdit(m_ctx, "Interactable Cooldown", &ia->cooldown, cd0);
+
+    // ---- 提示与状态 ----
+    std::snprintf(buf, sizeof(buf), "%s", ia->promptKey.c_str());
+    ImGui::SetNextItemWidth(kPhysParamW);
+    if (ImGui::InputText(TR("Prompt Key"), buf, sizeof(buf))) {
+        ia->promptKey = buf;
+    }
+    ImGui::SetItemTooltip(TRL("i18n key shown while the player stands here. "
+                              "Empty = no prompt."));
+
+    std::snprintf(buf, sizeof(buf), "%s", ia->state.c_str());
+    ImGui::SetNextItemWidth(kPhysParamW);
+    if (ImGui::InputText(TR("State"), buf, sizeof(buf))) {
+        ia->state = buf;
+    }
+    ImGui::SetItemTooltip(TRL("Current state name. Rules with a 'from' only "
+                              "fire in the matching state. This is the value "
+                              "that is saved and restored."));
+
+    // ---- 规则表（P1-1：可视化编辑 + 非法转移标红）----
+    //
+    // ⚠ 声明顺序 = 优先级（`matchRule` 取第一条命中）。所以这里必须给
+    //   "上移 / 下移" —— 只给"删除"的话，作者想改优先级只能删了重配。
+    ImGui::Separator();
+    ImGui::Text("%s: %d", TR("Rules"), static_cast<int>(ia->rules.size()));
+    ImGui::SetItemTooltip(TRL("Evaluated in order - the FIRST matching rule wins. "
+                              "A rule = event + optional state guard + conditions "
+                              "+ actions (+ optional state change)."));
+
+    const std::vector<interaction::RuleIssue> issues =
+        interaction::validateRules(ia->rules, ia->state);
+    if (!issues.empty()) {
+        // 加载期能看出来的死规则：现在直接摆在面板上，而不是等运行时
+        // "我配了规则，怎么没反应"（与 P0-2 行为树标红同一条纪律）。
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.40f, 1.0f));
+        for (const interaction::RuleIssue& is : issues) {
+            ImGui::TextWrapped("! #%d %s (%s) - %s", is.rule,
+                               interaction::ruleIssueCodeName(is.code), is.detail.c_str(),
+                               ruleIssueHint(is.code));
+        }
+        ImGui::PopStyleColor();
+    }
+
+    // ---- 断链（P1-2）----
+    //
+    // 与上面的死规则**分两组**显示：死规则是"这张表自己说不通"，断链是
+    // "表里写的名字在场景里不存在"。两者作者会去查的地方完全不同。
+    // ⚠ `m_linkQuery` 为空 = 没有交互运行时 → **不画**（查不了 ≠ 配错了）。
+    const std::vector<interaction::LinkIssue> links =
+        m_linkQuery ? m_linkQuery(e) : std::vector<interaction::LinkIssue>{};
+    if (!links.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.62f, 0.30f, 1.0f));
+        for (const interaction::LinkIssue& is : links) {
+            ImGui::TextWrapped("? #%d %s (%s) - %s", is.rule,
+                               interaction::linkIssueCodeName(is.code), is.detail.c_str(),
+                               linkIssueHint(is.code));
+        }
+        ImGui::PopStyleColor();
+    }
+
+    const auto textField = [](const char* label, std::string& s, const char* hint) {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "%s", s.c_str());
+        ImGui::SetNextItemWidth(kPhysParamW);
+        if (ImGui::InputText(label, buf, sizeof(buf))) s = buf;
+        if (hint && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", hint);
+    };
+
+    int removeRule = -1;
+    for (std::size_t i = 0; i < ia->rules.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        interaction::Rule& r = ia->rules[i];
+        const bool dead = std::any_of(issues.begin(), issues.end(),
+                                      [i](const interaction::RuleIssue& is) {
+                                          return is.rule == static_cast<int>(i);
+                                      });
+        // 断链也算"这条规则有问题"——标题一起变色，否则红字在面板顶部，
+        // 折叠起来的规则却看不出是哪一条。
+        const bool broken = std::any_of(links.begin(), links.end(),
+                                        [i](const interaction::LinkIssue& is) {
+                                            return is.rule == static_cast<int>(i);
+                                        });
+        const bool bad = dead || broken;
+        const std::string title = "#" + std::to_string(i) + "  " +
+                                  interaction::eventKindName(r.on) +
+                                  (r.from.empty() ? std::string("  *")
+                                                  : "  " + r.from) +
+                                  (r.to.empty() ? std::string() : " -> " + r.to);
+        if (bad) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.40f, 1.0f));
+        const bool open = ImGui::TreeNodeEx("##rule", ImGuiTreeNodeFlags_DefaultOpen, "%s",
+                                            title.c_str());
+        if (bad) ImGui::PopStyleColor();
+        if (open) {
+            // ---- 触发 ----
+            int on = static_cast<int>(r.on);
+            ImGui::SetNextItemWidth(kPhysParamW);
+            if (ImGui::Combo(TR("On"), &on, "Enter\0Exit\0Interact\0Event\0")) {
+                const interaction::EventKind prev = r.on;
+                r.on = static_cast<interaction::EventKind>(on);
+                discreteEdit(m_ctx, "Interactable Rule On", &r.on, prev);
+            }
+            if (r.on == interaction::EventKind::Event) {
+                textField(TR("Event Name"), r.eventName,
+                          "Name broadcast by an 'emit' action (or emitEvent() in a script). "
+                          "Empty = this rule can never fire.");
+            }
+            textField(TR("From"), r.from,
+                      "Only fire in this state. Empty = any state.");
+            textField(TR("To"), r.to,
+                      "State to switch to. Empty = keep the current state.");
+            textField(TR("Call Hook"), r.callHook,
+                      "Optional: call this script hook ('on call <name>') on the "
+                      "interactable itself. This is the escape hatch for anything "
+                      "the declarative fields cannot express.");
+
+            // ---- 条件 ----
+            ImGui::TextDisabled("%s: %d", TR("Conditions"), static_cast<int>(r.conditions.size()));
+            int removeCond = -1;
+            for (std::size_t ci = 0; ci < r.conditions.size(); ++ci) {
+                ImGui::PushID(static_cast<int>(ci) + 1000);
+                interaction::Condition& c = r.conditions[ci];
+                int kind = static_cast<int>(c.kind);
+                ImGui::SetNextItemWidth(110.0f);
+                if (ImGui::Combo("##kind", &kind, "Flag\0State\0Attr\0")) {
+                    const interaction::CondKind prev = c.kind;
+                    c.kind = static_cast<interaction::CondKind>(kind);
+                    discreteEdit(m_ctx, "Interactable Cond Kind", &c.kind, prev);
+                }
+                ImGui::SameLine();
+                textField("##key", c.key, nullptr);
+                ImGui::SameLine();
+                textField("##op", c.op,
+                          "One of >= <= > < == != (empty = '>=', i.e. non-zero). "
+                          "A state condition only accepts == / !=.");
+                ImGui::SameLine();
+                const double v0 = c.value;
+                ImGui::SetNextItemWidth(90.0f);
+                ImGui::DragScalar("##value", ImGuiDataType_Double, &c.value, 0.05f);
+                fieldEdit(m_ctx, "Interactable Cond Value", &c.value, v0);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("x")) removeCond = static_cast<int>(ci);
+                ImGui::PopID();
+            }
+            if (removeCond >= 0) {
+                m_ctx.structuralEdit("Remove Interactable Condition", [&]() {
+                    r.conditions.erase(r.conditions.begin() + removeCond);
+                });
+            }
+            if (ImGui::SmallButton(TR("Add Condition"))) {
+                m_ctx.structuralEdit("Add Interactable Condition", [&]() {
+                    interaction::Condition c;
+                    c.kind = interaction::CondKind::Flag;
+                    c.key = "flag_name";
+                    c.op = ">=";
+                    c.value = 1.0;
+                    r.conditions.push_back(c);
+                });
+            }
+
+            // ---- 动作 ----
+            ImGui::TextDisabled("%s: %d", TR("Actions"), static_cast<int>(r.actions.size()));
+            int removeAct = -1;
+            for (std::size_t ai = 0; ai < r.actions.size(); ++ai) {
+                ImGui::PushID(static_cast<int>(ai) + 2000);
+                interaction::Action& a = r.actions[ai];
+                int kind = static_cast<int>(a.kind);
+                ImGui::SetNextItemWidth(110.0f);
+                if (ImGui::Combo("##akind", &kind, "Tween\0Set Flag\0Emit\0Call\0")) {
+                    const interaction::ActionKind prev = a.kind;
+                    a.kind = static_cast<interaction::ActionKind>(kind);
+                    discreteEdit(m_ctx, "Interactable Action Kind", &a.kind, prev);
+                }
+                switch (a.kind) {
+                    case interaction::ActionKind::Tween: {
+                        ImGui::SameLine();
+                        int ch = static_cast<int>(a.channel);
+                        ImGui::SetNextItemWidth(90.0f);
+                        if (ImGui::Combo("##channel", &ch, "Pos\0Rot\0Scale\0")) {
+                            const interaction::TweenChannel prev = a.channel;
+                            a.channel = static_cast<interaction::TweenChannel>(ch);
+                            discreteEdit(m_ctx, "Interactable Tween Channel", &a.channel, prev);
+                        }
+                        const glm::vec3 to0 = a.to;
+                        ImGui::SetNextItemWidth(kPhysParamW);
+                        ImGui::DragFloat3("##to", &a.to.x, 0.05f);
+                        fieldEdit(m_ctx, "Interactable Tween To", &a.to, to0);
+                        ImGui::SetItemTooltip(TRL("Local target value. Rotation is in DEGREES "
+                                                  "(door = 0,0,-90). Scale tweens do not move "
+                                                  "the physics body."));
+                        const float s0 = a.seconds;
+                        ImGui::SetNextItemWidth(kPhysParamW);
+                        ImGui::SliderFloat(TRL("Seconds"), &a.seconds, 0.0f, 5.0f, TR("%.2f s"));
+                        fieldEdit(m_ctx, "Interactable Tween Seconds", &a.seconds, s0);
+                        int ease = static_cast<int>(a.ease);
+                        ImGui::SetNextItemWidth(kPhysParamW);
+                        if (ImGui::Combo(TR("Ease"), &ease,
+                                         "linear\0inQuad\0outQuad\0inOutQuad\0outCubic\0inOutCubic\0")) {
+                            const interaction::Ease prev = a.ease;
+                            a.ease = static_cast<interaction::Ease>(ease);
+                            discreteEdit(m_ctx, "Interactable Tween Ease", &a.ease, prev);
+                        }
+                        break;
+                    }
+                    case interaction::ActionKind::SetFlag: {
+                        ImGui::SameLine();
+                        textField("##fkey", a.key, "Global flag name (GameFlags).");
+                        ImGui::SameLine();
+                        const double v0 = a.value;
+                        ImGui::SetNextItemWidth(90.0f);
+                        ImGui::DragScalar("##fvalue", ImGuiDataType_Double, &a.value, 0.05f);
+                        fieldEdit(m_ctx, "Interactable Flag Value", &a.value, v0);
+                        break;
+                    }
+                    case interaction::ActionKind::Emit: {
+                        ImGui::SameLine();
+                        textField("##ename", a.name,
+                                  "Broadcast this event name (delivered next frame).");
+                        break;
+                    }
+                    case interaction::ActionKind::Call: {
+                        ImGui::SameLine();
+                        textField("##cname", a.name, "Script hook name: 'on call <name>'.");
+                        ImGui::SameLine();
+                        textField("##ctarget", a.target,
+                                  "Entity name to call. Empty = the interactable itself.");
+                        break;
+                    }
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("x")) removeAct = static_cast<int>(ai);
+                ImGui::PopID();
+            }
+            if (removeAct >= 0) {
+                m_ctx.structuralEdit("Remove Interactable Action", [&]() {
+                    r.actions.erase(r.actions.begin() + removeAct);
+                });
+            }
+            if (ImGui::SmallButton(TR("Add Action"))) {
+                m_ctx.structuralEdit("Add Interactable Action", [&]() {
+                    interaction::Action a;
+                    a.kind = interaction::ActionKind::Tween;
+                    a.channel = interaction::TweenChannel::Rot;
+                    a.to = glm::vec3(0.0f, 0.0f, -90.0f);
+                    a.seconds = 0.5f;
+                    a.ease = interaction::Ease::OutCubic;
+                    r.actions.push_back(a);
+                });
+            }
+
+            // ---- 顺序 / 删除 ----
+            ImGui::Separator();
+            if (ImGui::SmallButton(TR("Up")) && i > 0) {
+                m_ctx.structuralEdit("Move Interactable Rule Up", [&]() {
+                    std::swap(ia->rules[i], ia->rules[i - 1]);
+                });
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(TR("Down")) && i + 1 < ia->rules.size()) {
+                m_ctx.structuralEdit("Move Interactable Rule Down", [&]() {
+                    std::swap(ia->rules[i], ia->rules[i + 1]);
+                });
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(TR("Remove Rule"))) removeRule = static_cast<int>(i);
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    if (removeRule >= 0) {
+        m_ctx.structuralEdit("Remove Interactable Rule", [&]() {
+            ia->rules.erase(ia->rules.begin() + removeRule);
+        });
+    }
+    if (ImGui::Button(TR("Add Rule"))) {
+        m_ctx.structuralEdit("Add Interactable Rule", [&]() {
+            interaction::Rule r;
+            r.on = interaction::EventKind::Interact;
+            r.from = ia->state;
+            r.to = "";
+            interaction::Action a;
+            a.kind = interaction::ActionKind::Tween;
+            a.channel = interaction::TweenChannel::Rot;
+            a.to = glm::vec3(0.0f, 0.0f, -90.0f);
+            a.seconds = 0.5f;
+            a.ease = interaction::Ease::OutCubic;
+            r.actions.push_back(a);
+            ia->rules.push_back(r);
+        });
+    }
+
+    logRect("INS-IA-BODY", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+    ImGui::Separator();
+    if (ImGui::Button(TR("Remove Interactable"))) {
+        m_ctx.structuralEdit("Remove Interactable", [&]() {
+            m_ctx.editorScene().world().remove<ecs::InteractableComponent>(e);
+        });
+        VK_LOG_INFO("INS-IA-REMOVE entity=%u", e.id);
     }
     ImGui::EndDisabled();
 }
@@ -4373,13 +4884,20 @@ void InspectorPanel::drawTabGameplay(ecs::Entity e) {
         logRect("INS-GP-SPEED", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         ImGui::SetNextItemWidth(120.0f);
         int team = gp->team;
-        if (ImGui::DragInt(TRL("team##gp_team"), &team, 0.1f, 0, 1)) {
+        // P0-1（2026-12-14）：范围从 0..1 放宽到 0..15。阵营语义是
+        // "team 不同即敌对"，所以三方混战只需要三个不同的值；卡在 0..1
+        // 会让作者以为"只有两个阵营"。
+        if (ImGui::DragInt(TRL("team##gp_team"), &team, 0.1f, 0, 15)) {
             gp->team = team;
         }
         ImGui::SameLine();
         ImGui::Checkbox(TRL("in queue##gp_inqueue"), &gp->inTurnQueue);
         ImGui::TextDisabled("%s %.1f", TR("gauge:"), static_cast<double>(gp->gauge));
-        hint("Speed is a **rate**, not a rank: 200 acts twice as often as 100.");
+        hint("Speed is a **rate**, not a rank: 200 acts twice as often as 100.\n"
+             "Team: units with **different** team are enemies; same team are "
+             "allies. If every unit in the scene has the same team, there is "
+             "no faction distinction and everyone else counts as an enemy "
+             "(legacy behaviour).");
     }
 
     // ---- ④ 伤害预览（只算不改）----
@@ -4547,6 +5065,8 @@ void InspectorPanel::drawTabAll(ecs::Entity e) {
     // P2：All 是自动化默认页签（见文件头），漏了它"玩法数值在 All 里能看到"
     // 就断言不到 —— 而这一页正是最需要被"看不见"抓到的（数值全在组件里）。
     drawTabGameplay(e);
+    // P0-4：交互体也要在 All 里看得见（All 是自动化默认页签）。
+    drawInteractableSection(e);
     drawAddRemove(e);
 }
 
@@ -5255,14 +5775,13 @@ void InspectorPanel::drawTransform(ecs::Entity e) {
     ImGui::SetNextItemWidth(-90.0f);
     ImGui::DragFloat3(TRL("Position"), glm::value_ptr(t->position), sp(0.02f));
     fieldEdit(m_ctx, ("Move " + who).c_str(), &t->position, pb);
-    ImGui::SameLine();
-    if (ImGui::SmallButton(TRL("R##pos")) && m_ctx.isEditing()) {
+    // 2026-12-05：原来的 R 按钮只压命令没写值（点下去界面不动，撤销反而
+    // 把它设成 0），而且 "R" 在词典里是"半径"，中文界面显示成"半径"。
+    // 统一走 resetFieldButton：真赋值 + 真撤销 + "重置"文案 + 锚点日志。
+    {
         const glm::vec3 zero(0.0f);
-        m_ctx.commands().pushAlreadyApplied(
-            std::make_unique<RawBytesEditCommand>("Reset Position",
-                                                  &t->position, &t->position,
-                                                  &zero, sizeof(glm::vec3)));
-        m_ctx.dirty() = true;
+        resetFieldButton(m_ctx, "transform.position", "Position",
+                         &t->position, zero, !locked && m_ctx.isEditing(), true);
     }
 
     // 旋转（内部是弧度，界面上用角度）
@@ -5273,14 +5792,10 @@ void InspectorPanel::drawTransform(ecs::Entity e) {
         t->rotation = glm::radians(rotDeg);
     }
     fieldEdit(m_ctx, ("Rotate " + who).c_str(), &t->rotation, rb);
-    ImGui::SameLine();
-    if (ImGui::SmallButton(TRL("R##rot")) && m_ctx.isEditing()) {
+    {
         const glm::vec3 zero(0.0f);
-        m_ctx.commands().pushAlreadyApplied(
-            std::make_unique<RawBytesEditCommand>("Reset Rotation", &t->rotation,
-                                                  &t->rotation, &zero,
-                                                  sizeof(glm::vec3)));
-        m_ctx.dirty() = true;
+        resetFieldButton(m_ctx, "transform.rotation", "Rotation",
+                         &t->rotation, zero, !locked && m_ctx.isEditing(), true);
     }
 
     // 缩放
@@ -5288,14 +5803,10 @@ void InspectorPanel::drawTransform(ecs::Entity e) {
     ImGui::SetNextItemWidth(-90.0f);
     ImGui::DragFloat3(TRL("Scale"), glm::value_ptr(t->scale), sp(0.01f), 0.001f, 100.0f);
     fieldEdit(m_ctx, ("Scale " + who).c_str(), &t->scale, sb);
-    ImGui::SameLine();
-    if (ImGui::SmallButton(TRL("R##scl")) && m_ctx.isEditing()) {
+    {
         const glm::vec3 one(1.0f);
-        m_ctx.commands().pushAlreadyApplied(
-            std::make_unique<RawBytesEditCommand>("Reset Scale", &t->scale,
-                                                  &t->scale, &one,
-                                                  sizeof(glm::vec3)));
-        m_ctx.dirty() = true;
+        resetFieldButton(m_ctx, "transform.scale", "Scale",
+                         &t->scale, one, !locked && m_ctx.isEditing(), true);
     }
 
     // 世界坐标（只读）：有父级时最容易看清"局部 vs 世界"
@@ -5323,11 +5834,23 @@ void InspectorPanel::drawVisibility(ecs::Entity e) {
         v->visible = visible;
         discreteEdit(m_ctx, "Toggle Visible", &v->visible, !visible);
     }
+    {
+        const bool def = true;   // VisibilityComponent::visible
+        // 两个 Checkbox 同行 + 两个 "Reset" 会把约 250px 的行撑爆
+        // （实测 castShadow 的按钮被裁 176px），所以各起一行右对齐。
+        resetFieldButton(m_ctx, "visibility.visible", "Visible",
+                         &v->visible, def, m_ctx.isEditing(), true);
+    }
     ImGui::SameLine();
     bool shadow = v->castShadow;
     if (ImGui::Checkbox(TR("Cast Shadow"), &shadow)) {
         v->castShadow = shadow;
         discreteEdit(m_ctx, "Toggle Cast Shadow", &v->castShadow, !shadow);
+    }
+    {
+        const bool def = true;   // VisibilityComponent::castShadow
+        resetFieldButton(m_ctx, "visibility.castShadow", "Cast Shadow",
+                         &v->castShadow, def, m_ctx.isEditing(), true);
     }
 }
 
@@ -5408,6 +5931,28 @@ void InspectorPanel::drawCollisionSection(ecs::Entity e) {
                 });
         }
     }
+    // Shape 的"默认"= 出厂 Capsule + 按当前网格重新拟合（与右键智能碰撞
+    // 同一口径）。整份碰撞几何一起恢复，避免形状与尺寸各说各话。
+    {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!m_ctx.isEditing());
+        const bool clicked = ImGui::SmallButton(TRL("Reset##ins-reset-collider.shape"));
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(TR("Reset '%s' to default (%s)"), "Shape",
+                              "collider.shape");
+        logRect("INS-RESET collider.shape", ImGui::GetItemRectMin(),
+                ImGui::GetItemRectMax());
+        ImGui::EndDisabled();
+        if (clicked && m_ctx.isEditing()) {
+            const auto* mc0 = w.get<ecs::MeshComponent>(e);
+            if (mc0 && mc0->mesh) {
+                m_ctx.structuralEdit("Reset Collider Shape", [&]() {
+                    auto* c2 = w.get<ecs::CollisionComponent>(e);
+                    if (c2) physics::setupCapsuleCollider(*mc0->mesh, *c2);
+                });
+            }
+        }
+    }
 
     // ---- 手柄目标开关 ----
     bool editColl = m_ctx.colliderEdit();
@@ -5430,6 +5975,11 @@ void InspectorPanel::drawCollisionSection(ecs::Entity e) {
         ImGui::SetTooltip(TR("Solid = blocks other colliders and the camera.\n"
                           "Off = a pure trigger (still visible, still blocks "
                           "the camera while flying through it)."));
+    {
+        const bool def = true;
+        resetFieldButton(m_ctx, "collider.solid", "Solid",
+                         &cc->solid, def, m_ctx.isEditing());
+    }
 
     // ---- 线框显隐（默认显示；W/E/R 编辑中无论如何都强制显示）----
     bool showWire = cc->showWireframe;
@@ -5443,6 +5993,11 @@ void InspectorPanel::drawCollisionSection(ecs::Entity e) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(TR("Show/hide the collision wireframe in the viewport.\n"
                           "Always visible while editing with W/E/R."));
+    {
+        const bool def = true;
+        resetFieldButton(m_ctx, "collider.showWireframe", "Show Wireframe",
+                         &cc->showWireframe, def, m_ctx.isEditing());
+    }
 
     // ---- 摆放（相对实体）----
     const glm::vec3 p0 = cc->position;
@@ -5450,6 +6005,11 @@ void InspectorPanel::drawCollisionSection(ecs::Entity e) {
     ImGui::DragFloat3("##collider-pos", glm::value_ptr(cc->position), sp(0.01f));
     fieldEdit(m_ctx, "Collider Position", &cc->position, p0);
     ImGui::SetItemTooltip(TRL("Position (relative to the object)"));
+    {
+        const glm::vec3 def(0.0f);
+        resetFieldButton(m_ctx, "collider.position", "Position",
+                         &cc->position, def, m_ctx.isEditing());
+    }
 
     const glm::vec3 r0 = cc->rotation;
     ImGui::SetNextItemWidth(-1.0f);
@@ -5459,6 +6019,11 @@ void InspectorPanel::drawCollisionSection(ecs::Entity e) {
     }
     fieldEdit(m_ctx, "Collider Rotation", &cc->rotation, r0);
     ImGui::SetItemTooltip(TRL("Rotation (degrees)"));
+    {
+        const glm::vec3 def(0.0f);
+        resetFieldButton(m_ctx, "collider.rotation", "Rotation",
+                         &cc->rotation, def, m_ctx.isEditing());
+    }
 
     const glm::vec3 s0 = cc->scale;
     ImGui::SetNextItemWidth(-1.0f);
@@ -5466,19 +6031,40 @@ void InspectorPanel::drawCollisionSection(ecs::Entity e) {
                       0.01f, 100.0f);
     fieldEdit(m_ctx, "Collider Scale", &cc->scale, s0);
     ImGui::SetItemTooltip(TRL("Scale (uniform is not required)"));
+    {
+        const glm::vec3 def(1.0f);
+        resetFieldButton(m_ctx, "collider.scale", "Scale",
+                         &cc->scale, def, m_ctx.isEditing());
+    }
 
     // ---- 胶囊尺寸 ----
     if (cc->shape == ecs::ColliderShape::Capsule) {
+        // 出厂尺寸不是常量：按当前网格重建胶囊得到的半径/半高才是"初始
+        // 贴合"值（智能碰撞用的就是这套）。只在点击时算一次。
+        const auto* fitMesh = w.get<ecs::MeshComponent>(e);
+        float fitR = 0.5f, fitHH = 0.5f;   // CollisionComponent 的构造默认
+        if (fitMesh && fitMesh->mesh) {
+            ecs::CollisionComponent fit;
+            if (physics::setupCapsuleCollider(*fitMesh->mesh, fit)) {
+                fitR = fit.capsuleRadius;
+                fitHH = fit.capsuleHalfHeight;
+            }
+        }
+
         const float rad0 = cc->capsuleRadius;
         ImGui::SetNextItemWidth(140.0f);
         ImGui::SliderFloat(TRL("Radius"), &cc->capsuleRadius, 0.01f, 10.0f, "%.3f");
         fieldEdit(m_ctx, "Collider Radius", &cc->capsuleRadius, rad0);
+        resetFieldButton(m_ctx, "collider.radius", "Radius",
+                         &cc->capsuleRadius, fitR, m_ctx.isEditing());
 
         const float hh0 = cc->capsuleHalfHeight;
         ImGui::SetNextItemWidth(140.0f);
         ImGui::SliderFloat(TRL("Half Height"), &cc->capsuleHalfHeight, 0.0f, 10.0f,
                            "%.3f");
         fieldEdit(m_ctx, "Collider Half Height", &cc->capsuleHalfHeight, hh0);
+        resetFieldButton(m_ctx, "collider.halfHeight", "Half Height",
+                         &cc->capsuleHalfHeight, fitHH, m_ctx.isEditing());
     } else {
         ImGui::TextDisabled(TR("convex hull: %zu points / %zu edges"),
                             cc->hullPoints.size(), cc->hullEdges.size());
@@ -7864,6 +8450,28 @@ void InspectorPanel::drawMeshSection(ecs::Entity e) {
         logRect(tag.c_str(), ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     };
 
+    // 单个生成参数的重置：出厂默认定义在 MeshPrimitiveParams（size=1 /
+    // radius=0.5 / segments=48 / rings=24）。不能直接写字段就完事——必须
+    // 置 edited，让下面统一的 commitPrimitiveEdit 重建几何并入撤销栈，
+    // 否则参数与 GPU 网格会对不上。
+    const auto meshReset = [&](const char* tag, const char* label, auto member,
+                               const auto& def) {
+        using V = std::decay_t<decltype(p.*member)>;
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!m_ctx.isEditing());
+        const std::string id = std::string("Reset##ins-reset-") + tag;
+        const bool clicked = ImGui::SmallButton(TRL(id.c_str()));
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(TR("Reset '%s' to default (%s)"), label, tag);
+        logRect((std::string("INS-RESET ") + tag).c_str(),
+                ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        ImGui::EndDisabled();
+        if (!clicked || !m_ctx.isEditing()) return;
+        if (p.*member == def) return;
+        p.*member = static_cast<V>(def);
+        edited = true;   // → commitPrimitiveEdit：重建几何 + 整份组件撤销
+    };
+
     std::string labels;   // 本帧画出的参数名，喂给下面的签名日志
 
     switch (p.primitive) {
@@ -7873,6 +8481,7 @@ void InspectorPanel::drawMeshSection(ecs::Entity e) {
             ImGui::DragFloat(TRL("Size"), &p.size, sp(0.01f), 0.01f, 500.0f, "%.3f");
             probe("Size");
             edited |= ImGui::IsItemDeactivatedAfterEdit();
+            meshReset("mesh.size", "Size", &ecs::MeshPrimitiveParams::size, 1.0f);
             labels = "Size";
             break;
         }
@@ -7881,18 +8490,21 @@ void InspectorPanel::drawMeshSection(ecs::Entity e) {
             ImGui::DragFloat(TRL("Radius"), &p.radius, sp(0.005f), 0.001f, 200.0f, "%.3f");
             probe("Radius");
             edited |= ImGui::IsItemDeactivatedAfterEdit();
+            meshReset("mesh.radius", "Radius", &ecs::MeshPrimitiveParams::radius, 0.5f);
             ImGui::SetNextItemWidth(-110.0f);
             ImGui::DragInt(TRL("Segments"), &p.segments, 0.5f, 3, 256);
             probe("Segments");
             edited |= ImGui::IsItemDeactivatedAfterEdit();
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip(TR("longitude divisions - drives the vertex count"));
+            meshReset("mesh.segments", "Segments", &ecs::MeshPrimitiveParams::segments, 48);
             ImGui::SetNextItemWidth(-110.0f);
             ImGui::DragInt(TRL("Rings"), &p.rings, 0.5f, 2, 256);
             probe("Rings");
             edited |= ImGui::IsItemDeactivatedAfterEdit();
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip(TR("latitude divisions - drives the vertex count"));
+            meshReset("mesh.rings", "Rings", &ecs::MeshPrimitiveParams::rings, 24);
             labels = "Radius,Segments,Rings";
             break;
         }
@@ -7901,10 +8513,12 @@ void InspectorPanel::drawMeshSection(ecs::Entity e) {
             ImGui::DragFloat(TRL("Radius"), &p.radius, sp(0.005f), 0.001f, 200.0f, "%.3f");
             probe("Radius");
             edited |= ImGui::IsItemDeactivatedAfterEdit();
+            meshReset("mesh.radius", "Radius", &ecs::MeshPrimitiveParams::radius, 0.5f);
             ImGui::SetNextItemWidth(-110.0f);
             ImGui::DragInt(TRL("Segments"), &p.segments, 0.5f, 3, 256);
             probe("Segments");
             edited |= ImGui::IsItemDeactivatedAfterEdit();
+            meshReset("mesh.segments", "Segments", &ecs::MeshPrimitiveParams::segments, 48);
             labels = "Radius,Segments";
             hint("height is fixed at 2 x radius (Blender's default cylinder)");
             break;
@@ -8693,6 +9307,27 @@ void InspectorPanel::drawMaterialSection(ecs::Entity e) {
         }
     }
 
+    // ---- 叶卡裁切（P2，2026-12-13）----
+    // 与 alphaMode **无关**：它自己就隐含裁切行为（写深度 + 按阈值丢片元），
+    // 所以放在 Mask 分支外面。顶点侧只有内置植被生成器写了卡内坐标
+    // （uv2 ≥ 1），开了之后灌木的叶卡 / 花瓣才按叶形裁；别的网格 uv2 恒 0
+    // → 不裁，逐像素不变。
+    {
+        bool leaf = mat->leafMask;
+        rowBegin("Leaf Card Mask");
+        if (ImGui::Checkbox("##leaf-mask", &leaf)) {
+            const bool ob = mat->leafMask;
+            mat->leafMask = leaf;
+            discreteEdit(m_ctx, "Material Leaf Card Mask", &mat->leafMask, ob);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(
+                TR("Cut leaf cards (vertices carrying card UVs in uv2) into a\n"
+                "leaf silhouette instead of solid quads. Implies alpha cutout\n"
+                "with depth write; vertices without card UVs are untouched."));
+        }
+    }
+
     // ---- 着色模型（R4-2 / A1）----
     // Default = 标准金属-粗糙度 BRDF；Skin = 预积分次表面散射（漫反射改查
     // (N·L, 曲率) LUT，鼻梁/耳缘泛红透光）；Toon = 二次元素描着色（明暗
@@ -9302,16 +9937,31 @@ void InspectorPanel::drawLights(ecs::Entity e) {
         ImGui::DragFloat3(TRL("Direction"), glm::value_ptr(dl->direction), sp(0.01f), -1.0f, 1.0f);
         probe("Direction");
         fieldEdit(m_ctx, "Sun Direction", &dl->direction, d0);
+        {
+            const glm::vec3 def(-0.5f, -1.0f, -0.3f);  // DirectionalLightComponent
+            resetFieldButton(m_ctx, "light.sun.direction", "Direction",
+                             &dl->direction, def, m_ctx.isEditing());
+        }
 
         const glm::vec3 c0 = dl->color;
         ImGui::ColorEdit3(TRL("Color"), glm::value_ptr(dl->color));
         probe("Color");
         fieldEdit(m_ctx, "Sun Color", &dl->color, c0);
+        {
+            const glm::vec3 def(1.0f, 0.98f, 0.95f);
+            resetFieldButton(m_ctx, "light.sun.color", "Color",
+                             &dl->color, def, m_ctx.isEditing());
+        }
 
         const float i0 = dl->intensity;
         ImGui::SliderFloat(TRL("Intensity"), &dl->intensity, 0.0f, 4.0f);
         probe("Intensity");
         fieldEdit(m_ctx, "Sun Intensity", &dl->intensity, i0);
+        {
+            const float def = 1.0f;
+            resetFieldButton(m_ctx, "light.sun.intensity", "Intensity",
+                             &dl->intensity, def, m_ctx.isEditing());
+        }
 
         const float a0 = dl->ambientScale;
         ImGui::SliderFloat(TRL("Ambient"), &dl->ambientScale, 0.0f, 1.0f, "%.2f");
@@ -9319,11 +9969,21 @@ void InspectorPanel::drawLights(ecs::Entity e) {
         fieldEdit(m_ctx, "Sun Ambient Scale", &dl->ambientScale, a0);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip(TR("procedural IBL strength\nindoor scenes: 0.1 - 0.3"));
+        {
+            const float def = 1.0f;
+            resetFieldButton(m_ctx, "light.sun.ambient", "Ambient",
+                             &dl->ambientScale, def, m_ctx.isEditing());
+        }
 
         bool cs = dl->castsShadow;
         if (ImGui::Checkbox(TR("Casts Shadow"), &cs)) {
             dl->castsShadow = cs;
             discreteEdit(m_ctx, "Sun Casts Shadow", &dl->castsShadow, !cs);
+        }
+        {
+            const bool def = true;
+            resetFieldButton(m_ctx, "light.sun.castsShadow", "Casts Shadow",
+                             &dl->castsShadow, def, m_ctx.isEditing());
         }
         labels = "Direction,Color,Intensity,Ambient,CastsShadow";
         hint("no range / cone: a sun is parallel light from infinitely far away");
@@ -9337,16 +9997,31 @@ void InspectorPanel::drawLights(ecs::Entity e) {
         ImGui::ColorEdit3(TRL("Color"), glm::value_ptr(pl->color));
         probe("Color");
         fieldEdit(m_ctx, "Point Light Color", &pl->color, c0);
+        {
+            const glm::vec3 def(1.0f, 0.95f, 0.88f);  // PointLightComponent
+            resetFieldButton(m_ctx, "light.point.color", "Color",
+                             &pl->color, def, m_ctx.isEditing());
+        }
 
         const float i0 = pl->intensity;
         ImGui::DragFloat(TRL("Intensity"), &pl->intensity, sp(0.2f), 0.0f, 500.0f, "%.1f");
         probe("Intensity");
         fieldEdit(m_ctx, "Point Light Intensity", &pl->intensity, i0);
+        {
+            const float def = 12.0f;
+            resetFieldButton(m_ctx, "light.point.intensity", "Intensity",
+                             &pl->intensity, def, m_ctx.isEditing());
+        }
 
         const float r0 = pl->range;
         ImGui::DragFloat(TRL("Range"), &pl->range, sp(0.05f), 0.1f, 60.0f, "%.2f");
         probe("Range");
         fieldEdit(m_ctx, "Point Light Range", &pl->range, r0);
+        {
+            const float def = 5.0f;
+            resetFieldButton(m_ctx, "light.point.range", "Range",
+                             &pl->range, def, m_ctx.isEditing());
+        }
         labels = "Color,Intensity,Range,Enabled";
         hint("range drives cluster culling - keep it tight");
 
@@ -9354,6 +10029,11 @@ void InspectorPanel::drawLights(ecs::Entity e) {
         if (ImGui::Checkbox(TR("Enabled"), &en)) {
             pl->enabled = en;
             discreteEdit(m_ctx, "Toggle Point Light", &pl->enabled, !en);
+        }
+        {
+            const bool def = true;
+            resetFieldButton(m_ctx, "light.point.enabled", "Enabled",
+                             &pl->enabled, def, m_ctx.isEditing());
         }
         if (removeButton() && m_ctx.isEditing()) {
             m_ctx.structuralEdit("Remove Point Light",
@@ -9369,21 +10049,41 @@ void InspectorPanel::drawLights(ecs::Entity e) {
         ImGui::ColorEdit3(TRL("Color"), glm::value_ptr(sl->color));
         probe("Color");
         fieldEdit(m_ctx, "Spot Light Color", &sl->color, c0);
+        {
+            const glm::vec3 def(1.0f, 0.96f, 0.90f);  // SpotLightComponent
+            resetFieldButton(m_ctx, "light.spot.color", "Color",
+                             &sl->color, def, m_ctx.isEditing());
+        }
 
         const float i0 = sl->intensity;
         ImGui::DragFloat(TRL("Intensity"), &sl->intensity, sp(0.4f), 0.0f, 800.0f, "%.1f");
         probe("Intensity");
         fieldEdit(m_ctx, "Spot Light Intensity", &sl->intensity, i0);
+        {
+            const float def = 30.0f;
+            resetFieldButton(m_ctx, "light.spot.intensity", "Intensity",
+                             &sl->intensity, def, m_ctx.isEditing());
+        }
 
         const float r0 = sl->range;
         ImGui::DragFloat(TRL("Range"), &sl->range, sp(0.05f), 0.1f, 80.0f, "%.2f");
         probe("Range");
         fieldEdit(m_ctx, "Spot Light Range", &sl->range, r0);
+        {
+            const float def = 9.0f;
+            resetFieldButton(m_ctx, "light.spot.range", "Range",
+                             &sl->range, def, m_ctx.isEditing());
+        }
 
         const glm::vec3 d0 = sl->direction;
         ImGui::DragFloat3(TRL("Direction"), glm::value_ptr(sl->direction), sp(0.01f), -1.0f, 1.0f);
         probe("Direction");
         fieldEdit(m_ctx, "Spot Light Direction", &sl->direction, d0);
+        {
+            const glm::vec3 def(0.0f, -1.0f, 0.0f);
+            resetFieldButton(m_ctx, "light.spot.direction", "Direction",
+                             &sl->direction, def, m_ctx.isEditing());
+        }
 
         float innerDeg = glm::degrees(sl->innerAngle);
         float outerDeg = glm::degrees(sl->outerAngle);
@@ -9399,6 +10099,16 @@ void InspectorPanel::drawLights(ecs::Entity e) {
         fieldEdit(m_ctx, "Spot Outer Cone", &sl->outerAngle, out0);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip(TR("penumbra = outer - inner\nnarrow the gap for a harder edge"));
+        {
+            const float def = 0.28f;   // 弧度，SpotLightComponent::innerAngle
+            resetFieldButton(m_ctx, "light.spot.innerCone", "Inner Cone",
+                             &sl->innerAngle, def, m_ctx.isEditing());
+        }
+        {
+            const float def = 0.52f;   // 弧度，SpotLightComponent::outerAngle
+            resetFieldButton(m_ctx, "light.spot.outerCone", "Outer Cone",
+                             &sl->outerAngle, def, m_ctx.isEditing());
+        }
 
         // ---- 光源修饰（R3-3）：区域光尺寸 / IES / light function ----
         // 三者都共享灯的局部正交基，所以只有射灯有这几项。真正的总开关
@@ -9420,6 +10130,16 @@ void InspectorPanel::drawLights(ecs::Entity e) {
                 ImGui::SetTooltip(
                     TR("rect area light size in metres (0 = point-like)\n"
                     "softens the highlight; needs MYVK_AREA_LIGHT=1"));
+            {
+                const float def = 0.0f;
+                resetFieldButton(m_ctx, "light.spot.areaWidth", "Area Width",
+                                 &sl->areaWidth, def, m_ctx.isEditing());
+            }
+            {
+                const float def = 0.0f;
+                resetFieldButton(m_ctx, "light.spot.areaHeight", "Area Height",
+                                 &sl->areaHeight, def, m_ctx.isEditing());
+            }
 
             static const char* kIesItems[] = {"(none)", "ies:narrow",
                                               "ies:wide", "ies:batwing"};
@@ -9437,9 +10157,13 @@ void InspectorPanel::drawLights(ecs::Entity e) {
             nameCombo("IES", sl->iesProfile, kIesItems, 4);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip(TR("IES photometric web\nneeds MYVK_IES=1"));
+            resetStringButton(m_ctx, "light.spot.ies", "IES",
+                              &sl->iesProfile, "", m_ctx.isEditing());
             nameCombo("Light Function", sl->lightFunction, kCookieItems, 4);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip(TR("projected cookie texture\nneeds MYVK_COOKIE=1"));
+            resetStringButton(m_ctx, "light.spot.lightFunction", "Light Function",
+                              &sl->lightFunction, "", m_ctx.isEditing());
         }
 
         labels = "Color,Intensity,Range,Direction,InnerCone,OuterCone,"
@@ -9449,6 +10173,11 @@ void InspectorPanel::drawLights(ecs::Entity e) {
         if (ImGui::Checkbox(TR("Enabled"), &en)) {
             sl->enabled = en;
             discreteEdit(m_ctx, "Toggle Spot Light", &sl->enabled, !en);
+        }
+        {
+            const bool def = true;
+            resetFieldButton(m_ctx, "light.spot.enabled", "Enabled",
+                             &sl->enabled, def, m_ctx.isEditing());
         }
         if (removeButton() && m_ctx.isEditing()) {
             m_ctx.structuralEdit("Remove Spot Light",

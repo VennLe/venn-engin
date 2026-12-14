@@ -1,0 +1,30 @@
+{
+  "type": "material",
+  "version": 1,
+  "id": "data/tutorial_house/materials/door_handle",
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "doubleSided": false,
+  "normalScale": 0.0,
+  "ao": 1.0,
+  "alphaCutoff": 0.5,
+  "alphaMode": "opaque",
+  "shadingModel": "default",
+  "baseColor": [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "metallic": 0.72,
+  "roughness": 0.28,
+  "albedo": {
+    "kind": "file",
+    "name": "door_handle_diff",
+    "path": "textures/materials/tutorial_house/door_handle_diff.png",
+    "srgb": true
+  }
+}

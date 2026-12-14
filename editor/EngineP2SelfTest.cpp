@@ -9,6 +9,9 @@
 #include "material/MaterialGraph.h"
 #include "material/MaterialGraphCompile.h"
 #include "material/MaterialGraphEdit.h"
+#include "material/MaterialGraphGroup.h"
+#include "material/MaterialGraphProgram.h"
+#include "material/MaterialGraphScript.h"
 #include "nav/RVO.h"
 #include "net/Net.h"
 #include "net/Replication.h"
@@ -47,6 +50,13 @@ int runEngineP2SelfTest() {
     // P2 / Unit-1 的 L3 优化器与 GLSL 生成自检。同样并入既有 P2：
     // 不 ++modules、输出 MGRAPH-P2-SUMMARY（不带 "-TOTAL"）。
     failures += materialgraph::runMaterialGraphCompileSelfTest();
+    // P3/P4 的 GPU 指令流编译自检。与 P0/P1/P2 同样并入既有 P2：
+    // 不 ++modules、输出 MGRAPH-P4-SUMMARY（不带 "-TOTAL"）。
+    failures += materialgraph::runMaterialGraphProgramSelfTest();
+    // P4 Node Group 子图内联 / OSL 表达式编译自检。同样并入既有 P2：
+    // 不 ++modules、输出 *-SUMMARY（不带 "-TOTAL"）。
+    failures += materialgraph::runMaterialGraphGroupSelfTest();
+    failures += materialgraph::runMaterialGraphScriptSelfTest();
     // P1 撤销命令自检同样并入 P2，不 ++modules、输出 MGEDIT-SUMMARY。
     failures += editor::runMaterialGraphEditCommandSelfTest();
 

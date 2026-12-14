@@ -95,6 +95,9 @@ bool ScriptRuntime::resetInstance(ecs::Entity e) {
     //   （wakeAt 是 100 秒后），界面显示"重置成功"但脚本一动不动。
     //   换一个空协程就等于"回到从未执行过的状态"。
     inst->coro = m_engine.makeCoroutine();
+    // ★ P0-2：具名钩子协程一并清 —— 与上面同一条理由（Reset 之后不能还停
+    //   在旧的 wait 里）。
+    inst->callCoro = m_engine.makeCoroutine();
     inst->waitingNow = false;
     // C8：新协程的 pause 位是干净的，镜像也要清 —— 否则面板上"停在第 5 行"
     // 会留在一个已经重置过的实例上，而它其实早就不在那行了。
@@ -118,6 +121,108 @@ ScriptInstance* ScriptRuntime::find(ecs::Entity e) {
 
 const ScriptInstance* ScriptRuntime::find(ecs::Entity e) const {
     return const_cast<ScriptRuntime*>(this)->find(e);
+}
+
+// ---------------------------------------------------------------- 具名钩子（P0-2）
+//
+// 行为树的动作叶子通过这里调脚本。`.vks` 刻意没有函数（见 ScriptEngine.h
+// 的 HookKind 注释），所以形态是 `on call <name> { ... }` 具名钩子。
+
+bool ScriptRuntime::hasCallHook(ecs::Entity e, const std::string& name) const {
+    const ScriptInstance* inst = find(e);
+    if (!inst) return false;
+    ScriptAsset* a = const_cast<ScriptEngine&>(m_engine).get(inst->path);
+    ScriptProgram* prog = a ? a->program() : nullptr;
+    if (!prog || !prog->valid()) return false;
+    return prog->hasCallHook(name);
+}
+
+bool ScriptRuntime::callNamed(scene::Scene& sc, ecs::Entity e, const std::string& name,
+                              float dt, uint64_t renderFrame) {
+    ScriptInstance* inst = find(e);
+    if (!inst) return false;
+    if (inst->failed) return false;   // 已熔断：与 tick 同一条，不再执行
+    if (!inst->enabled) return false;
+
+    ScriptAsset* a = m_engine.get(inst->path);
+    ScriptProgram* prog = a ? a->program() : nullptr;
+    if (!prog || !prog->valid()) {
+        reportError(*inst, "script not compiled: " + inst->path,
+                    ScriptInstance::ErrorKind::Compile);
+        return false;
+    }
+    if (!prog->hasCallHook(name)) {
+        // ⚠ 没这个名字要**报错**（走 reportError 的去重路径）而不是静默成功 ——
+        // 行为树叶子拼错函数名时，静默成功会让敌人"什么都做了"却什么都没
+        // 发生，而日志一行都没有。
+        reportError(*inst, "no 'on call " + name + "' hook in " + inst->path,
+                    ScriptInstance::ErrorKind::Runtime);
+        VK_LOG_WARN("SCR-CALL entity=%u name=%s path=%s status=no_such_hook",
+                    static_cast<unsigned>(e.id), name.c_str(), inst->path.c_str());
+        return false;
+    }
+
+    // 具名钩子用**自己的**协程（见 ScriptInstance::callCoro 的注释）。
+    if (!inst->callCoro) inst->callCoro = m_engine.makeCoroutine();
+
+    const float ts = inst->timeScale;
+    ScriptHost host;
+    host.scene = &sc;
+    host.entity = inst->entity;
+    host.setHealth = m_services.setHealth;
+    host.damage = m_services.damage;
+    host.popup = m_services.popup;
+    host.playSound = m_services.playSound;
+    host.stopAllSounds = m_services.stopAllSounds;
+    host.setBusVolume = m_services.setBusVolume;
+    host.act = m_services.act;
+
+    ScriptRunContext ctx;
+    ctx.vars = &inst->vars;
+    ctx.prints = &inst->prints;
+    ctx.time = inst->localTime;
+    ctx.dt = static_cast<double>(dt) * ts;
+    ctx.frame = renderFrame;
+    ctx.simFrame = inst->simFrames;
+    ctx.breakpoints = &m_bps;
+
+    ScriptError err;
+    // 告诉宿主"现在轮到谁"（`svc.act.setFlag` 靠它记 writer）。
+    m_current = inst;
+    const bool ok = prog->callNamed(host, ctx, *inst->callCoro, name, err);
+    m_current = nullptr;
+
+    // ⚠ 具名钩子必须**自己**排空 print —— 与 tick 里的 `flushPrints` 同一条
+    //   纪律，而且这里更容易漏：
+    //   ① `runFrame` 开头会 `ctx.prints->clear()`（ScriptEngine.cpp）；
+    //   ② 行为树 tick 排在脚本 tick **之后**（AI 设的 goal 要被同一帧 nav 推进）。
+    //   两条合起来 = 钩子里打的 print 在**下一帧开头就被清掉**，永远进不了
+    //   `m_printSink`。症状是"钩子明明调到了、脚本也跑完了，日志里一行都没有"
+    //   —— 而 `SCR-CALL` 也不会报（`callNamed` 是成功的）。
+    //   ⚠ 成功与失败两条路都要排空：报错那条早退的话，"先 print 再炸"的现场
+    //   就没有了（与 tick 里那条注释同一个理由）。
+    if (m_printSink) {
+        for (const std::string& line : inst->prints) m_printSink(*inst, line);
+    }
+    inst->prints.clear();
+
+    // ⚠ 预算**累加**到 `stepsLastFrame`（而不是覆盖）：具名钩子与 `tick`
+    //   共用"每帧每实例一份"的预算，覆盖的话一个叶子就能绕过熔断。
+    inst->stepsLastFrame += ctx.steps;
+
+    if (!ok) {
+        // 与 tick 一样熔断（不重试到成功为止 —— 那会让坏叶子每帧再炸一次）。
+        // ⚠ `reportError` 自己设 `errorKind` + 按内容去重，不要在它之前
+        //   手动写 `lastError`（否则去重判据被绕过，同一条错每帧刷一行）。
+        inst->failed = true;
+        reportError(*inst, "on call " + name + ": " + err.message,
+                    ScriptInstance::ErrorKind::Runtime);
+        VK_LOG_WARN("SCR-CALL entity=%u name=%s path=%s status=error line=%d msg=%s",
+                    static_cast<unsigned>(e.id), name.c_str(), inst->path.c_str(),
+                    err.line, err.message.c_str());
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------- 断点（C8）
@@ -402,14 +507,19 @@ void ScriptRuntime::tick(scene::Scene& sc, double simTime, float dt,
                 //   prog 为空（新版本编译失败）时 kept=true：什么都别动，
                 //   等它编译好了再做一次对账。
                 const bool kept = !prog || prog->reattach(*inst.coro);
+                // ★ P0-2：具名钩子的协程也要对账。⚠ 漏了这一条，热重载之后
+                //   `callCoro` 的帧栈里全是**悬垂的旧 AST 指针**，下次行为树
+                //   叶子触发时直接踩内存 —— 而症状是"改完脚本后敌人随机崩"。
+                const bool keptCall =
+                    !prog || !inst.callCoro || prog->reattach(*inst.callCoro);
                 // 对账成功也留一行（F3）：`vars` 是"变量没被清"的数字证据，
                 // 而"变量没清"正是 S-D7 第 1 条要保的东西。
-                if (kept && prog) {
+                if (kept && keptCall && prog) {
                     VK_LOG_INFO("VKS-RELOAD-KEEP entity=%u path=%s vars=%zu",
                                 inst.entity.id, inst.path.c_str(),
                                 inst.vars.size());
                 }
-                if (!kept) {
+                if (!kept || !keptCall) {
                     // 结构变了（增删语句 / 改了钩子）→ 整体重启。
                     // ⚠ 变量清空是"重启"的一部分：不清的话，新脚本里新加的
                     //   `let` 会因为"已有值"被永久跳过。
@@ -417,6 +527,8 @@ void ScriptRuntime::tick(scene::Scene& sc, double simTime, float dt,
                                 inst.entity.id, inst.path.c_str());
                     // 换一个全新的空协程就是"清空"—— 不必看见它的布局
                     inst.coro = m_engine.makeCoroutine();
+                    // ★ P0-2：具名钩子协程同样换新（对账失败的那一份）。
+                    if (inst.callCoro) inst.callCoro = m_engine.makeCoroutine();
                     inst.vars.clear();
                     inst.started = false;
                     inst.localTime = 0.0;

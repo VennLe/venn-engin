@@ -77,6 +77,18 @@ struct Material {
     // 关闭时（默认）Mask 走原样的硬 discard 路径 → 逐像素不变。
     bool ditherAlpha = false;
 
+    // ---- 叶卡裁切（P2，2026-12-13）----
+    // 材质开了它之后，**带卡内坐标（uv2 ≥ 1）的顶点**按叶形裁掉四角：
+    // 灌木的叶卡、花瓣这类薄片不再是实心菱形/梯形，而是真的叶形轮廓。
+    // 顶点侧由内置植被生成器写 uv2（见 FoliageMesh.cpp 的 kCardUvBias），
+    // 约定 uv2 == 0 表示"这个顶点不是叶卡"（程序化球/管子、glTF 没带
+    // TEXCOORD_1 的网格全是 0）→ **不裁切**。
+    //
+    // ⚠ 它**隐含** alpha 裁切行为（写深度 + 按阈值丢片元），不需要同时把
+    // alphaMode 设成 Mask；alphaCutoff / ditherAlpha 照常生效。
+    // 默认 false：没开这个开关的材质逐像素不变。
+    bool leafMask = false;
+
     // ============================================================
     // 渲染顺序（P0-2/B 类，2026-10-25）
     //
@@ -393,6 +405,7 @@ struct Material {
         AlphaMode alphaMode = AlphaMode::Opaque;
         float alphaCutoff = 0.5f;
         bool ditherAlpha = false;
+        bool leafMask = false;
         ShadingModel shadingModel = ShadingModel::Default;
         bool doubleSided = false;
         float heightScale = 0.05f;
@@ -467,10 +480,12 @@ struct Material {
         kOvEyeStrength       = 1u << 24,
         kOvEyeIrisDepth      = 1u << 25,
         kOvEyeCatchlight     = 1u << 26,
-        // ⚠ 掩码跟着扩。位序 27..31 是最后 **5** 个空位 —— 用完之后
+        // ---- 27（2026-12-13 追加，P2 叶卡裁切）----
+        kOvLeafMask          = 1u << 27,
+        // ⚠ 掩码跟着扩。位序 28..31 是最后 **4** 个空位 —— 用完之后
         //   `Params` 这个"C 风格 POD 快照"就得换结构（位掩码是 u32），
         //   届时要升 kMaterialVersion 并写迁移，不能硬塞第二个 u32。
-        kOvScalarMask  = (1u << 27) - 1u,
+        kOvScalarMask  = (1u << 28) - 1u,
     };
 
     // 取当前参数 / 写回参数
@@ -485,6 +500,7 @@ struct Material {
         p.alphaMode = alphaMode;
         p.alphaCutoff = alphaCutoff;
         p.ditherAlpha = ditherAlpha;
+        p.leafMask = leafMask;
         p.shadingModel = shadingModel;
         p.doubleSided = doubleSided;
         p.heightScale = heightScale;
@@ -515,6 +531,7 @@ struct Material {
         alphaMode = p.alphaMode;
         alphaCutoff = p.alphaCutoff;
         ditherAlpha = p.ditherAlpha;
+        leafMask = p.leafMask;
         shadingModel = p.shadingModel;
         doubleSided = p.doubleSided;
         heightScale = p.heightScale;
@@ -555,6 +572,7 @@ struct Material {
         if (a.alphaMode != b.alphaMode) d |= kOvAlphaMode;
         if (a.alphaCutoff != b.alphaCutoff) d |= kOvAlphaCutoff;
         if (a.ditherAlpha != b.ditherAlpha) d |= kOvDitherAlpha;
+        if (a.leafMask != b.leafMask) d |= kOvLeafMask;
         if (a.shadingModel != b.shadingModel) d |= kOvShadingModel;
         if (a.doubleSided != b.doubleSided) d |= kOvDoubleSided;
         if (a.heightScale != b.heightScale) d |= kOvHeightScale;
@@ -586,6 +604,7 @@ struct Material {
         if (bits & kOvAlphaMode) a.alphaMode = b.alphaMode;
         if (bits & kOvAlphaCutoff) a.alphaCutoff = b.alphaCutoff;
         if (bits & kOvDitherAlpha) a.ditherAlpha = b.ditherAlpha;
+        if (bits & kOvLeafMask) a.leafMask = b.leafMask;
         if (bits & kOvShadingModel) a.shadingModel = b.shadingModel;
         if (bits & kOvDoubleSided) a.doubleSided = b.doubleSided;
         if (bits & kOvHeightScale) a.heightScale = b.heightScale;

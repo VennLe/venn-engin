@@ -7,6 +7,7 @@
 #include "scene/Scene.h"
 #include "scene/SceneSerializer.h"
 #include "script/ScriptRuntime.h"
+#include "script/VksBackend.h"
 
 #include <chrono>
 #include <cmath>
@@ -143,7 +144,11 @@ struct MockHost {
     int navStopCalls = 0;
 };
 
-void installMock(ScriptRuntime& rt, MockHost& mh) {
+// ★ S0-a：把"造一份 ScriptServices"从 `installMock` 里拆出来。适配层自检
+// （V 组）不经过 `ScriptRuntime`，它要自己拼 `ScriptHost` —— 两边**必须**用
+// 同一份宿主能力，否则"适配层与直连路径行为一致"这条判据会被"宿主能力不同"
+// 污染成假红 / 假绿。
+ScriptServices makeServices(MockHost& mh) {
     ScriptServices svc;
     svc.setHealth = [&mh](float v) { mh.health = v; };
     svc.damage = [&mh](float v) {
@@ -257,12 +262,32 @@ void installMock(ScriptRuntime& rt, MockHost& mh) {
             return true;
         };
     }
-    rt.setServices(std::move(svc));
+    return svc;
+}
+
+void installMock(ScriptRuntime& rt, MockHost& mh) {
+    rt.setServices(makeServices(mh));
     rt.setErrorSink([&mh](const ScriptInstance& inst, const std::string& msg) {
         ++mh.errorReports;
         mh.lastError = msg;
         (void)inst;
     });
+}
+
+// ★ S0-a：按 `ScriptRuntime` 的口径拼一个 `ScriptHost`（字段顺序与
+// `ScriptRuntime::tick` 里那段逐字对应）。V 组用它跑适配层。
+ScriptHost makeHost(scene::Scene& sc, ecs::Entity e, const ScriptServices& s) {
+    ScriptHost host;
+    host.scene = &sc;
+    host.entity = e;
+    host.setHealth = s.setHealth;
+    host.damage = s.damage;
+    host.popup = s.popup;
+    host.playSound = s.playSound;
+    host.stopAllSounds = s.stopAllSounds;
+    host.setBusVolume = s.setBusVolume;
+    host.act = s.act;
+    return host;
 }
 
 ecs::Entity addScriptEntity(scene::Scene& sc, const std::string& name,
@@ -2358,6 +2383,726 @@ n = 5
           fmt("starts=%.0f n=%.0f", varNum(inst, "starts"), varNum(inst, "n")));
 }
 
+// ---------------------------------------------------------------- T 组（P2 模板）
+//
+// 判据只有一个：**模板必须能编译**。
+//
+// ⚠ 为什么这条值得单独一组：`.vks` 写错**不崩不红** —— 整份脚本 not runnable、
+//   print 一行都不打，表现成"宿主没跑起来"。模板是给作者**照着抄**的，
+//   一份编译不过的模板比没有模板更糟：作者会以为是自己抄错了。
+//   而 `return` / `time_step()` 这类"看起来天经地义其实不存在"的写法，
+//   正是最容易写进去的（本轮就写进去过两处）。
+//
+// ⚠ 断言的是 `compile()` 的**返回值**，不是"文件存在"。
+void testT1() {
+    const char* kTemplates[] = {
+        "scripts/templates/interact_hook.vks",
+        "scripts/templates/teleport.vks",
+        "scripts/templates/timed_state.vks",
+    };
+    for (const char* rel : kTemplates) {
+        const std::string full = assets::resolveAssetPath(rel);
+        std::ifstream in(full, std::ios::binary);
+        if (!in) {
+            check("T1 模板文件存在", false, std::string(rel));
+            continue;
+        }
+        std::string src((std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+        std::string errMsg;
+        int errLine = 0;
+        const bool ok = compiles(src, errMsg, &errLine);
+        check("T1 模板能编译", ok,
+              std::string(rel) + " err=" + errMsg +
+                  " line=" + std::to_string(errLine));
+        if (!ok) continue;
+
+        // 编译过了还要**真的有钩子**（一份只有注释的模板照样编译通过）。
+        ScriptProgram p;
+        ScriptError err;
+        p.compile(src, rel, err);
+        bool hasFrameHook = false;
+        for (const auto& h : p.hooks()) {
+            if (h->kind == HookKind::Start || h->kind == HookKind::Update) {
+                hasFrameHook = true;
+                break;
+            }
+        }
+        check("T1 模板有帧钩子", hasFrameHook, std::string(rel));
+    }
+
+    // 具名钩子必须真的在（`interact_hook` / `timed_state` 各有一个）。
+    {
+        const std::string full = assets::resolveAssetPath(
+            "scripts/templates/interact_hook.vks");
+        std::ifstream in(full, std::ios::binary);
+        if (in) {
+            std::string src((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+            ScriptProgram p;
+            ScriptError err;
+            const bool ok = p.compile(src, "interact_hook.vks", err);
+            check("T1 interact_hook 有 on call onInteract",
+                  ok && p.hasCallHook("onInteract"),
+                  std::string("ok=") + (ok ? "1" : "0"));
+            check("T1 interact_hook 有 on call onDisable",
+                  ok && p.hasCallHook("onDisable"),
+                  std::string("ok=") + (ok ? "1" : "0"));
+        }
+    }
+    {
+        const std::string full = assets::resolveAssetPath(
+            "scripts/templates/teleport.vks");
+        std::ifstream in(full, std::ios::binary);
+        if (in) {
+            std::string src((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+            ScriptProgram p;
+            ScriptError err;
+            const bool ok = p.compile(src, "teleport.vks", err);
+            // ⚠ 这一条是 portal 预制件 `"call": "teleport"` 的**落点**：
+            //   预制件写了 call 而脚本没这个钩子 → 断链检测会报 `missing-self-hook`
+            //   （P1-2），而两份资产是分开维护的，漂移起来没人发现。
+            check("T1 teleport 有 on call teleport（portal 预制件的落点）",
+                  ok && p.hasCallHook("teleport"),
+                  std::string("ok=") + (ok ? "1" : "0"));
+        }
+    }
+}
+
+// ============================================================
+// V 组 —— S0-a：`.vks` 后端适配层（`VksBackend`）
+// ============================================================
+//
+// 这一组的判据不是"适配层能跑"，而是 **"适配层与直连路径行为逐位一致"**。
+//
+// 为什么这么定：适配层写错的表现几乎全是"脚本少跑一遍 / 多跑一遍 / 顺序反了"，
+// **不崩不红**。而 S0-b 要把 `ScriptRuntime::tick` 整段换成走适配层 —— 那一步
+// 一旦在"行为一致"上判断错，回归基线会整片假绿（因为脚本照样在跑、变量照样
+// 在变，只是每帧多跑了一次 `on update`）。
+//
+// 所以每一条都尽量做成**可数的事实**：`n == 3` 而不是"看起来对"。
+// 另有一条负向纪律贯穿全组：**`fireHook` 必须缓冲**（相位顺序）、**`callNamed`
+// 的步数必须累加**、**编译错不许熔断** —— 这三条在 `ScriptRuntime` 里各有一
+// 段注释钉着，适配层必须复现。
+
+// 跑适配层 n 帧。`time` 口径与 `ScriptRuntime` 对齐：自累加 `dt * 1.0`，
+// 首帧 `runStart = true`。
+void runAdapterFrames(scene::Scene& sc, IScriptInstance& inst, const ScriptHost& host,
+                      int frames, std::vector<uint64_t>* stepsOut = nullptr) {
+    (void)sc;
+    double t = 0.0;
+    for (int i = 0; i < frames; ++i) {
+        t += static_cast<double>(kDt);
+        ScriptFrame f;
+        f.time = t;
+        f.dt = static_cast<double>(kDt);
+        f.frame = static_cast<uint64_t>(i);
+        f.simFrame = static_cast<uint64_t>(i + 1);
+        f.runStart = (i == 0);
+        inst.frame(const_cast<ScriptHost&>(host), f);
+        if (stepsOut) stepsOut->push_back(f.steps);
+    }
+}
+
+// V1 编译产物契约：扩展名分派 + 版本号只在编译成功时前进。
+//
+// ⚠ "失败产物版本号是 0"这条不是洁癖：`ScriptRuntime` 靠"版本号变了"解除
+//   熔断，一个编译失败的产物如果带着新版本号，会把熔断的实例放出来 ——
+//   而它根本跑不了。症状是"改坏脚本之后，坏掉的实例反而开始每帧报错"。
+void testV1() {
+    VksBackend be;
+    check("V1 accepts(.vks)", be.accepts("scripts/a.vks"), "vks");
+    check("V1 accepts 大小写不敏感", be.accepts("scripts/A.VKS"), "VKS");
+    check("V1 不接 .lua", !be.accepts("scripts/a.lua"), "lua");
+    check("V1 不接无扩展名", !be.accepts("scripts/a"), "none");
+    check("V1 支持按行断点", be.supportsBreakpoints(), "supportsBreakpoints");
+
+    const std::string good =
+        "let n = 0\n"
+        "on start { n = 1 }\n"
+        "on update { n = n + 1 }\n"
+        "on collide(other) { n = n + 100 }\n"
+        "on call fire { n = n + 1000 }\n";
+    auto c = be.compile("selftest/v1.vks", good);
+    check("V1 编译成功", c && c->ok(), c ? c->error() : "null");
+    if (!c || !c->ok()) return;
+    check("V1 版本号 > 0", c->version() > 0,
+          fmt("ver=%llu", static_cast<unsigned long long>(c->version())));
+    check("V1 path 原样", c->path() == "selftest/v1.vks", c->path());
+    check("V1 hasHook(Start)", c->hasHook(HookKind::Start), "start");
+    check("V1 hasHook(Update)", c->hasHook(HookKind::Update), "update");
+    check("V1 hasHook(Collide)", c->hasHook(HookKind::Collide), "collide");
+    check("V1 hasHook(Trigger) 假", !c->hasHook(HookKind::Trigger), "trigger");
+    // ⚠ 具名钩子**不能**出现在 `hasHook(Call)` 里：宿主按相位调它的话，
+    //   敌人会每帧都在攻击（`on call` 永远不该由帧相位触发）。
+    check("V1 hasHook(Call) 恒假", !c->hasHook(HookKind::Call), "call");
+    check("V1 hasNamedHook(fire)", c->hasNamedHook("fire"), "fire");
+    check("V1 hasNamedHook(nope) 假", !c->hasNamedHook("nope"), "nope");
+    const std::vector<int>* lines = c->executableLines();
+    check("V1 executableLines 非空", lines && !lines->empty(),
+          fmt("lines=%zu", lines ? lines->size() : 0));
+
+    auto bad = be.compile("selftest/v1bad.vks", "on update { n = ; }\n");
+    check("V1 语法错 → ok 假", bad && !bad->ok(), bad ? bad->error() : "null");
+    check("V1 语法错 → 版本号 0", bad && bad->version() == 0,
+          fmt("ver=%llu", bad ? static_cast<unsigned long long>(bad->version()) : 0));
+    check("V1 语法错 → executableLines 空",
+          bad && bad->executableLines() == nullptr, "null");
+    check("V1 语法错 → hasHook 全假",
+          bad && !bad->hasHook(HookKind::Update) && !bad->hasNamedHook("fire"),
+          "none");
+    // 编译失败**不占用**版本号：下一次成功编译拿到的是紧接着的号。
+    auto c2 = be.compile("selftest/v1b.vks", good);
+    check("V1 失败不消耗版本号",
+          c2 && c2->ok() && c2->version() == c->version() + 1,
+          fmt("a=%llu b=%llu", static_cast<unsigned long long>(c->version()),
+              c2 ? static_cast<unsigned long long>(c2->version()) : 0));
+}
+
+// V2 ★ 本组靶心：适配层与 `ScriptRuntime` 直连路径**逐位一致**。
+//
+// 同一份源码，一边走 `ScriptRuntime::tick`（直连），一边走 `VksBackend`，
+// 跑 20 帧，比 ① 最终变量表 ② 每帧步数。
+// ⚠ 为什么连**每帧步数**都比：变量对了可能是"多跑一次又少跑一次"的巧合，
+//   而步数是逐帧的指纹。
+void testV2() {
+    const std::string src =
+        "let n = 0\n"
+        "let acc = 0\n"
+        "on start { n = 1 }\n"
+        "on update {\n"
+        "  n = n + 1\n"
+        "  acc = acc + n\n"
+        "}\n";
+
+    // ---- 直连 ----
+    scene::Scene scA;
+    const std::string p = writeScript("v2.vks", src);
+    const ecs::Entity eA = addScriptEntity(scA, "V2direct", p);
+    ScriptRuntime rt;
+    MockHost mhA;
+    installMock(rt, mhA);
+    std::vector<uint64_t> stepsDirect;
+    for (int i = 0; i < 20; ++i) {
+        rt.tick(scA, ScriptRuntime::kSelfTimed, kDt, static_cast<uint64_t>(i));
+        const ScriptInstance* inst = rt.find(eA);
+        stepsDirect.push_back(inst ? inst->stepsLastFrame : 0);
+    }
+    const ScriptInstance* dA = rt.find(eA);
+    if (!dA) {
+        check("V2 直连实例建出来", false, "no_instance");
+        return;
+    }
+
+    // ---- 适配层 ----
+    scene::Scene scB;
+    const ecs::Entity eB = scB.createObject("V2adapter");
+    VksBackend be;
+    auto c = be.compile("selftest/v2.vks", src);
+    if (!c || !c->ok()) {
+        check("V2 编译", false, c ? c->error() : "null");
+        return;
+    }
+    auto inst = be.createInstance(c, eB);
+    if (!inst) {
+        check("V2 建实例", false, "null_instance");
+        return;
+    }
+    MockHost mhB;
+    const ScriptHost host = makeHost(scB, eB, makeServices(mhB));
+    std::vector<uint64_t> stepsAdapter;
+    runAdapterFrames(scB, *inst, host, 20, &stepsAdapter);
+
+    auto* vi = dynamic_cast<vksbackend::VksInstance*>(inst.get());
+    if (!vi) {
+        check("V2 拿到 VksInstance", false, "bad_cast");
+        return;
+    }
+
+    // ① 最终变量表
+    const double dn = varNum(dA, "n");
+    const double da = varNum(dA, "acc");
+    const double an = vi->vars().count("n") ? vi->vars()["n"].asNum() : -1e30;
+    const double aa = vi->vars().count("acc") ? vi->vars()["acc"].asNum() : -1e30;
+    check("V2 变量表与直连一致", dn == an && da == aa && dn > 0.0,
+          fmt("direct n=%.1f acc=%.1f adapter n=%.1f acc=%.1f", dn, da, an, aa));
+    // ② 每帧步数
+    bool stepsSame = stepsDirect.size() == stepsAdapter.size();
+    for (std::size_t i = 0; stepsSame && i < stepsDirect.size(); ++i)
+        stepsSame = stepsDirect[i] == stepsAdapter[i];
+    check("V2 每帧步数与直连一致", stepsSame && !stepsDirect.empty(),
+          fmt("d0=%llu d19=%llu a0=%llu a19=%llu",
+              static_cast<unsigned long long>(stepsDirect.front()),
+              static_cast<unsigned long long>(stepsDirect.back()),
+              static_cast<unsigned long long>(stepsAdapter.front()),
+              static_cast<unsigned long long>(stepsAdapter.back())));
+    // ③ 状态位
+    check("V2 状态位与直连一致",
+          vi->started() == dA->started && !vi->failed() && !dA->failed &&
+              !vi->waiting() && !dA->waitingNow,
+          fmt("started a=%d d=%d", static_cast<int>(vi->started()),
+              static_cast<int>(dA->started)));
+    // ④ 变量快照按名字排序（面板 / 控制台断言靠它）。
+    // ⚠ 不能断言"恰好 2 个变量"：实例的变量表里还有 `time` / `dt` / `frame` /
+    //   `simFrame` 这些**内置只读量**（`m_vars["time"] = …`），条数是实现细节。
+    //   判据只能是"真的按名字升序" + "我们关心的两个都在"。
+    const auto snap = inst->snapshotVars();
+    bool sorted = true;
+    for (std::size_t i = 1; i < snap.size(); ++i)
+        if (!(snap[i - 1].first < snap[i].first)) sorted = false;
+    bool hasAcc = false, hasN = false;
+    for (const auto& kv : snap) {
+        if (kv.first == "acc") hasAcc = true;
+        if (kv.first == "n") hasN = true;
+    }
+    check("V2 snapshotVars 按名字排序", sorted && hasAcc && hasN,
+          fmt("size=%zu sorted=%d acc=%d n=%d", snap.size(),
+              static_cast<int>(sorted), static_cast<int>(hasAcc),
+              static_cast<int>(hasN)));
+}
+
+// V3 ★ 相位顺序：`fireHook` 必须**缓冲**到 `frame()` 里。
+//
+// 判据用**非交换**的运算（`seq * 10 + 1`）区分顺序：
+//   · 正确（缓冲 → start 先、collide 后）→ start 把 0 变 1，collide 覆盖成 5；
+//   · 错误（立刻执行 → collide 先、start 后）→ collide 置 5，start 变 51。
+// 加法判据在这里**没用**（0 + 1 与 1 + 0 撞在一起），所以特意选了乘法。
+//
+// 同一条还钉住"`frame()` 只跑一次 update"：如果适配层把 `beginPlay` + `tick`
+// 各转一次 `runFrame`，`upd` 会是 2 —— 而那种实现一行错都不报。
+void testV3() {
+    scene::Scene sc;
+    const ecs::Entity e = sc.createObject("V3self");
+    const ecs::Entity other = sc.createObject("V3other");
+    VksBackend be;
+    const std::string src =
+        "let seq = 0\n"
+        "let upd = 0\n"
+        "on start { seq = seq * 10 + 1 }\n"
+        "on collide(other) { seq = 5 }\n"
+        "on update { upd = upd + 1 }\n";
+    auto c = be.compile("selftest/v3.vks", src);
+    if (!c || !c->ok()) {
+        check("V3 编译", false, c ? c->error() : "null");
+        return;
+    }
+    auto inst = be.createInstance(c, e);
+    auto* vi = dynamic_cast<vksbackend::VksInstance*>(inst.get());
+    if (!inst || !vi) {
+        check("V3 建实例", false, "null");
+        return;
+    }
+    MockHost mh;
+    const ScriptHost host = makeHost(sc, e, makeServices(mh));
+
+    // 先投接触，再跑帧 —— 宿主约定（见 IScriptInstance::fireHook）。
+    inst->fireHook(const_cast<ScriptHost&>(host), HookKind::Collide, other);
+    ScriptFrame f;
+    f.time = static_cast<double>(kDt);
+    f.dt = static_cast<double>(kDt);
+    f.frame = 0;
+    f.simFrame = 1;
+    f.runStart = true;
+    const bool ok = inst->frame(const_cast<ScriptHost&>(host), f);
+
+    const double seq = vi->vars().count("seq") ? vi->vars()["seq"].asNum() : -1e30;
+    const double upd = vi->vars().count("upd") ? vi->vars()["upd"].asNum() : -1e30;
+    check("V3 frame 成功", ok, fmt("seq=%.1f upd=%.1f", seq, upd));
+    check("V3 相位顺序 start 先于 collide（seq=5 而非 51）", seq == 5.0,
+          fmt("seq=%.1f expect=5 wrong_order_would_be=51", seq));
+    check("V3 update 一帧只跑一次", upd == 1.0, fmt("upd=%.1f expect=1", upd));
+
+    // ★ 负向：四个旧动词**不许**推进相位（`.vks` 的一帧是一次 `runFrame`）。
+    //   如果哪天有人把 `tick()` 改成"跑一次 runFrame"，`upd` 会变 2 ——
+    //   而那正是"把四个动词各转一次"这个错误实现的指纹。
+    inst->beginPlay(const_cast<ScriptHost&>(host));
+    inst->tick(const_cast<ScriptHost&>(host), kDt);
+    inst->resume(const_cast<ScriptHost&>(host), kDt);
+    const double upd2 = vi->vars().count("upd") ? vi->vars()["upd"].asNum() : -1e30;
+    check("V3 旧动词不推进相位", upd2 == upd, fmt("upd=%.1f -> %.1f", upd, upd2));
+
+    // 非接触相位的事件被丢弃（`runFrame` 只认三种）。
+    const bool dropped =
+        inst->fireHook(const_cast<ScriptHost&>(host), HookKind::Update, other);
+    check("V3 非接触相位被丢弃", dropped, "update_as_contact");
+}
+
+// V4 ★ 具名钩子：步数**累加** + "没这个名字报错但不熔断"。
+//
+// ⚠ 这两条各自都是"错了不报错"的类型：
+//   · 步数覆盖 → 行为树叶子能绕过每帧预算记账（`stepsLastFrame` 看起来正常）；
+//   · 没这个名字静默成功 → 敌人"什么都做了"却什么都没发生，日志一行没有；
+//   · 没这个名字**熔断** → 一个拼错的叶子会让整个实例从此不再执行。
+void testV4() {
+    scene::Scene sc;
+    const ecs::Entity e = sc.createObject("V4");
+    VksBackend be;
+    const std::string src =
+        "let n = 0\n"
+        "on update { n = n + 1 }\n"
+        "on call fire {\n"
+        "  n = n + 100\n"
+        "  print(\"fired\")\n"
+        "}\n";
+    auto c = be.compile("selftest/v4.vks", src);
+    if (!c || !c->ok()) {
+        check("V4 编译", false, c ? c->error() : "null");
+        return;
+    }
+    auto inst = be.createInstance(c, e);
+    auto* vi = dynamic_cast<vksbackend::VksInstance*>(inst.get());
+    if (!inst || !vi) {
+        check("V4 建实例", false, "null");
+        return;
+    }
+    MockHost mh;
+    const ScriptHost host = makeHost(sc, e, makeServices(mh));
+
+    ScriptFrame f;
+    f.time = static_cast<double>(kDt);
+    f.dt = static_cast<double>(kDt);
+    f.frame = 0;
+    f.simFrame = 1;
+    f.runStart = true;
+    inst->frame(const_cast<ScriptHost&>(host), f);
+    const uint64_t frameSteps = inst->stepsThisFrame();
+    check("V4 frame 有步数", frameSteps > 0,
+          fmt("frame=%llu", static_cast<unsigned long long>(frameSteps)));
+
+    // 具名钩子：变量动了
+    const bool okCall = inst->callNamed(const_cast<ScriptHost&>(host), f, "fire");
+    const double n = vi->vars().count("n") ? vi->vars()["n"].asNum() : -1e30;
+    check("V4 callNamed 成功", okCall, fmt("n=%.1f", n));
+    check("V4 具名钩子改了变量", n == 101.0, fmt("n=%.1f expect=101", n));
+    // ★ 步数**累加**（不是覆盖）
+    const uint64_t after = inst->stepsThisFrame();
+    check("V4 步数累加而非覆盖", after > frameSteps,
+          fmt("frame=%llu after=%llu", static_cast<unsigned long long>(frameSteps),
+              static_cast<unsigned long long>(after)));
+
+    // print 排空：frame + callNamed 两边的输出都在
+    std::vector<std::string> prints;
+    inst->drainPrints(prints);
+    bool hasFired = false;
+    for (const auto& s : prints)
+        if (s.find("fired") != std::string::npos) hasFired = true;
+    check("V4 callNamed 的 print 排得出来", hasFired, fmt("n=%zu", prints.size()));
+    std::vector<std::string> again;
+    inst->drainPrints(again);
+    check("V4 二次排空为空", again.empty(), fmt("n=%zu", again.size()));
+
+    // ★ 没这个名字：报错 + **不熔断**
+    const bool okBad = inst->callNamed(const_cast<ScriptHost&>(host), f, "nope");
+    check("V4 没这个名字返回 false", !okBad, "false");
+    check("V4 没这个名字**不熔断**", !inst->failed(),
+          fmt("failed=%d err=%s", static_cast<int>(inst->failed()),
+              inst->lastError().c_str()));
+    check("V4 没这个名字写进了 lastError",
+          inst->lastError().find("nope") != std::string::npos, inst->lastError());
+    // 实例还能继续跑（熔断的话就再也跑不了了）
+    ScriptFrame f2 = f;
+    f2.simFrame = 2;
+    f2.runStart = false;
+    const bool stillRuns = inst->frame(const_cast<ScriptHost&>(host), f2);
+    check("V4 报错后实例仍能跑", stillRuns,
+          fmt("ok=%d", static_cast<int>(stillRuns)));
+}
+
+// V5 热重载：保状态 / 结构变 → 重启 / 编译失败 → 什么都不做。
+//
+// ⚠⚠ **判据必须先让协程挂起**（脚本里写 `wait`）。`reattach` 对账的是
+//   **帧栈**，而一个从没写过 `wait` 的实例帧栈是空的 → 空栈永远"对得上"
+//   → 无论结构怎么变都**不会**重启。第一版没用 `wait`，于是"结构变 → 重启"
+//   那条假红（restart=0），而适配层其实是对的 —— `ScriptRuntime` 也是这个
+//   行为。症状若反过来（真该重启没重启）才是危险的：帧栈里全是悬垂的旧
+//   AST 指针，"改完脚本后随机崩"。
+//
+// ⚠ 三条各对应一个"错了不报错"的症状：
+//   · 对账漏了 → 帧栈里悬垂指针，症状是"改完脚本后随机崩"；
+//   · 变量没清 → 新加的 `let` 因为"已有值"被永久跳过；
+//   · 编译失败还换产物 → 实例跑着一个坏程序。
+void testV5() {
+    scene::Scene sc;
+    const ecs::Entity e = sc.createObject("V5");
+    VksBackend be;
+    const std::string srcA =
+        "let n = 0\n"
+        "on update {\n"
+        "  n = n + 1\n"
+        "  wait(5.0)\n"
+        "}\n";
+    const std::string srcB =   // 同结构，只改了一个数
+        "let n = 0\n"
+        "on update {\n"
+        "  n = n + 2\n"
+        "  wait(5.0)\n"
+        "}\n";
+    const std::string srcC =   // 多了一条语句 → 后面的 id 全部错位
+        "let n = 0\n"
+        "let m = 0\n"
+        "on update {\n"
+        "  n = n + 1\n"
+        "  wait(5.0)\n"
+        "}\n";
+
+    auto cA = be.compile("selftest/v5.vks", srcA);
+    if (!cA || !cA->ok()) {
+        check("V5 编译 A", false, cA ? cA->error() : "null");
+        return;
+    }
+    auto inst = be.createInstance(cA, e);
+    auto* vi = dynamic_cast<vksbackend::VksInstance*>(inst.get());
+    if (!inst || !vi) {
+        check("V5 建实例", false, "null");
+        return;
+    }
+    MockHost mh;
+    const ScriptHost host = makeHost(sc, e, makeServices(mh));
+    runAdapterFrames(sc, *inst, host, 3);
+    const double n0 = vi->vars().count("n") ? vi->vars()["n"].asNum() : -1e30;
+    check("V5 跑 3 帧 n=1（第二帧起挂在 wait 里）", n0 == 1.0,
+          fmt("n=%.1f waiting=%d", n0, static_cast<int>(inst->waiting())));
+    check("V5 确实挂在 wait 里（帧栈非空）", inst->waiting(),
+          fmt("waiting=%d", static_cast<int>(inst->waiting())));
+
+    // ---- 同结构改数字 → 保状态 ----
+    auto cB = be.compile("selftest/v5.vks", srcB);
+    const bool kept = inst->reload(cB);
+    const double n1 = vi->vars().count("n") ? vi->vars()["n"].asNum() : -1e30;
+    check("V5 同结构 reload 成功", kept, "true");
+    check("V5 同结构保状态", n1 == 1.0 && inst->restartCount() == 0,
+          fmt("n=%.1f restart=%u", n1, inst->restartCount()));
+
+    // ---- 结构变了 → 整体重启 ----
+    auto cC = be.compile("selftest/v5.vks", srcC);
+    const bool restarted = inst->reload(cC);
+    check("V5 结构变 reload 成功", restarted, "true");
+    check("V5 结构变 → 整体重启且变量清空",
+          inst->restartCount() == 1 && vi->vars().empty() && !inst->started(),
+          fmt("restart=%u vars=%zu started=%d", inst->restartCount(),
+              vi->vars().size(), static_cast<int>(inst->started())));
+
+    // ---- 编译失败 → 什么都不做 ----
+    auto cBad = be.compile("selftest/v5.vks", "on update { n = ; }\n");
+    const bool noop = inst->reload(cBad);
+    check("V5 编译失败 reload 返回 false", !noop, "false");
+    check("V5 编译失败不动实例",
+          inst->restartCount() == 1 && !inst->started() && !inst->failed(),
+          fmt("restart=%u started=%d", inst->restartCount(),
+              static_cast<int>(inst->started())));
+    // 空指针也必须被拒（不崩、不换）
+    check("V5 空指针 reload 返回 false", !inst->reload(nullptr), "false");
+}
+
+// V6 断点：行号校验 + 暂停 + 放行。
+//
+// ⚠ "在空行上点断点永远不会命中"是最难自证的那种失败 —— 面板上看着设置
+//   成功了，游戏里什么也没发生。所以 `executableLines()` 必须是真数据。
+void testV6() {
+    scene::Scene sc;
+    const ecs::Entity e = sc.createObject("V6");
+    VksBackend be;
+    const std::string src =
+        "let n = 0\n"
+        "on update {\n"
+        "  n = n + 1\n"
+        "  n = n + 1\n"
+        "}\n";
+    auto c = be.compile("selftest/v6.vks", src);
+    if (!c || !c->ok()) {
+        check("V6 编译", false, c ? c->error() : "null");
+        return;
+    }
+    const std::vector<int>* lines = c->executableLines();
+    if (!lines || lines->empty()) {
+        check("V6 有可打断点的行", false, "no_lines");
+        return;
+    }
+    // 找 `on update` 体内的那一行（第二个可执行行里）。
+    int target = 0;
+    for (int ln : *lines) {
+        if (ln >= 4) {
+            target = ln;
+            break;
+        }
+    }
+    if (target == 0) target = lines->back();
+    check("V6 找到目标行", target > 0, fmt("line=%d total=%zu", target, lines->size()));
+
+    BreakpointSet bps;
+    bps.add("selftest/v6.vks", target);
+    be.setBreakpoints(&bps);
+
+    auto inst = be.createInstance(c, e);
+    auto* vi = dynamic_cast<vksbackend::VksInstance*>(inst.get());
+    if (!inst || !vi) {
+        check("V6 建实例", false, "null");
+        return;
+    }
+    MockHost mh;
+    const ScriptHost host = makeHost(sc, e, makeServices(mh));
+
+    ScriptFrame f;
+    f.time = static_cast<double>(kDt);
+    f.dt = static_cast<double>(kDt);
+    f.frame = 0;
+    f.simFrame = 1;
+    f.runStart = true;
+    const bool ok = inst->frame(const_cast<ScriptHost&>(host), f);
+    check("V6 被断点摁住时 frame 仍返回 true", ok,
+          fmt("ok=%d", static_cast<int>(ok)));
+    check("V6 paused", inst->paused(), fmt("line=%d", inst->pauseLine()));
+    check("V6 pauseLine 落在目标行", inst->pauseLine() == target,
+          fmt("pause=%d target=%d", inst->pauseLine(), target));
+    // 暂停时**不能**置 started（否则 on start 的后半段会被吞掉）
+    check("V6 暂停时不置 started", !inst->started(),
+          fmt("started=%d", static_cast<int>(inst->started())));
+    // ⚠ 停在**第 4 行之前**，也就是第 3 行的 `n = n + 1` 已经跑过了 → n == 1。
+    //   判据是"停在语句之前"，不是"什么都没跑"。
+    const double nPaused = vi->vars().count("n") ? vi->vars()["n"].asNum() : 0.0;
+    check("V6 停在第 4 行之前（n=1，第 3 行已跑）", nPaused == 1.0,
+          fmt("n=%.1f expect=1", nPaused));
+
+    // 放行
+    const bool resumed = inst->resumePaused();
+    check("V6 resumePaused", resumed, fmt("resumed=%d", static_cast<int>(resumed)));
+    check("V6 放行后不再 paused", !inst->paused() && inst->pauseLine() == 0,
+          fmt("paused=%d line=%d", static_cast<int>(inst->paused()),
+              inst->pauseLine()));
+    // 没暂停时再放行 → false（做统计用，不是错）
+    check("V6 没暂停时 resume 返回 false", !inst->resumePaused(), "false");
+    be.setBreakpoints(nullptr);
+}
+
+// V7 熔断 vs 编译错：只有运行期错才熔断。
+//
+// ⚠ 编译错也熔断的话，一个"改坏又改回来"的热重载中途态会把实例永久停住；
+//   运行期错不熔断的话，坏脚本每帧再炸一次（而 `.vks` 的 P4 纪律正是
+//   "熔断，不重试到成功为止"）。
+void testV7() {
+    scene::Scene sc;
+    const ecs::Entity e = sc.createObject("V7");
+    VksBackend be;
+    MockHost mh;
+    const ScriptHost host = makeHost(sc, e, makeServices(mh));
+
+    // ---- 运行期错（读未定义变量）→ 熔断 ----
+    auto c = be.compile("selftest/v7.vks", "on update { n = n + 1 }\n");
+    auto inst = be.createInstance(c, e);
+    if (!inst) {
+        check("V7 建实例", false, "null");
+        return;
+    }
+    ScriptFrame f;
+    f.time = static_cast<double>(kDt);
+    f.dt = static_cast<double>(kDt);
+    f.frame = 0;
+    f.simFrame = 1;
+    f.runStart = true;
+    const bool ok = inst->frame(const_cast<ScriptHost&>(host), f);
+    check("V7 运行期错 frame 返回 false", !ok, inst->lastError());
+    check("V7 运行期错 → 熔断", inst->failed() && !inst->lastErrorIsCompile(),
+          fmt("failed=%d compile=%d", static_cast<int>(inst->failed()),
+              static_cast<int>(inst->lastErrorIsCompile())));
+    // 熔断后再调 frame → 直接 false，不再执行
+    const bool again = inst->frame(const_cast<ScriptHost&>(host), f);
+    check("V7 熔断后 frame 直接 false", !again, "false");
+
+    // ---- resetRuntime 解除熔断 ----
+    inst->resetRuntime();
+    check("V7 resetRuntime 解除熔断",
+          !inst->failed() && !inst->started() && inst->lastError().empty(),
+          fmt("failed=%d", static_cast<int>(inst->failed())));
+
+    // ---- 编译错 → 不熔断 ----
+    auto cBad = be.compile("selftest/v7bad.vks", "on update { n = ; }\n");
+    auto inst2 = be.createInstance(cBad, e);
+    if (!inst2) {
+        check("V7 建编译错实例", false, "null");
+        return;
+    }
+    const bool ok2 = inst2->frame(const_cast<ScriptHost&>(host), f);
+    check("V7 编译错 frame 返回 false", !ok2, inst2->lastError());
+    check("V7 编译错**不熔断**", !inst2->failed() && inst2->lastErrorIsCompile(),
+          fmt("failed=%d compile=%d", static_cast<int>(inst2->failed()),
+              static_cast<int>(inst2->lastErrorIsCompile())));
+}
+
+// V8 `wait` 挂起：`waiting()` / `executed` / 跨帧恢复。
+//
+// ⚠ 适配层把 `waiting` 算错的话，宿主会把"在等的实例"统计成"执行了"，
+//   而 E4 的 O(活跃) 优化全靠这个判据 —— 1000 个实例在等时每帧只做一次
+//   时间比较。
+void testV8() {
+    scene::Scene sc;
+    const ecs::Entity e = sc.createObject("V8");
+    VksBackend be;
+    const std::string src =
+        "let n = 0\n"
+        "on update {\n"
+        "  n = n + 1\n"
+        "  wait(1.0)\n"
+        "}\n";
+    auto c = be.compile("selftest/v8.vks", src);
+    if (!c || !c->ok()) {
+        check("V8 编译", false, c ? c->error() : "null");
+        return;
+    }
+    auto inst = be.createInstance(c, e);
+    auto* vi = dynamic_cast<vksbackend::VksInstance*>(inst.get());
+    if (!inst || !vi) {
+        check("V8 建实例", false, "null");
+        return;
+    }
+    MockHost mh;
+    const ScriptHost host = makeHost(sc, e, makeServices(mh));
+
+    bool sawWaiting = false;
+    double nAtFirstWait = -1.0;
+    double nFinal = -1.0;
+    double t = 0.0;
+    for (int i = 0; i < 200; ++i) {
+        t += static_cast<double>(kDt);
+        ScriptFrame f;
+        f.time = t;
+        f.dt = static_cast<double>(kDt);
+        f.frame = static_cast<uint64_t>(i);
+        f.simFrame = static_cast<uint64_t>(i + 1);
+        f.runStart = (i == 0);
+        inst->frame(const_cast<ScriptHost&>(host), f);
+        const double n = vi->vars().count("n") ? vi->vars()["n"].asNum() : -1.0;
+        if (inst->waiting() && !sawWaiting) {
+            sawWaiting = true;
+            nAtFirstWait = n;
+        }
+        nFinal = n;
+    }
+    check("V8 出现过 waiting", sawWaiting, fmt("n=%.1f", nAtFirstWait));
+    check("V8 首次挂起时 n=1", nAtFirstWait == 1.0, fmt("n=%.1f", nAtFirstWait));
+    check("V8 200 帧后至少跑过第二轮（n>=2）", nFinal >= 2.0, fmt("n=%.1f", nFinal));
+}
+
+// V9 后端分派：给错后端的产物 → 空实例而不是崩。
+void testV9() {
+    VksBackend be;
+    auto c = be.compile("selftest/v9.vks", "let n = 0\non update { n = n + 1 }\n");
+    // 伪造一个"不是 VksCompiled"的编译产物，模拟 S0-b 分派错的情况。
+    struct FakeCompiled : ICompiledScript {
+        const std::string& path() const override { return m_p; }
+        bool ok() const override { return true; }
+        const std::string& error() const override { return m_e; }
+        bool hasHook(HookKind) const override { return false; }
+        uint64_t version() const override { return 1; }
+        std::string m_p = "fake.lua", m_e;
+    };
+    auto fake = std::make_shared<FakeCompiled>();
+    auto inst = be.createInstance(fake, ecs::Entity{});
+    check("V9 分派错 → 空实例", inst == nullptr, "nullptr");
+    check("V9 正确产物能建实例", be.createInstance(c, ecs::Entity{}) != nullptr,
+          "ok");
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- S6 基准
@@ -2504,6 +3249,18 @@ int runScriptSelfTest() {
     testE10();
     testE11();
     testE12();
+    VK_LOG_INFO("--- P2 脚本模板 ---");
+    testT1();
+    VK_LOG_INFO("--- S0-a .vks 后端适配层 ---");
+    testV1();
+    testV2();
+    testV3();
+    testV4();
+    testV5();
+    testV6();
+    testV7();
+    testV8();
+    testV9();
     VK_LOG_INFO("SCRIPT-TOTAL pass=%d fail=%d", g_pass, g_fail);
     return g_fail;
 }

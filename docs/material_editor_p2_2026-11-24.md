@@ -79,9 +79,13 @@
 | `--selftest=p2` + `MYVK_MATERIAL_GRAPH_P2=1` | `MGRAPH-P2-EVIDENCE p2env=1 classify=EmitGLSL`，自检仍 0 fail、10 行 -TOTAL |
 | 五项静态闸门 + runner 自检 | `check_feature_surface` / `check_regression_map` / `check_component_schema` / `check_font_coverage` / `verify_i18n_coverage` 全 PASS；`P13-RUNNER-TOTAL pass=38 fail=0` |
 | P0 / P1 零回归 | `MGRAPHP0-TOTAL pass=23 fail=0`；`MGRAPHP1-TOTAL pass=37 fail=0`（`--only ABCE`） |
-| **185 个 `.spv`** | 与 `docs/evidence/p2_spv_baseline.json` 逐位一致，0 变化；canonical digest `30eb3d10eeb6126d` |
+| **185 个 `.spv`**（Unit-1 当时值） | 与当时的 `docs/evidence/p2_spv_baseline.json` 逐位一致，0 变化；canonical digest `30eb3d10eeb6126d`（**已作废，见下方 P4 基线更新**） |
 | `run_regression.py --explain` | 新文件正确映射 `verify_material_graph_p2`（输出中其它横切项为历史提交差异，非本轮改动） |
 
+> **P4 基线更新（2026-11-25）**：材质图 VM 落地后 `pbr.frag` 变化，60 份 `pbr.bindless.k*.frag.spv` 重编，
+> `docs/evidence/p2_spv_baseline.json` 已按同一 canonical 口径重生成，摘要从 `30eb3d10eeb6126d`
+> 经 P4 首轮 `8de142d012b7035c` 更新为 **`9167685ef81c1749`**；仍是 185 条逐项比对，仅这 60 条变化。
+>
 > 脚本须用**系统 Python 3.12**（`C:\Users\v_lweiili\AppData\Local\Programs\Python\Python312\python.exe`）；
 > WorkBuddy 内置 Python 3.13 缺 `PIL`，`import verify_flags` 会失败。
 
@@ -100,3 +104,10 @@ Unit-2 运行时绑定侧：`pbr.frag` hook（默认 0）、`GpuMaterialPage` 11
 `PipelineKey{kw,graph}` + `createdList()` + `watchShaderFiles()`、`.vmat` v2 + `resolveMaterial()` 读 version、
 AssetC 烘焙与资产目录、`DDC`、`MaterialCompiler`/`CompileDiagnostic`。因 `pbr.frag` 是横切文件，
 按 D1 必然触发 196 例全量，启动前需重新拍板授权。
+
+> **后续状态（2026-11-25）**：用户已授权「完成未实现部分并加以完善」，P4 采用**指令流 VM**
+> 而不是「每图一份 spv」：`pbr.frag` 加通用解释器，页表只追加 `vec4 graph`（112→128 B），
+> 因此没有引入 `PipelineKey{kw,graph}`，也没有新增变体爆炸。Node Group / Script / Shader
+> / Volume / World 节点全部落地，详见 `docs/material_editor_p4_2026-11-25.md`。
+> `pbr.frag` 改动的 60 份 `pbr.bindless.k*.frag.spv` 已重编并按同一 canonical 口径重生成基线
+> （`9167685ef81c1749`）。`.vmat` v2 / AssetC 烘焙 / DDC 仍未做；`--all` 196 例依然未启动。

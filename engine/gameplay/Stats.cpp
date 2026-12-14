@@ -339,6 +339,9 @@ StatusAddResult StatusSet::add(const StatusDef& def) {
         inst.def.maxStacks = std::max(def.maxStacks, 1);
         inst.turnsLeft = def.turns;
         inst.stacks = 1;
+        // P0-3：`duration <= 0` = 不按秒计时，secondsLeft 保持 0。
+        inst.secondsLeft = def.duration > 0.0f ? def.duration : 0.0f;
+        inst.tickAccum = 0.0f;
         m_list.push_back(std::move(inst));
         r.added = true;
         r.stacks = 1;
@@ -350,6 +353,12 @@ StatusAddResult StatusSet::add(const StatusDef& def) {
     case StackRule::Refresh:
         // 回合数刷新到 max(当前, 新)，层数不变。
         live->turnsLeft = std::max(live->turnsLeft, def.turns);
+        // P0-3：秒数与回合数**同一条 max 规则**。漏了它的症状是"刷新了
+        // 持续时间但毒还是按原来的时刻消失" —— 而 `turnsLeft` 那条看起来
+        // 完全正常，所以很容易以为秒级是另一套逻辑。
+        live->secondsLeft = std::max(live->secondsLeft, def.duration);
+        // ⚠ `tickAccum` **不清零**：清掉等于吞掉已经攒到一半的那一跳，
+        //   症状是"每刷新一次就少跳一次"。
         live->def = def;            // 数值可能被新版本覆盖（配表热更）
         live->def.maxStacks = std::max(def.maxStacks, 1);
         r.added = true;
@@ -361,6 +370,7 @@ StatusAddResult StatusSet::add(const StatusDef& def) {
         if (live->stacks >= live->def.maxStacks) {
             // 层满：只刷新回合（"中毒"层满之后继续中毒会延长，而不是浪费）
             live->turnsLeft = std::max(live->turnsLeft, def.turns);
+            live->secondsLeft = std::max(live->secondsLeft, def.duration);
             r.added = false;
             r.refreshed = true;
             r.stacks = live->stacks;
@@ -369,6 +379,7 @@ StatusAddResult StatusSet::add(const StatusDef& def) {
         }
         ++live->stacks;
         live->turnsLeft = std::max(live->turnsLeft, def.turns);
+        live->secondsLeft = std::max(live->secondsLeft, def.duration);
         r.added = true;
         r.stacks = live->stacks;
         return r;
@@ -382,6 +393,8 @@ StatusAddResult StatusSet::add(const StatusDef& def) {
         inst.def.maxStacks = std::max(def.maxStacks, 1);
         inst.turnsLeft = def.turns;
         inst.stacks = 1;
+        inst.secondsLeft = def.duration > 0.0f ? def.duration : 0.0f;
+        inst.tickAccum = 0.0f;
         inst.def.id = def.id + "#" + std::to_string(m_list.size() + 1);
         m_list.push_back(std::move(inst));
         r.added = true;
@@ -393,11 +406,13 @@ StatusAddResult StatusSet::add(const StatusDef& def) {
     return r;
 }
 
-bool StatusSet::restore(const StatusDef& def, int turnsLeft, int stacks) {
+bool StatusSet::restore(const StatusDef& def, int turnsLeft, int stacks,
+                        float secondsLeft, float tickAccum) {
     if (def.id.empty()) return false;
     // ⚠ 这里**刻意不检查 turnsLeft <= 0**：存档里可能出现"这一回合正是
     //   最后回合"的状态（turnsLeft == 1 存盘、读档后 tick 一次才该消失）。
     //   真的 <= 0 的是坏档，直接丢掉比让它变成一个永不 tick 的幽灵好。
+    //   P0-3：`secondsLeft <= 0` **不是**坏档 —— 它就是"不按秒计时"。
     if (turnsLeft <= 0) return false;
 
     StatusInstance inst;
@@ -405,6 +420,10 @@ bool StatusSet::restore(const StatusDef& def, int turnsLeft, int stacks) {
     inst.def.maxStacks = std::max(def.maxStacks, 1);
     inst.turnsLeft = turnsLeft;
     inst.stacks = std::max(stacks, 1);
+    // P0-3：秒数与累加器**原样恢复**（不 clamp、不按 def.duration 重算）。
+    //   按 def 重算的症状是"读档后毒重新跳满次数 / 立刻到期"。
+    inst.secondsLeft = secondsLeft > 0.0f ? secondsLeft : 0.0f;
+    inst.tickAccum = tickAccum > 0.0f ? tickAccum : 0.0f;
     m_list.push_back(std::move(inst));
     return true;
 }
@@ -444,6 +463,11 @@ int StatusSet::turnsLeft(const std::string& id) const {
     return s ? s->turnsLeft : 0;
 }
 
+float StatusSet::secondsLeft(const std::string& id) const {
+    const StatusInstance* s = find(id);
+    return s ? s->secondsLeft : 0.0f;
+}
+
 std::vector<StatusSet::DotTick> StatusSet::tickTurn() {
     std::vector<DotTick> dots;
     // ① 先按**当前**层数收集 dot（顺序 = 加入顺序，可复现）
@@ -463,6 +487,51 @@ std::vector<StatusSet::DotTick> StatusSet::tickTurn() {
         StatusInstance& s = m_list[i - 1];
         if (s.turnsLeft > 0) --s.turnsLeft;
         if (s.turnsLeft <= 0) {
+            m_list.erase(m_list.begin() + static_cast<std::ptrdiff_t>(i - 1));
+        }
+    }
+    return dots;
+}
+
+std::vector<StatusSet::DotTick> StatusSet::tickTime(float dt) {
+    std::vector<DotTick> dots;
+    if (dt <= 0.0f) return dots;   // dt == 0 是顿帧 / 暂停：什么都不该推进
+
+    // ① 先收集 dot（顺序 = 加入顺序，与 `tickTurn()` 逐条对齐）。
+    //    ⚠ 只碰 `tickInterval > 0` 的：回合制的 dot 不该在实时宿主里被吃掉。
+    for (StatusInstance& s : m_list) {
+        if (s.def.dotPerTurn <= 0.0f) continue;
+        if (s.def.tickInterval <= 0.0f) continue;
+        s.tickAccum += dt;
+        int emitted = 0;
+        // ⚠ `while` 不是 `if`：见头文件里"帧率越高掉血越快"那条。
+        while (s.tickAccum >= s.def.tickInterval) {
+            if (emitted >= kMaxDotsPerStatus) {
+                // 防 dt 巨大时死循环。**清零**而不是留着 —— 欠账会在接下来
+                // 几帧连续补跳，症状是"卡一下之后毒伤突然连跳十几下"。
+                s.tickAccum = 0.0f;
+                break;
+            }
+            s.tickAccum -= s.def.tickInterval;
+            ++emitted;
+            DotTick d;
+            d.statusId = s.def.id;
+            d.attribute = s.def.dotAttribute.empty() ? "hp" : s.def.dotAttribute;
+            d.element = s.def.dotElement;
+            d.amount = s.def.dotPerTurn * static_cast<float>(s.stacks);
+            dots.push_back(std::move(d));
+        }
+    }
+
+    // ② 再推进秒级寿命并从**后往前**删。
+    //    ⚠ 只动 `secondsLeft > 0` 的 —— 回合制状态的 `turnsLeft` 一个都不碰
+    //    （两个时钟互不干扰）。
+    //    ⚠ 顺序与 `tickTurn()` 一致：**先收集后推进** → 到期那一跳照常结算。
+    for (std::size_t i = m_list.size(); i > 0; --i) {
+        StatusInstance& s = m_list[i - 1];
+        if (s.secondsLeft <= 0.0f) continue;
+        s.secondsLeft -= dt;
+        if (s.secondsLeft <= 0.0f) {
             m_list.erase(m_list.begin() + static_cast<std::ptrdiff_t>(i - 1));
         }
     }

@@ -278,6 +278,26 @@ SceneBinding buildSceneWorld(scene::Scene& scene, const SceneBuildOptions& opts)
         seen.push_back(e.id);
     });
 
+    // 2026-12-04：角色穿墙的根因修补。
+    // `stepCharacter` / `sweepCapsule` 只查 PhysicsWorld::bodies()，而编辑器
+    // 「Add Collision Body」只加 CollisionComponent（没有 RigidBody）—— 这类
+    // 实体以前根本不进物理世界，于是角色对场景里的桌子 / 墙 / 静态道具完全
+    // 免疫，直接穿过去。这里把它们也收进来，按 Static 体建（下面的形状推断
+    // ② 段本来就认 CollisionComponent 的 hull/capsule，无需另写一遍）。
+    // ⚠ solid=false 的是"只报事件不挡路"的碰撞体，保持不建体。
+    // ⚠ 与 TriggerComponent 同理按 id 去重：一个实体同时挂三样也只建一个体。
+    w.each<ecs::CollisionComponent>([&](ecs::Entity e, ecs::CollisionComponent& cc) {
+        if (!cc.solid) return;
+        if (std::find(seen.begin(), seen.end(), e.id) != seen.end()) return;
+        // 凸包顶点是派生数据：读盘后可能为空，现场重建（与 CollisionWorld::
+        // collectColliders 同一规则），否则形状推断会掉到 mesh AABB 兜底。
+        if (cc.shape == ecs::ColliderShape::ConvexHull && cc.hullPoints.empty())
+            refreshColliderGeometry(scene, e);
+        ents.push_back(e);
+        seen.push_back(e.id);
+        ++out.staticColliders;
+    });
+
     auto world = std::make_unique<PhysicsWorld>();
     PhysicsWorldSettings& ws = world->settings();
     ws.gravity = ps.gravity;
@@ -311,6 +331,9 @@ SceneBinding buildSceneWorld(scene::Scene& scene, const SceneBuildOptions& opts)
         // 下面那一大段形状推断逻辑就完全不用分支。
         ecs::RigidBodyComponent rbFallback;
         rbFallback.bodyType = ecs::PhysicsBodyType::Static;
+        // 静态碰撞体 / 触发体不该带重力标志 —— 虽对 Static 体无实际作用，
+        // 但留 true 会让世界统计与面板显示误导（"这东西在掉"）。
+        rbFallback.useGravity = false;
         if (!rb) rb = &rbFallback;
         const auto* cc = w.get<ecs::CollisionComponent>(e);
         const auto* trig = w.get<ecs::TriggerComponent>(e);
@@ -536,6 +559,72 @@ void writeBackToScene(
         // ⚠ 刻意**不写 scale**：上面这次 decompose 出来的缩放带着碰撞体
         //   局部矩阵的逆，是无意义的。实体自己的缩放是编辑态摆好的，保留。
     }
+}
+
+// ---------------------------------------------------------------- 变换 → 刚体
+
+bool syncBodyFromScene(
+    scene::Scene& scene, PhysicsWorld& world,
+    const std::unordered_map<ecs::EntityId, BodyId>& map, ecs::Entity e,
+    std::unordered_set<ecs::EntityId>& seenSynced,
+    std::unordered_set<ecs::EntityId>& seenStatic) {
+    if (!e.valid()) return false;
+    const auto it = map.find(e.id);
+    if (it == map.end()) return false;          // 没有刚体：不是错误
+    RigidBody* b = world.body(it->second);
+    if (!b) return false;
+
+    ecs::World& w = scene.world();
+    if (!w.alive(e)) return false;
+
+    // ⚠ 口径必须与 `syncKinematicFromScene` 逐位一致：刚体的位姿是**碰撞体**
+    //   的世界矩阵，不是实体的。少乘一个 `cc->localMatrix()` 的症状是
+    //   "门板转了，碰撞体绕着别的地方转" —— 静默，而且只在有偏移的碰撞体上出现。
+    const auto* cc = w.get<ecs::CollisionComponent>(e);
+    const glm::mat4 colliderWorld =
+        scene.worldMatrix(e) * (cc ? cc->localMatrix() : glm::mat4(1.0f));
+    const Decomposed d = decomposeMatrix(colliderWorld);
+
+    const char* type = b->isDynamic()    ? "dynamic"
+                       : b->isKinematic() ? "kinematic"
+                                           : "static";
+
+    // ⚠ **运动学体不能在这里摆**。它由 `syncKinematicFromScene` 在步进前从
+    //   "位置差 / dt"推出速度 —— 被撞的动态体靠这个速度才被真正推开。
+    //   这里先把刚体摆到新位置，位置差就变成 0：平台从"推着东西走"退化成
+    //   "瞬移"，站在上面的箱子会被留在原地。脚本 / tween 只写实体，
+    //   运动学体那一侧本来就有人管。
+    if (b->isKinematic()) {
+        if (seenSynced.insert(e.id).second) {
+            VK_LOG_INFO("PHYS-BODY-SYNC entity=%u body=%u type=kinematic "
+                        "mode=deferred-to-syncKinematic",
+                        static_cast<unsigned>(e.id),
+                        static_cast<unsigned>(it->second));
+        }
+        return true;
+    }
+
+    // 动态体：不摆的话下一帧 `writeBackToScene` 会用刚体自己的旧位置把变换
+    // 改回去。静态体 / 纯触发体：不摆的话没有任何东西会把它从场景同步回来，
+    // "看不见的墙"会永远留在原地 —— 所以**都**要摆过去。
+    world.setTransform(it->second, d.translation, d.rotation);
+
+    if (seenSynced.insert(e.id).second) {
+        VK_LOG_INFO("PHYS-BODY-SYNC entity=%u body=%u type=%s pos=(%.3f,%.3f,%.3f)",
+                    static_cast<unsigned>(e.id), static_cast<unsigned>(it->second),
+                    type, static_cast<double>(d.translation.x),
+                    static_cast<double>(d.translation.y),
+                    static_cast<double>(d.translation.z));
+    }
+    if (b->isStatic() && seenStatic.insert(e.id).second) {
+        // ⚠ 只打一次：tween 每帧都同步，不去重会刷屏。
+        VK_LOG_WARN("PHYS-STATIC-MOVED entity=%u body=%u name=%s "
+                    "（脚本 / 交互改了它的变换，碰撞体已跟着摆过去；"
+                    "门 / 平台这类应该配成运动学体，否则不会被撞开）",
+                    static_cast<unsigned>(e.id), static_cast<unsigned>(it->second),
+                    w.name(e) ? w.name(e)->c_str() : "?");
+    }
+    return true;
 }
 
 } // namespace physics

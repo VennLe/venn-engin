@@ -211,6 +211,81 @@ static const ParamDesc kParamsSsgi[] = {
     PFloat("ssgi.radius", "Radius (m)", "MYVK_SSGI_RADIUS", 0.1f, 5.0f,
            ParamTier::Advanced, "采样半径（米），决定\"弹光\"的邻域范围。"),
 };
+// ---- 天空：大气散射 + 昼夜循环（2026-12-11，见 render/SkyParams.h）----
+static const ParamDesc kParamsSkyAtmo[] = {
+    PFloat("sky.atmosphere", "Atmosphere", "MYVK_SKY_ATMO", 0.0f, 1.0f,
+           ParamTier::Basic,
+           "解析大气散射混合度：0 = 美术三段渐变，1 = Rayleigh+Mie 单次散射。"),
+    PFloat("sky.mie", "Mie (turbidity)", "MYVK_SKY_MIE", 0.0f, 8.0f,
+           ParamTier::Advanced, "Mie 散射倍率：越大越雾、太阳光晕越大。"),
+    PFloat("sky.rayleigh", "Rayleigh", "MYVK_SKY_RAYLEIGH", 0.0f, 4.0f,
+           ParamTier::Advanced, "Rayleigh 散射倍率：越大天越蓝也越暗。"),
+    PFloat("sky.atmoIntensity", "Scatter intensity", "MYVK_SKY_ATMO_INTENSITY",
+           0.0f, 64.0f, ParamTier::Advanced,
+           "散射整体强度（22 = 晴天正午看起来对）。"),
+};
+static const ParamDesc kParamsSkyTime[] = {
+    PBool("sky.autoCycle", "Day / night cycle", "MYVK_SKY_CYCLE",
+          ParamTier::Basic,
+          "昼夜循环：按时刻生成天空与太阳方向。**开启后手调的天空会被冲掉**。"),
+    PFloat("sky.timeOfDay", "Time of day (h)", "MYVK_SKY_TOD", 0.0f, 24.0f,
+           ParamTier::Basic, "当前时刻（小时）。6 = 日出，12 = 正午，18 = 日落。"),
+    PFloat("sky.dayLength", "Day length (s)", "MYVK_SKY_DAYLEN", 0.0f, 3600.0f,
+           ParamTier::Advanced,
+           "一昼夜的秒数。0 = 停在当前时刻（只做静态换时刻）。"),
+};
+
+// ---- GI-P0 间接光探针体（见 render/IrradianceVolume.h）----
+static const ParamDesc kParamsGi[] = {
+    PBool("gi.enabled", "Irradiance Volume", "MYVK_GI", ParamTier::Basic,
+          "间接光探针体：把场景切成 3D 网格逐点烘 SH L1 间接光，"
+          "室内不再被整片天空照亮。**改完场景要重新烘焙**。"),
+    PFloat("gi.intensity", "Intensity", "MYVK_GI_INTENSITY", 0.0f, 4.0f,
+           ParamTier::Basic, "探针辐照度倍率。"),
+    PFloat("gi.cellSize", "Cell size (m)", "MYVK_GI_CELL", 0.25f, 16.0f,
+           ParamTier::Advanced,
+           "探针格距（米）。越小越准、烘得越慢；一间屋子 2 m 够用。"),
+    PFloat("gi.rays", "Rays / probe", "MYVK_GI_RAYS", 8.0f, 512.0f,
+           ParamTier::Advanced, "每个探针发射的射线数。"),
+    PFloat("gi.bounces", "Bounces", "MYVK_GI_BOUNCES", 0.0f, 4.0f,
+           ParamTier::Advanced, "表面反弹次数（0 = 只收天空可见度）。"),
+    PFloat("gi.normalBias", "Normal bias (m)", "MYVK_GI_BIAS", 0.0f, 2.0f,
+           ParamTier::Advanced,
+           "采样点沿法线推出的距离：太小会取到墙里的探针（漏光），"
+           "太大则丢掉接触暗角。"),
+    PFloat("gi.specOcclusion", "Specular occlusion", "MYVK_GI_SPECOCC",
+           0.0f, 1.0f, ParamTier::Advanced,
+           "按探针估出的天空可见度压低 IBL 镜面（室内不再映出蓝天）。"),
+};
+// ---- 植被风场（2026-12-11，见 assets/shaders/venn_foliage_wind.glsl）----
+// 权重在**顶点色 alpha**（锚定度）里，由内置植被生成器写入；这里只是全局
+// 风参数。草（GrassGpuPass）有自己的一套 push 常量，不走这里。
+static const ParamDesc kParamsFoliage[] = {
+    PBool("foliage.wind.enabled", "Foliage wind", "MYVK_FOLIAGE_WIND",
+          ParamTier::Basic,
+          "树 / 灌木 / 花 / 草网格的风摆。关掉 = 全部钉死（拍对照截图用）。"
+          "没有处理过的网格（alpha 恒 1）无论开关与否位移都是 0。"),
+    PFloat("foliage.wind.strength", "Wind strength (m)", "MYVK_FOLIAGE_WIND_STRENGTH",
+           0.0f, 1.0f, ParamTier::Basic,
+           "树梢最大位移（米）。各植被按自己的系数分摊：树 0.60 / "
+           "灌木 0.35 / 花 0.35 / 草 0.30（见 FoliageMesh.cpp）。"),
+    PFloat("foliage.wind.brownian", "Brownian flutter", "MYVK_FOLIAGE_WIND_BROWN",
+           0.0f, 2.0f, ParamTier::Advanced,
+           "高频抖动项的倍率。0 = 只剩低频的整体摇曳（风被冻住的对照组）。"),
+    PFloat("foliage.wind.damping", "Damping", "MYVK_FOLIAGE_WIND_DAMP",
+           0.0f, 1.0f, ParamTier::Advanced,
+           "阻尼：1 = 高频项消失且幅度减半，0 = 抖动最大。"),
+    PVec3("foliage.wind.dir", "Wind direction", "MYVK_FOLIAGE_WIND_DIR",
+          ParamTier::Advanced, -1.0f, 1.0f,
+          "世界空间风向（着色器里现归一化；全 0 = 不动）。默认与草一致。"),
+    // ---- 草投影（P2，2026-12-13）----
+    PBool("foliage.grass.castShadow", "Grass casts shadows", "MYVK_GRASS_SHADOW",
+          ParamTier::Advanced,
+          "草进阴影通道：草叶在地面上投影。**默认关** —— 草是顶点密集的，"
+          "每级级联都要再画一遍，开销随场景差异很大；低角度阳光下的草地"
+          "是收益最明显的场景。与前向共用同一份风场（见 "
+          "venn_grass_blade.glsl），影子与草叶不会错位。"),
+};
 static const ParamDesc kParamsSsr[] = {
     PBool("ssr.enabled", "SSR", "MYVK_SSR", ParamTier::Basic,
           "屏幕空间反射。"),
@@ -615,6 +690,14 @@ const FeatureDesc kFeatures[] = {
      "verify_volumetric_fog", ARRAY(kParamsVfog)},
     {"ssgi", "SSGI", "Scene", nullptr, "framegraph", "verify_screenspace",
      ARRAY(kParamsSsgi)},
+    {"gi", "Irradiance Volume (GI)", "Scene", "GI-P0", nullptr,
+     "verify_gi", ARRAY(kParamsGi)},
+    {"foliage", "Foliage Wind", "Scene", nullptr, nullptr,
+     "verify_foliage_wind", ARRAY(kParamsFoliage)},
+    {"skyAtmo", "Sky Atmosphere", "Scene", nullptr, nullptr, "verify_sky",
+     ARRAY(kParamsSkyAtmo)},
+    {"skyTime", "Day / Night Cycle", "Scene", nullptr, nullptr, "verify_sky",
+     ARRAY(kParamsSkyTime)},
     {"ssr", "Screen Space Reflections", "Scene", nullptr, "framegraph",
      "verify_screenspace", ARRAY(kParamsSsr)},
     {"godrays", "God Rays", "Scene", nullptr, "framegraph",

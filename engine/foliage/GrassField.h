@@ -17,6 +17,8 @@
 // 距离 LOD 不重建数据：黄金角序列的前 N 项本身就是均匀散布，所以
 // 一次性生成 cap = min(count, displayCount) 个实例，每帧只把
 // visibleCountAt(distance) 作为 instanceCount 传进 vkCmdDrawIndexed。
+// 2026-12-11 起**同时**按距离选草叶的索引段（见下面的"距离 LOD"）：
+// instanceCount 与 indexCount 一起减，但仍然是纯 CPU 侧的两次查表，
 // 风场全在顶点着色器里算，CPU 每帧零工作。
 // ============================================================
 
@@ -36,6 +38,47 @@ namespace grassfield {
 // 上传的实例缓冲要受显存与绘制预算约束，这里给一个明确的安全线。
 constexpr std::uint32_t kMaxInstances = 65536u;
 constexpr int kBladeSegments = 4;
+
+// ---------------------------------------------------------------- 距离 LOD
+// 2026-12-11（P1）：距离 LOD 之前**只减 instanceCount**（visibleCountAt），
+// 每根草叶始终是 4 段 8 个三角形 —— 远处的草稀了，但每根一样贵。
+//
+// 做法：索引缓冲里按"满细节 → 中 → 远"放三段**共享同一份顶点缓冲**的索引，
+// 渲染层按距离选 firstIndex / indexCount。顶点是 5 层 × 左右两点
+// （h = 0 / .25 / .5 / .75 / 1），中档隔一层取一、远档只取根与尖：
+//
+//   满细节 4 段 = 8 三角形   →   2 段 = 4 三角形   →   1 段 = 2 三角形
+//
+// 顶点缓冲、顶点输入布局、管线**一个字节都不改**，所以不用换管线。
+//
+// ⚠ 为什么是"每片草地一次 draw call、按距离选索引段"，而不是把段数做成
+//   **逐实例属性**（那正是"改 kBladeSegments 为实例属性"想做而做不到的）：
+//   索引缓冲是**一次绘制里所有实例共享**的，逐实例属性改不了索引数 ——
+//   它最多让顶点着色器把中间几层折叠到同一层，于是那些三角形变成零面积
+//   的退化三角形：**光栅化省了，顶点着色一个没省**，而草恰恰是顶点密集
+//   的（65536 根 × 10 顶点）。真减面只能靠缩短索引段。
+//   另有一条硬约束：一片草地必须仍然只发**一次** draw call
+//   （verify_grass_gpu 断言 drawCalls == 1），所以粒度就是"每片草地"。
+//
+// ⚠ 已知局限：粒度是**整片草地**（按草地中心到相机的距离），不是逐根。
+//   相机站在一片 60 m 草地的边缘时，脚下与最远处的草拿的是同一档。
+//   这与 instanceCount 的口径一致（visibleCountAt 也是按中心距离），
+//   所以"减实例数"和"减面数"两条曲线不会互相打架。要做到逐根，得先把
+//   实例按到相机的距离排序 —— 那会让实例缓冲每帧重写，与"CPU 每帧零
+//   工作"这条设计约束冲突，不在本轮范围。
+constexpr int kBladeLodCount = 3;
+constexpr int kBladeLodSegments[kBladeLodCount] = {4, 2, 1};
+
+// 距离 → 草叶细分档（0 = 满细节）。t 是 displayNear..displayFar 之间的
+// 归一化距离，与 displayFractionAt 用的是同一条线性 t。
+inline int bladeLodAt(const fur::HairFurSettings& s, float distance) {
+    if (s.displayFar <= s.displayNear) return 0;
+    const float t = fur::clamp01((distance - s.displayNear) /
+                                 (s.displayFar - s.displayNear));
+    if (t < 0.34f) return 0;
+    if (t < 0.67f) return 1;
+    return 2;
+}
 
 // ---------------------------------------------------------------- GPU 布局
 // 与 grass.vert 的 location 2/3/4 逐字段一致（binding 1, stride 48,
@@ -258,6 +301,34 @@ inline int runGrassFieldSelfTest() {
     check(fur::visibleCountAt(s, 2.0f) >= fur::visibleCountAt(s, 60.0f),
           "LOD decreases with distance");
     check(fur::visibleCountAt(s, 2.0f) > 0, "LOD near is positive");
+
+    // ---- 草叶细分档（2026-12-11）----
+    // 档位表必须与顶点缓冲的层数对齐：第 0 档就是满细节，且每一档的段数
+    // 都整除 kBladeSegments —— 索引段是"隔 n 层取一层"，不整除就会取到
+    // 半层（越界或错位）。
+    check(kBladeLodSegments[0] == kBladeSegments, "LOD0 == blade vertex layout");
+    bool segsDivide = true;
+    for (int i = 0; i < kBladeLodCount; ++i) {
+        if (kBladeLodSegments[i] < 1 ||
+            kBladeSegments % kBladeLodSegments[i] != 0) segsDivide = false;
+    }
+    check(segsDivide, "every LOD segment count divides kBladeSegments");
+    check(bladeLodAt(s, 0.0f) == 0, "blade LOD near = full detail");
+    check(bladeLodAt(s, 1000.0f) == kBladeLodCount - 1,
+          "blade LOD far = coarsest");
+    bool lodMono = true;
+    int prevLod = 0;
+    for (int i = 0; i <= 40; ++i) {
+        const int cur = bladeLodAt(s, static_cast<float>(i) * 2.5f);
+        if (cur < prevLod || cur >= kBladeLodCount) lodMono = false;
+        prevLod = cur;
+    }
+    check(lodMono, "blade LOD non-increasing with distance");
+    // displayFar <= displayNear（退化配置）时不能除零，且必须留在满细节
+    fur::HairFurSettings degenerate = s;
+    degenerate.displayNear = degenerate.displayFar = 10.0f;
+    check(bladeLodAt(degenerate, 500.0f) == 0,
+          "degenerate display range keeps full detail");
 
     // 重心坐标落在单纯形内
     bool baryOk = true;

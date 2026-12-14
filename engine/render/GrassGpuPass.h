@@ -50,6 +50,14 @@ public:
         VkRenderPass renderPass = VK_NULL_HANDLE;
         VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
         std::uint32_t framesInFlight = 3;
+        // ---- 阴影通道（P2，2026-12-13）----
+        // 草**不进** ShadowCasterSet / BVH（它是 GPU 实例化缓冲，不是
+        // "一实体一网格"），所以阴影那条管线要自己绑 set 0：给它 set 布局
+        // 与 ShadowPass 用的同一个（m_globalSetLayout），外加 ShadowPass
+        // 那个 depth-only render pass。两个都为空时阴影管线不创建，
+        // recordShadow 直接返回 —— 老场景零变化。
+        VkDescriptorSetLayout frameSetLayout = VK_NULL_HANDLE;
+        VkRenderPass shadowRenderPass = VK_NULL_HANDLE;
     };
 
     GrassGpuPass() = default;
@@ -66,8 +74,28 @@ public:
     void sync(const std::vector<GrassFieldSpec>& specs,
               const glm::vec3& camPos);
 
-    // 在前向 Pass 内、不透明绘制之后调用。dt 用于推进风相位。
-    void record(VkCommandBuffer cmd, std::uint32_t frameIndex, float dt);
+    // 推进风相位。**每帧只能调一次**，且必须排在阴影通道与前向通道之前：
+    // 两个通道用的是同一个 m_time，早推或晚推一帧都会让"草叶"与"草影"
+    // 差一帧相位（快速摆动时能看出影子滞后）。
+    void advanceTime(float dt);
+
+    // 把风相位钉死（验证脚本做 A/B 对比用）。传 <0 表示恢复推进。
+    void setFrozenTime(float t);
+
+    // 草是否投影（feature: foliage.grass.castShadow，默认关）。
+    // 关着时 recordShadow 一条命令都不录，阴影通道与老行为逐字节一致。
+    void setCastShadow(bool on) { m_castShadow = on; }
+    bool castShadow() const { return m_castShadow; }
+
+    // 在前向 Pass 内、不透明绘制之后调用。
+    void record(VkCommandBuffer cmd, std::uint32_t frameIndex);
+
+    // 在**某一级联**的 depth-only render pass 内调用（调用方已经
+    // vkCmdBeginRenderPass）。`split` 是该级覆盖到的远端世界距离 —— 草地
+    // 整体在这一级之外就整片跳过，不白画。
+    void recordShadow(VkCommandBuffer cmd, std::uint32_t frameIndex,
+                      std::uint32_t cascade, float split,
+                      VkDescriptorSet frameSet);
 
     std::uint32_t instanceCount() const {
         return static_cast<std::uint32_t>(m_instances.size());
@@ -82,11 +110,15 @@ private:
         std::uint32_t first = 0;
         std::uint32_t count = 0;
         glm::vec3 center{0.0f};
+        // 整片草地的包围半径（最远实例到 center 的距离 + 草叶长度）。
+        // 只给阴影通道做"这一级根本罩不住它"的整片剔除用。
+        float radius = 0.0f;
         fur::HairFurSettings settings{};
     };
 
     bool createGeometry();
     bool createPipeline();
+    bool createShadowPipeline();
     bool ensureInstanceBuffers(std::uint32_t needed);
     std::uint64_t signatureOf(const std::vector<GrassFieldSpec>& specs) const;
     void rebuild(const std::vector<GrassFieldSpec>& specs);
@@ -99,12 +131,22 @@ private:
     // 每帧一份，避免 sync 写实例时 GPU 还在读上一帧。
     std::vector<std::unique_ptr<rhi::Buffer>> m_instanceBufs;
     std::unique_ptr<rhi::Pipeline> m_pipeline;
+    // 阴影（depth-only）管线。用**自己的** layout（setLayouts =
+    // {frameSetLayout} + push 128B/VERTEX），因为它在 ShadowPass 的
+    // render pass 里要自己绑 set 0 —— 借用前向 layout 会让"绑 set 0 用的
+    // layout"与"绘制用的 layout"不是同一个对象（VUID-...-08600）。
+    std::unique_ptr<rhi::Pipeline> m_shadowPipeline;
+    bool m_castShadow = false;
+    bool m_timeFrozen = false;
 
     std::vector<grassfield::GrassInstance> m_instances;
     std::vector<Range> m_ranges;
     glm::vec3 m_camPos{0.0f};
     float m_time = 0.0f;
-    std::uint32_t m_indexCount = 0;
+    // 草叶索引缓冲里的三段（满细节 / 中 / 远）—— 共享同一份顶点缓冲，
+    // 按距离选一段画（见 grassfield 的"距离 LOD"说明）。
+    std::uint32_t m_lodFirst[grassfield::kBladeLodCount] = {};
+    std::uint32_t m_lodCount[grassfield::kBladeLodCount] = {};
     std::uint64_t m_signature = 0;
     bool m_initialized = false;
 };

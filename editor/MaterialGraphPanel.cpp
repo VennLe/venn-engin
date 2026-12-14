@@ -49,6 +49,11 @@ std::string valueSummary(const materialgraph::MGValue& v) {
         case materialgraph::MGType::Float:
             std::snprintf(buf, sizeof(buf), "%.4f", static_cast<double>(v.f[0]));
             return std::string(buf);
+        case materialgraph::MGType::Vec2:
+            std::snprintf(buf, sizeof(buf), "(%.3f, %.3f)",
+                          static_cast<double>(v.f[0]),
+                          static_cast<double>(v.f[1]));
+            return std::string(buf);
         case materialgraph::MGType::Vec3:
             std::snprintf(buf, sizeof(buf), "(%.3f, %.3f, %.3f)",
                           static_cast<double>(v.f[0]), static_cast<double>(v.f[1]),
@@ -492,6 +497,30 @@ void MaterialGraphPanel::drawToolbar() {
                     static_cast<double>(m_params.metallic));
     }
     anchor("MG-AB");
+
+    // ---- P4：把当前图编成 GPU VM 指令并设为活动程序 --------------
+    // 译文只用 ZhTable / SDF 图集已有的字符，不引入新字形。
+    const bool gpuReady = m_ctx && m_ctx->materialGraphApplyAvailable();
+    if (!gpuReady) ImGui::BeginDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(TR("Apply to GPU"))) {
+        m_gpuApplySlot = m_ctx->applyMaterialGraph(m_graph);
+        VK_LOG_INFO("MATGRAPH-GPU-APPLY slot=%u nodes=%zu digest=%s",
+                    m_gpuApplySlot, m_graph.nodes.size(),
+                    materialgraph::graphDigestHex(m_graph).c_str());
+    }
+    anchor("MG-APPLY");
+    ImGui::SameLine();
+    if (ImGui::Button(TR("Clear GPU"))) {
+        m_ctx->clearMaterialGraph();
+        m_gpuApplySlot = 0;
+        VK_LOG_INFO("MATGRAPH-GPU-CLEAR");
+    }
+    anchor("MG-GPU-CLEAR");
+    if (!gpuReady) ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (m_gpuApplySlot) ImGui::TextDisabled(TR("GPU #%u"), m_gpuApplySlot);
+    else ImGui::TextDisabled(TR("GPU off"));
     ImGui::Separator();
 }
 
@@ -569,6 +598,53 @@ void MaterialGraphPanel::drawPreview() {
                             static_cast<double>(m_params.metallic));
 }
 
+namespace {
+
+// Blender 的软限制：拖动滑条走窄范围，键盘输入允许更大范围。
+void inlineParamRange(const materialgraph::MGNode& n, std::size_t index,
+                      float& lo, float& hi) {
+    lo = -10.0f;
+    hi = 10.0f;
+    const char* label = materialgraph::nodeParamLabel(n, index);
+    const std::string type = n.type;
+    if (materialgraph::isFoldableNodeType(type) ||
+        std::string(label) == "Factor" || std::string(label) == "Fac" ||
+        std::string(label) == "Min" || std::string(label) == "Max") {
+        lo = 0.0f; hi = 1.0f;
+    } else if (std::string(label) == "Scale" ||
+               std::string(label) == "Detail" ||
+               std::string(label) == "Gamma") {
+        lo = 0.0f; hi = 16.0f;
+    } else if (std::string(label) == "Hue") {
+        lo = -1.0f; hi = 1.0f;
+    } else if (std::string(label) == "Contrast" ||
+               std::string(label) == "Bright") {
+        lo = -1.0f; hi = 1.0f;
+    } else if (std::string(label) == "Position 1" ||
+               std::string(label) == "Position 2" ||
+               std::string(label) == "Position 3") {
+        lo = 0.0f; hi = 1.0f;
+    } else if (std::string(label) == "Switch" ||
+               std::string(label) == "Index") {
+        lo = 0.0f; hi = 3.0f;
+    }
+    if (type == "MathExp") { lo = -8.0f; hi = 8.0f; }
+}
+
+bool isColorParam(const materialgraph::MGNode& n, std::size_t index) {
+    const std::string type = n.type;
+    if (type == "ConstVec3" || type == "ConstColor" ||
+        type == "ColorMix" || type == "ColorRampMulti")
+        return true;
+    const char* label = materialgraph::nodeParamLabel(n, index);
+    const std::string l = label ? label : "";
+    return l == "Color" || l == "Low" || l == "High" ||
+           l == "Color 0" || l == "Color 1" || l == "Color 2" ||
+           l == "Color 3";
+}
+
+}  // namespace
+
 void MaterialGraphPanel::drawPropertyEditor() {
     ImGui::Spacing();
     ImGui::TextUnformatted(TR("Node properties"));
@@ -582,36 +658,83 @@ void MaterialGraphPanel::drawPropertyEditor() {
     materialgraph::MGNode* n = nullptr;
     for (materialgraph::MGNode& cand : m_graph.nodes)
         if (cand.id == id) { n = &cand; break; }
-    if (!n || n->params.empty()) {
+    if (!n) {
         ImGui::TextDisabled("%s", TR("Select a node to edit"));
+        anchor("MG-PROP");
         return;
     }
     ImGui::PushID(static_cast<int>(id));
     ImGui::TextDisabled("%s #%u", n->type.c_str(), id);
-    materialgraph::MGValue old = n->params[0];
-    materialgraph::MGValue next = old;
+    if (n->params.empty()) {
+        ImGui::TextDisabled("%s", "No inline values");
+        ImGui::TextDisabled("%s", TR("GLSL preview / Unit-1 writes no .spv"));
+        anchor("MG-PROP");
+        ImGui::PopID();
+        return;
+    }
+
     bool changed = false;
-    if (old.type == materialgraph::MGType::Float) {
-        changed = ImGui::SliderFloat(TR("Value"), &next.f[0], 0.0f, 1.0f);
-    } else if (old.type == materialgraph::MGType::Vec3) {
-        changed = ImGui::ColorEdit3(TR("Value"), next.f,
+    std::size_t appliedIndex = 0;
+    materialgraph::MGValue applied;
+    for (std::size_t i = 0; i < n->params.size(); ++i) {
+        const materialgraph::MGValue old = n->params[i];
+        materialgraph::MGValue next = old;
+        bool one = false;
+        const char* rawLabel = materialgraph::nodeParamLabel(*n, i);
+        const std::string label = rawLabel ? rawLabel : "Value";
+        ImGui::PushID(static_cast<int>(i));
+        if (old.type == materialgraph::MGType::Float) {
+            float lo = 0.0f, hi = 1.0f;
+            inlineParamRange(*n, i, lo, hi);
+            const std::string sliderId = "##s" + std::to_string(i);
+            const std::string inputId = "##v" + std::to_string(i);
+            ImGui::TextUnformatted(label.c_str());
+            one = ImGui::SliderFloat(sliderId.c_str(), &next.f[0], lo, hi);
+            ImGui::SameLine();
+            one = ImGui::InputFloat(inputId.c_str(), &next.f[0],
+                                    0.0f, 0.0f, "%.6f") || one;
+        } else if (old.type == materialgraph::MGType::Vec2) {
+            ImGui::TextUnformatted(label.c_str());
+            one = ImGui::DragFloat2("##v", next.f, 0.01f, -100.0f, 100.0f,
+                                    "%.4f");
+            ImGui::SameLine();
+            one = ImGui::InputFloat2("##i", next.f, "%.4f") || one;
+        } else if (old.type == materialgraph::MGType::Vec3) {
+            ImGui::TextUnformatted(label.c_str());
+            if (isColorParam(*n, i)) {
+                one = ImGui::ColorEdit3("##v", next.f,
+                                        ImGuiColorEditFlags_NoInputs);
+            } else {
+                one = ImGui::DragFloat3("##v", next.f, 0.01f,
+                                        -100.0f, 100.0f, "%.4f");
+                ImGui::SameLine();
+                one = ImGui::InputFloat3("##i", next.f, "%.4f") || one;
+            }
+        } else if (old.type == materialgraph::MGType::Vec4) {
+            ImGui::TextUnformatted(label.c_str());
+            one = ImGui::ColorEdit4("##v", next.f,
                                     ImGuiColorEditFlags_NoInputs);
-    } else if (old.type == materialgraph::MGType::Vec4) {
-        changed = ImGui::ColorEdit4(TR("Value"), next.f,
-                                    ImGuiColorEditFlags_NoInputs);
-    } else if (old.type == materialgraph::MGType::Bool) {
-        changed = ImGui::Checkbox(TR("Value"), &next.b);
-    } else {
-        char buf[256];
-        std::snprintf(buf, sizeof(buf), "%s", old.s.c_str());
-        changed = ImGui::InputText(TR("Value"), buf, sizeof(buf));
-        if (changed) next.s = buf;
+        } else if (old.type == materialgraph::MGType::Bool) {
+            one = ImGui::Checkbox(label.c_str(), &next.b);
+        } else {
+            char buf[256];
+            std::snprintf(buf, sizeof(buf), "%s", old.s.c_str());
+            one = ImGui::InputText(label.c_str(), buf, sizeof(buf));
+            if (one) next.s = buf;
+        }
+        ImGui::PopID();
+        if (one && !changed) {
+            changed = true;
+            appliedIndex = i;
+            applied = next;
+        }
     }
     anchor("MG-PROP");
     if (changed) {
-        edit("Set value", "param:" + std::to_string(id),
-             [id, next](materialgraph::MaterialGraph& g) {
-                 materialgraph::setNodeParam(g, id, next);
+        edit("Set value", "param:" + std::to_string(id) + ":" +
+                              std::to_string(appliedIndex),
+             [id, appliedIndex, applied](materialgraph::MaterialGraph& g) {
+                 materialgraph::setNodeParamAt(g, id, appliedIndex, applied);
              });
     }
     ImGui::PopID();

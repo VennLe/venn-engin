@@ -36,6 +36,15 @@ public:
     // **原始位移**，而不是"UI 允不允许游戏看鼠标"。
     static void mouseDeltaRaw(double* dx, double* dy);
     static double scrollDelta();                   // 本帧滚轮（消费置零）
+    // 同上，但**不受 `setUiCapturing` 门控**。
+    //
+    // 与 mouseDeltaRaw 完全同源：Play / 运行时把光标锁进窗口之后，ImGui
+    // 仍会报 WantCaptureMouse（幽灵光标压在某个面板上），于是 g_uiMouse
+    // 为 true，`scrollDelta()` 恒返回 0 —— 滚轮事件其实已经进了
+    // g_scrollDelta，只是被门控吞掉了。第三人称相机在"操作态"下要读的
+    // 正是这份原始值。
+    // ⚠ 不清零：与 scrollDelta() 一样，统一由 endFrame() 清空。
+    static double scrollDeltaRaw();
     static void cursorPos(double* x, double* y);
 
     // ---- ImGui 占用时暂停游戏输入 ----

@@ -34,6 +34,10 @@ layout(set = 0, binding = 0) uniform FrameUBO {
                        //   （顶点阶段不用，但必须与 pbr.frag 声明一致）
     vec4 fogParams;    // x=密度 y=高度衰减 z=雾开关 w=保留
                        //   （顶点阶段不用，但必须与 pbr.frag 声明一致）
+    // ---- 植被风场（2026-12-11）----
+    // 顶点阶段**要**用（树 / 灌木的摆动就在这里算），所以必须声明。
+    vec4 foliageWindDir;    // xyz = 风向  w = 时间
+    vec4 foliageWindParams; // x = 强度(米) y = 布朗 z = 阻尼 w = 总开关
 } ubo;
 
 // 骨骼矩阵 SSBO：所有蒙皮模型共享一块大 buffer，靠 jointBase 定位。
@@ -135,6 +139,16 @@ layout(location = 8) in uint inMorphCount;
 // ⚠ 属性表那侧必须同时喂到 location 9（Mesh::attributeDescriptions），
 //   少喂一条读到的是全 0 —— 对切线来说正好是"静默没有各向异性"。
 layout(location = 9) in vec4 inTangent;
+// 第二套 UV（P2，2026-12-13 起有消费者）：叶卡的**卡内坐标**。
+// 约定 uv2 = 卡内 UV + 1（见 FoliageMesh.cpp 的 kCardUvBias）；0 = 这个顶点
+// 不是叶卡（程序化球/管子、glTF 没带 TEXCOORD_1 的网格都是 0）。
+// ⚠ 属性表那侧必须同时喂到 location 6（见 Mesh::attributeDescriptions），
+//   少喂一条读到的是全 0 —— 对叶卡来说正好是"静默不裁切"。
+layout(location = 6) in vec2 inUv2;
+
+// 植被风场（2026-12-11）：与 shadow.vert **共用同一份**。顶点变换只要
+// 两边有一处不一致，症状是"树在摆、影子不摆"，而且不报错。
+#include "venn_foliage_wind.glsl"
 
 layout(location = 0) out vec3 vWorldPos;
 layout(location = 1) out vec3 vNormal;
@@ -143,6 +157,10 @@ layout(location = 3) out vec4 vColor;
 // 世界空间切线（xyz 单位化，w 原样传手性）。长度 0 = 这个顶点没有切线，
 // 片元侧据此回退到屏幕空间导数建切线基（见 pbr.frag 的 anisoTangent）。
 layout(location = 4) out vec4 vTangent;
+// 叶卡的卡内坐标（见 inUv2）。只有 VENN_LEAF_MASK 那份片元读它；其余变体
+// 照样输出 —— 顶点输出不被消费是合法的，这样 pbr.vert 的三份 .spv
+// （基线 / instancing / MDI）不用按关键字分族。
+layout(location = 5) out vec2 vUv2;
 // 注意：**没有** vLightSpacePos 了。改 CSM 之后级联是按视深度在片元阶段
 // 选的，顶点阶段不知道会落在哪一级，所以只传世界坐标，由 pbr.frag 用
 // ubo.lightSpace[cascade] 现算。
@@ -222,6 +240,13 @@ void main() {
 
     vec4 world = modelMat * localPos;
 
+    // ---- 植被风场（2026-12-11）----
+    // 必须在 model 变换**之后**：位移是世界空间的量（风是全局的，不跟着
+    // 物体转）。inColor.a = 锚定度（默认 1 → 位移恒 0，老场景逐像素不变）。
+    // instanceOrigin 用 modelMat[3].xyz 而不是顶点自己的世界坐标 ——
+    // 同一棵树内部相位必须一致，否则树干会被"剪"成几段。
+    world.xyz += vennFoliageWind(world.xyz, inColor.a, modelMat[3].xyz);
+
     vWorldPos = world.xyz;
     // 注：非等比缩放时严格应使用逆转置矩阵，当前场景均为均匀缩放。
     // 蒙皮后的法线：skinMat 含旋转+缩放，用归一化近似（角色均近似刚性）。
@@ -234,6 +259,7 @@ void main() {
     const float tanLen = length(wTan);
     vTangent = vec4(tanLen > 1.0e-5 ? wTan / tanLen : vec3(0.0), inTangent.w);
     vUV = inUV;
+    vUv2 = inUv2;
     vColor = inColor;
 
     gl_Position = ubo.proj * ubo.view * world;

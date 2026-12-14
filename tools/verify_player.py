@@ -358,7 +358,11 @@ def run_case(exe, size, mode, fails, check):
     _mouse_pos[0] = None
     tmpdir = tempfile.mkdtemp(prefix="player_%s_" % mode)
 
-    proc, hwnd, tap = launch(exe, {}, size)
+    # 2026-11-25：Add ▸ Player 合并成单个入口，人称改在角色面板设置。
+    # 自动化要分别验证两种 mode，就通过注入钩子指定新建出生点的视角；
+    # 菜单点击本身走兼容锚点（VP-ADD-FirstPerson / VP-ADD-ThirdPerson
+    # 现在指向同一行），流程与之前一致。
+    proc, hwnd, tap = launch(exe, {"MYVK_EDITOR_PLAYER_MODE": mode}, size)
     if not hwnd:
         check("[%s] 编辑器启动" % mode, False)
         return 2

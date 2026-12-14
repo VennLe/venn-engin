@@ -50,9 +50,27 @@ from verify_add_menu import LogTap                                   # noqa: E40
 from safe_fs import safe_rmtree                                      # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GAME = os.path.join(ROOT, "build", "bin", "Game.exe")
-# 运行时按**资产根**解析相对路径，所以从 build/bin 起跑
-BIN_DIR = os.path.join(ROOT, "build", "bin")
+
+
+def _usable_exe(path):
+    """PE 魔数检查：Debug 链不出来时 `build/bin/Game.exe` 会是一个**存在但
+    坏掉**的文件（首 2 字节全零 → `WinError 1392`）。"文件存在" ≠ "能用"。"""
+    try:
+        with open(path, "rb") as f:
+            return f.read(2) == b"MZ"
+    except OSError:
+        return False
+
+
+# ⚠ 已知坑：Debug 的 Editor.exe / Game.exe 都链不出来（GNU ld 2.46 静默崩溃，
+# 零诊断），**失败的那次链接会把产物写成坏文件**。所以这里按"能用就用、不能
+# 用就退到 build-rel"的顺序解析 —— 与 `tools/verify_prefab.py` 同一套。
+# ⚠ 这**不是**判据改动：只是"跑哪个 exe"，所有断言一个字没动。
+_GAME_DEBUG = os.path.join(ROOT, "build", "bin", "Game.exe")
+_GAME_REL = os.path.join(ROOT, "build-rel", "bin", "Game.exe")
+GAME = _GAME_DEBUG if _usable_exe(_GAME_DEBUG) else _GAME_REL
+# 运行时按**资产根**解析相对路径，所以从 exe 所在目录起跑
+BIN_DIR = os.path.dirname(GAME)
 DEMO_SCENE = "scenes/levels/script_demo.json"
 
 OUT_DIR = os.path.join(os.path.dirname(ROOT), "_venn_verify")

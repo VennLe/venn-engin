@@ -20,6 +20,7 @@ long long nowNs() {
 const char* const kNames[CpuProfiler::kCount] = {
     "frame",   "events",     "scene",  "logic",  "ui",      "assets",
     "render",  "renderWait", "sync",   "record", "submit",  "present",
+    "recShadow", "recDepthPre", "recForward", "recPost",
 };
 
 } // namespace

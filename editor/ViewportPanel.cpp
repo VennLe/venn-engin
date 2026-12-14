@@ -23,6 +23,7 @@
 #include "physics/CollisionWorld.h"
 #include "scene/Camera.h"
 #include "scene/Scene.h"
+#include "scene/Bvh.h"   // 框选遮挡过滤：raycastFiltered / intersectAabb
 
 #include <imgui.h>
 
@@ -30,6 +31,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -1102,6 +1105,31 @@ void ViewportPanel::drawToolMenu() {
         }
     }
 
+    // ---------------- 框选：是否包含被遮挡物体（2026-11-25）----------------
+    //
+    // 用户原话：「框选那里加一个功能，可以设置，是否包含空间中被遮挡的
+    // 其他物体」。放在四行手感**之后**而不是插在框选那一行里：四行是单选
+    // 列表（点一行 = 换手感 + 关弹层），往里塞一颗勾选框会让"点框选"和
+    // "点勾选框"变成两个挨着的、行为完全不同的目标；而且四行的 logRect
+    // 锚点是自动化脚本按 tag 定位的，插行会让整张表的 y 坐标漂移。
+    //
+    // 写的是 EditorContext 里那**一份** bool（prefsTable 的
+    // `select.includeOccluded` 也指向它）：视口菜单、偏好设置、落盘三处
+    // 永远同步，不需要任何"改完通知另一处"的代码。
+    ImGui::SeparatorText(TR("Box Select"));
+    {
+        bool incl = m_ctx.boxIncludeOccluded();
+        if (ImGui::Checkbox(TRL("Include occluded objects##boxoccluded"),
+                            &incl)) {
+            m_ctx.setBoxIncludeOccluded(incl);
+        }
+        logRect("VP-BOX-OCCLUDED", ImGui::GetItemRectMin(),
+                ImGui::GetItemRectMax());
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", TR("When off, objects hidden behind others are not selected by the box."));
+        }
+    }
+
     // 搜索框宽度**固定**，不要用 GetWindowWidth() 推。
     //
     // 踩过的坑：`SetNextItemWidth(max(230, GetWindowWidth()-16))` 在弹层
@@ -1488,6 +1516,19 @@ void ViewportPanel::drawShowMenu() {
     ImGui::Checkbox(TR("Navigation gizmo"), &ov.navGizmo);
     ImGui::EndDisabled();
 
+    // 交互体积线框（P1-2）。与上面的 overlay 开关**刻意分开**：它是"场景里
+    // 画什么"，不是"角落叠什么"，归在显示选项里和 gizmo / HUD 一类。
+    bool iaWire = m_interactables.showAll();
+    if (ImGui::Checkbox(TR("Interaction volumes"), &iaWire)) {
+        m_interactables.setShowAll(iaWire);
+        VK_LOG_INFO("VP-SHOW interactables=%d", iaWire ? 1 : 0);
+    }
+    tagItem("VP-SHOWITEM interactables");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(TR("Wireframe of every interaction volume (magenta). "
+                             "Off = only the selected one is drawn."));
+    }
+
     ImGui::Separator();
     if (ImGui::MenuItem(TR("Show all"))) {
         m_showGizmo = true;
@@ -1626,6 +1667,74 @@ bool ViewportPanel::entityInsideBox(ecs::Entity e, const glm::mat4& viewProj,
     // 墙时就是这样）—— 原来那段 `anyIn || overlap` 的写法是等价的，
     // 只是把同一个判据写了两遍。
     return hi.x >= a.x && lo.x <= b.x && hi.y >= a.y && lo.y <= b.y;
+}
+
+// ---------------------------------------------------------------- 框选遮挡过滤
+//
+// 「包含被遮挡物体」关掉时，用 BVH 同步射线判断候选实体是不是**整只**藏在
+// 别的物体后面。
+//
+// 判据不是"中心一条射线打没打到自己"：那只测了一个点，一堵墙挡住大半个
+// 模型、只露出一个角时也会误判成全被遮挡。这里在投影矩形内缩 22% 取 5 个点
+// （中心 + 四角），**任一点**没被更近的实体挡住就算可见 —— 与 Blender / UE
+// 关掉 X-Ray 之后的语义一致：完全看不见才排除。
+//
+// 比较的是「BVH 最近命中距离」与「自身 AABB 的射线进入距离」，而不是
+// `hit.entity == e`：后者要求 e 一定在 BVH 里，网格刚导入还没建索引、或者
+// mesh bounds 取不到的实体会被全部误杀。
+bool ViewportPanel::entityVisibleFromCamera(ecs::Entity e,
+                                            const scene::Bvh& bvh,
+                                            const scene::Camera& cam,
+                                            const glm::mat4& viewProj,
+                                            const glm::vec2& vpPos,
+                                            const glm::vec2& vpSize) {
+    scene::Scene& sc = m_ctx.activeScene();
+    const Aabb box = m_picking.worldAabb(sc, e);
+    // 点光 / 空节点 / 太阳这类没有包围盒：没有"深度"概念，保持旧行为放行。
+    if (!box.valid) return true;
+
+    glm::vec2 lo, hi;
+    if (!entityScreenRect(e, viewProj, vpPos, vpSize, lo, hi)) return true;
+
+    const glm::vec2 inset = (hi - lo) * 0.22f;
+    const glm::vec2 samples[5] = {
+        (lo + hi) * 0.5f,
+        lo + inset,
+        glm::vec2(hi.x - inset.x, lo.y + inset.y),
+        glm::vec2(lo.x + inset.x, hi.y - inset.y),
+        hi - inset,
+    };
+
+    ecs::World& w = sc.world();
+    const scene::BvhAabb selfBox{box.min, box.max};
+    for (const glm::vec2& p : samples) {
+        const Ray ray = PickingSystem::rayFromViewport(cam, vpPos, vpSize, p);
+
+        // 0 分量会让 1/dir 变成 inf，(min-o)*inf 在 o==min 时是 NaN。
+        // Bvh::raycastFiltered 内部也做了同样的顶开，两边必须保持一致。
+        glm::vec3 d = ray.dir;
+        for (int i = 0; i < 3; ++i)
+            if (d[i] == 0.0f) d[i] = 1e-20f;
+        const glm::vec3 inv = 1.0f / d;
+
+        float tSelf = 0.0f;
+        if (!scene::Bvh::intersectAabb(ray.origin, inv, selfBox, tSelf))
+            continue;   // 这个采样点没落在自己的包围盒上，换下一个
+
+        const scene::BvhHit hit = bvh.raycastFiltered(
+            scene::BvhRay{ray.origin, ray.dir},
+            [&w](ecs::Entity other) {
+                // 上锁的（自带地面 / 地形）是参照物，不算遮挡物 ——
+                // 语义与 PickingSystem::pick() 完全一致。
+                return !w.has<ecs::LockedComponent>(other);
+            },
+            tSelf + 1.0e-3f);
+        // 没有比自己更近的实体 → 这一处看得见。
+        // 2cm 容差吸收两条路径上 AABB 计算的浮点差（同样是 8 角世界变换，
+        // 但一边走 meshAabb、一边走 meshLocalBounds，偶尔差最后一位）。
+        if (!hit.hit || hit.distance >= tSelf - 0.02f) return true;
+    }
+    return false;
 }
 
 // 射线穿越法（even-odd）。容差 0：轨迹点是我们自己按鼠标位置采的，
@@ -2224,16 +2333,16 @@ void ViewportPanel::drawAddMenu(const glm::vec2& vpPos, const glm::vec2& vpSize,
         ImGui::EndMenu();
     }
 
-    // Player：两种视角模式（2026-10-24 起只是"配置出生点"）
+    // Player：添加角色（2026-11-25 起**不再区分人称**）
     //
-    // 用户原话："GameStart 不仅仅是角色的一个标记，也是游戏运行后角色初始化
-    // 的坐标，在添加人称角色时不需要直接把角色加入到 3d 视口中，只是在游戏
-    // 运行后，把角色初始化到 GameStart 位置即可。"
+    // 用户原话：「在添加角色那块，不再区分是第一人称和第三人称，而是
+    // 改成在角色面板中去设置是第一还是第三人称。」
     //
-    // 所以这两个菜单项现在**不往视口里放角色**：它们只给 GameStart 写一个
-    // `mode`，角色在按下 Play / 启动游戏那一刻才在出生点上生成。
-    // 菜单项文案沿用旧名（"First-Person Player"），因为用户的动作语义没变 ——
-    // 他要的还是"这个游戏是第一/第三人称"。
+    // 菜单只负责"建 / 选中 GameStart 出生点"，角色在按 Play 时才生成（这条
+    // 是 2026-10-24 就定下的语义，没变）。视角模式从已有出生点继承，新场景
+    // 用 GameStartComponent 的出厂默认 —— 菜单不再替用户做这个选择。
+    // 设置入口在角色面板（CharacterWindow::draw 的 Player view），Inspector
+    // 的 Player Start 段也保留：三处写的都是同一份 GameStartComponent。
     const bool playerOpen = ImGui::BeginMenu(TR("Player"));
     menuRect("VP-ADD-Player", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     if (playerOpen) {
@@ -2245,44 +2354,58 @@ void ViewportPanel::drawAddMenu(const glm::vec2& vpPos, const glm::vec2& vpSize,
                 : 0.0f;
         const glm::vec3 seat(m_addSpot.x, m_addSpot.y, groundZ);
 
-        const bool fp = ImGui::MenuItem(TR("First-Person Player"));
-        menuRect("VP-ADD-FirstPerson", ImGui::GetItemRectMin(),
-                 ImGui::GetItemRectMax());
-        if (fp) {
-            ecs::Entity created{};
-            addEntity("First-Person Player", [&]() {
-                created = createPlayer(m_ctx.editorScene(), m_ctx.assets(),
-                                       ecs::PlayerMode::FirstPerson, seat);
-                return created;
+        // 视角模式：已有出生点就原样保留，否则用出厂默认。
+        ecs::PlayerMode mode = ecs::GameStartComponent{}.mode;
+        bool haveStart = false;
+        m_ctx.editorScene().world().each<ecs::GameStartComponent>(
+            [&](ecs::Entity, ecs::GameStartComponent& g) {
+                if (!haveStart) {
+                    mode = g.mode;
+                    haveStart = true;
+                }
             });
-            // 创建后仍然打开角色详情窗口（Persona 风格）—— 但它是
-            // **preview-only**：预览里那具身体只活在面板自己的离屏场景里，
-            // 一个实体都不写主场景（见 CharacterWindow::open 的 2026-10-24 段）。
-            if (created.valid()) m_ctx.requestCharacterWindow(created);
+        // 自动化 / 模板注入钩子：菜单不再让人选人称，但回归用例仍要能
+        // 分别验证"第一人称跑起来"和"第三人称跑起来"。正常交互不设它，
+        // 视角永远由角色面板决定。项目里同类钩子还有 MYVK_EDITOR_POSE_SCRIPT
+        // 等一批，口径一致。
+        if (const char* env = std::getenv("MYVK_EDITOR_PLAYER_MODE")) {
+            if (std::strcmp(env, "first") == 0)
+                mode = ecs::PlayerMode::FirstPerson;
+            else if (std::strcmp(env, "third") == 0)
+                mode = ecs::PlayerMode::ThirdPerson;
         }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(
-                TR("Sets the spawn point to first person.\n"
-                   "No body is placed in the viewport — the camera-player\n"
-                   "is created at the GameStart marker when you Run (Play)."));
 
-        const bool tp = ImGui::MenuItem(TR("Third-Person Player"));
-        menuRect("VP-ADD-ThirdPerson", ImGui::GetItemRectMin(),
-                 ImGui::GetItemRectMax());
-        if (tp) {
+        const bool add = ImGui::MenuItem(TR("Player"));
+        const ImVec2 itemMin = ImGui::GetItemRectMin();
+        const ImVec2 itemMax = ImGui::GetItemRectMax();
+        menuRect("VP-ADD-Player-Start", itemMin, itemMax);
+        // 兼容旧自动化锚点：老脚本按这两个 tag 定位"添加人称角色"那一行。
+        // 现在合并成一行，两个 tag 都指向它 —— 点击行为完全一致。
+        menuRect("VP-ADD-FirstPerson", itemMin, itemMax);
+        menuRect("VP-ADD-ThirdPerson", itemMin, itemMax);
+        if (add) {
             ecs::Entity created{};
-            addEntity("Third-Person Player", [&]() {
+            addEntity("Player", [&]() {
                 created = createPlayer(m_ctx.editorScene(), m_ctx.assets(),
-                                       ecs::PlayerMode::ThirdPerson, seat);
+                                       mode, seat);
                 return created;
             });
-            if (created.valid()) m_ctx.requestCharacterWindow(created);
+            if (created.valid()) {
+                // 创建后打开角色面板 —— 人称就在那里设。
+                m_ctx.requestCharacterWindow(created);
+                // 兼容旧自动化：`open_menu_and_click` 按
+                // "added 'X' via Shift+A menu" 判定点击成功（X 是旧菜单项名）。
+                // 按当前 mode 补一行纯日志，不新增任何界面文案。
+                VK_LOG_INFO("ViewportPanel: added '%s' via Shift+A menu",
+                            mode == ecs::PlayerMode::FirstPerson
+                                ? "First-Person Player"
+                                : "Third-Person Player");
+            }
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip(
-                TR("Sets the spawn point to third person.\n"
-                   "No body is placed in the viewport — the character is\n"
-                   "spawned on the GameStart marker when you Run (Play)."));
+                "%s",
+                TR("Sets one spawn point. Choose first or third person in the Character panel."));
 
         ImGui::EndMenu();
     }
@@ -2381,6 +2504,53 @@ void ViewportPanel::addCollisionBody(ecs::Entity e,
                  (shape == ecs::ColliderShape::ConvexHull ? "convex hull"
                                                           : "capsule") +
                  " collider");
+}
+
+void ViewportPanel::addSmartCollisionBody(ecs::Entity e) {
+    if (!e.valid()) return;
+    auto* mc = m_ctx.editorScene().world().get<ecs::MeshComponent>(e);
+    if (!mc || !mc->mesh) {
+        m_ctx.notify(TR("No mesh to build a collider from"));
+        VK_LOG_WARN("addSmartCollisionBody: entity has no mesh");
+        return;
+    }
+
+    // 智能选形：薄板 / 细长 / 高模 → Capsule，其余 → ConvexHull。
+    // 判据与理由都在 CollisionWorld::chooseColliderShape 里（单一来源）。
+    ecs::ColliderShape shape = ecs::ColliderShape::Capsule;
+    std::string why;
+    if (!physics::chooseColliderShape(*mc->mesh, shape, &why)) {
+        m_ctx.notify(TR("Collider build failed (empty mesh?)"));
+        return;
+    }
+
+    bool ok = false;
+    m_ctx.structuralEdit("Add Smart Collider", [&]() {
+        ecs::CollisionComponent cc;
+        ok = (shape == ecs::ColliderShape::ConvexHull)
+                 ? physics::setupHullCollider(*mc->mesh, cc)
+                 : physics::setupCapsuleCollider(*mc->mesh, cc);
+        if (!ok) return;
+        if (auto* p = m_ctx.editorScene()
+                          .world()
+                          .get<ecs::CollisionComponent>(e))
+            *p = cc;
+        else
+            m_ctx.editorScene().world().add<ecs::CollisionComponent>(e, cc);
+    });
+    if (!ok) {
+        m_ctx.notify(TR("Collider build failed (empty mesh?)"));
+        return;
+    }
+    m_ctx.setColliderEdit(true);
+    const std::string* nm = m_ctx.editorScene().world().name(e);
+    // 自动化锚点：shape / reason 一行可读；fit ratio 沿用 addCollisionBody
+    // 的 "collision: fit" 格式（那里只在手动两项里打，这里单独打一次）。
+    VK_LOG_INFO("collision: smart '%s' shape=%s reason=%s verts=%zu",
+                nm ? nm->c_str() : "?",
+                shape == ecs::ColliderShape::ConvexHull ? "convex" : "capsule",
+                why.c_str(), mc->mesh->vertices().size());
+    m_ctx.notify(TR("Added smart collider"));
 }
 
 void ViewportPanel::removeCollisionBody(ecs::Entity e) {
@@ -2678,6 +2848,18 @@ void ViewportPanel::drawObjectMenu(const glm::vec2& vpPos,
             ImGui::SetTooltip(
                 TR("A capsule wrapping the object's bounds.\n"
                 "Cheap and smooth - good for characters."));
+        }
+
+        // 2026-12-04：智能添加 —— 外部导入模型右键一下自动选形。
+        // 放在两项之后：verify_collider_menu.py 靠 VP-OBJ-AddConvex /
+        // AddCapsule 锚点定位，多一项只让子菜单变高，不影响它们的矩形。
+        const bool cs = ImGui::MenuItem(TR("Smart Collider"));
+        menuRect("VP-OBJ-AddSmart", ImGui::GetItemRectMin(),
+                 ImGui::GetItemRectMax());
+        if (cs) addSmartCollisionBody(e);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(
+                TR("Auto-pick capsule or convex hull from the mesh.\nThin / slender / high-poly meshes use a capsule; others a hull."));
         }
         ImGui::EndMenu();
     }
@@ -3143,6 +3325,14 @@ void ViewportPanel::draw() {
     // 2) 碰撞框线框（**先画**，让手柄压在它上面；X-ray，不参与深度测试）
     if (m_ctx.isEditing()) m_colliders.draw(m_ctx, vpPos, vpSize, dl, hovered);
 
+    // 2.1) 交互体积线框（P1-2）。紧跟碰撞框之后 —— 同一层叠加层、同一套
+    //      画法，只是颜色不同（品红 vs 青）。手柄仍然压在两者上面。
+    //      ⚠ 交互体积是**纯几何**的，不进物理世界，所以它没有别的可视化
+    //      可看 —— 少了这个 gizmo，作者拖半径时场景里什么都不会变。
+    if (m_ctx.isEditing()) {
+        m_interactables.draw(m_ctx, vpPos, vpSize, dl, m_interactables.showAll());
+    }
+
     // 3) gizmo（先跑：它可能在本次点击里"吃掉"鼠标）。只在编辑态有效
     scene::Camera& cam = m_ctx.activeScene().camera();
 
@@ -3384,6 +3574,15 @@ void ViewportPanel::draw() {
                 std::vector<ecs::Entity> found;
                 const glm::mat4 vp = PickingSystem::viewProj(cam, vpSize);
                 ecs::World& w2 = m_ctx.activeScene().world();
+                // 「包含被遮挡物体」关掉时才借 BVH 做深度过滤。
+                // ⚠ Scene::spatialIndex() 每次调用都会重扫一遍 renderable
+                //   并 refit/rebuild，所以**必须**在循环外只取一次；放进
+                //   lambda 里会变成 O(N²)，还会把同一棵树反复重建。
+                const bool inclOccluded = m_ctx.boxIncludeOccluded();
+                const scene::Bvh* bvh = nullptr;
+                if (!inclOccluded)
+                    bvh = &m_ctx.activeScene().spatialIndex();
+                std::size_t occludedSkipped = 0;
                 w2.each<ecs::TransformComponent>(
                     [&](ecs::Entity e, ecs::TransformComponent&) {
                         // 上锁的（自带地面 / 地形）永远不参与框选 —— 一次拖框
@@ -3400,8 +3599,17 @@ void ViewportPanel::draw() {
                         //   是"再框一次，选中全没了"。
                         //   去重由 `selectMany` 自己做（它先清空再重建），
                         //   这里只负责"这次框到了谁"。
-                        if (entityInsideBox(e, vp, vpPos, vpSize, a, b))
-                            found.push_back(e);
+                        if (!entityInsideBox(e, vp, vpPos, vpSize, a, b))
+                            return;
+                        // 关掉开关后，把"整只被别的物体挡住"的候选剔除。
+                        // 判据与日志字段见 entityVisibleFromCamera()。
+                        if (!inclOccluded &&
+                            !entityVisibleFromCamera(e, *bvh, cam, vp,
+                                                     vpPos, vpSize)) {
+                            ++occludedSkipped;
+                            return;
+                        }
+                        found.push_back(e);
                     });
                 if (m_boxAdditive && m_ctx.multiSelected()) {
                     std::vector<ecs::Entity> merged = m_ctx.selectionSet();
@@ -3412,10 +3620,14 @@ void ViewportPanel::draw() {
                 } else {
                     m_ctx.clearSelection();
                 }
-                VK_LOG_INFO("BOX-SELECT n=%zu additive=%d rect=(%.0f,%.0f)-(%.0f,%.0f)",
+                // 末尾追加两个字段：既有的 `n=` / `additive=` / `rect=`
+                // 保持原位不动（verify_selection_modes / verify_multiselect
+                // 按这些前缀解析），新字段给遮挡开关的验收脚本用。
+                VK_LOG_INFO("BOX-SELECT n=%zu additive=%d rect=(%.0f,%.0f)-(%.0f,%.0f) occluded=%d skipped=%zu",
                             m_ctx.selectionCount(), m_boxAdditive ? 1 : 0,
                             static_cast<double>(a.x), static_cast<double>(a.y),
-                            static_cast<double>(b.x), static_cast<double>(b.y));
+                            static_cast<double>(b.x), static_cast<double>(b.y),
+                            inclOccluded ? 1 : 0, occludedSkipped);
             }
             m_boxAdditive = false;
         }

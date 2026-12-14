@@ -57,6 +57,10 @@
 #include "gameplay/GameplaySelfTest.h"
 #include "i18n/LocaleFile.h"        // C2 自检（--selftest locale）
 #include "nav/NavSelfTest.h"        // C8 导航自检（--selftest nav）
+#include "ai/AiSelfTest.h"          // P0-2 行为树 + 感知自检（--selftest ai）
+#include "interaction/Interaction.h"  // P0-4 交互纯函数层（--selftest interaction）
+#include "scene/InteractionSelfTest.h" // P0-4 交互桥层无窗口端到端（同上）
+#include "script/HostCaps.h"           // P0-5 宿主能力矩阵（--selftest hostcaps）
 #include "animation/TransformClip.h"   // C5 自检（--selftest transformclip）
 #include "animation/ExpressionDriver.h" // B6 自检（--selftest expression）
 #include "physics/CharacterController.h"
@@ -660,11 +664,28 @@ int main(int argc, char** argv) {
         // （os 库在不在、hook 有没有打断死循环），与语言语义无关。
         if (cfg.selftest == "lua")
             return vks::runLuaSelfTest() == 0 ? 0 : 1;
-        // `--selftest api`：把 ApiTable **原样**打成 markdown。
+        // `--selftest api`：把 ApiTable **原样**打成 markdown 到 **stdout**。
         // 存在的意义：文档不是手写的第二份真相。改 API → 重跑这条 →
         // `docs/script_api_reference.md` 自动跟上，不可能"文档里有、代码里没有"。
+        //
+        // ⚠ **落盘不要用这条**（`Game.exe --selftest api > docs/xxx.md`）：
+        //   运行日志（`GAME-LOG` / `GAME-BUILD` / `GAME-CONFIG`）与 markdown
+        //   都在 stdout，重定向会把日志一起写进文档头部 —— `docs/script_api_reference.md`
+        //   前 6 行现在就是这个污染。落盘走下面的 `apidoc`。
         if (cfg.selftest == "api") {
             vks::dumpApiMarkdown();
+            return 0;
+        }
+        // `--selftest apidoc`：把同一份 markdown **直接写进文件**（不经过 stdout）。
+        // 与 `api` 共用同一份排版（`buildApiMarkdown`），所以两边不会漂移。
+        if (cfg.selftest == "apidoc") {
+            const std::string out = "docs/script_api_reference.md";
+            std::string err;
+            if (!vks::writeApiMarkdown(out, &err)) {
+                VK_LOG_ERROR("APIDOC ok=0 path=%s err=%s", out.c_str(), err.c_str());
+                return 1;
+            }
+            VK_LOG_INFO("APIDOC ok=1 path=%s", out.c_str());
             return 0;
         }
         // 启动器 M2：工程数据模型（路径规则 / 逃逸拒绝 / 序列化往返 /
@@ -720,11 +741,37 @@ int main(int argc, char** argv) {
         // 纯 CPU + 一个空 `scene::Scene`（不建设备、不上传资产）。
         if (cfg.selftest == "nav") return nav::runNavSelfTest() == 0 ? 0 : 1;
 
+        // P0-2 行为树 + 感知（A 内核语义 / B Running 与中断收尾 / C 黑板 /
+        // D 确定性 / E 校验 / F JSON / G 感知几何 / H 感知记忆）：
+        // 纯数据 + 纯函数，不碰 ECS / Vulkan / 脚本 / 物理，几毫秒跑完。
+        if (cfg.selftest == "ai") return ai::runAiSelfTest() == 0 ? 0 : 1;
+
+        // P0-4 交互（V 体积几何 / D 占用差分 / C 条件 / R 规则 / T tween
+        // + B 桥层无窗口端到端）：纯数据 + 纯函数 + 一个内存 Scene，
+        // 不碰 Vulkan / 物理 / 脚本，几毫秒跑完。
+        if (cfg.selftest == "interaction") {
+            int passPure = 0;
+            int passBridge = 0;
+            const int f1 = interaction::runInteractionSelfTest(&passPure);
+            const int f2 = scene::runInteractionBridgeSelfTest(&passBridge);
+            // ⚠ 两组各写各的计数：让第二组覆盖第一组的 `passOut` 会把
+            //   汇总打成"只有桥层那 19 条"，看起来像纯函数组没跑。
+            VK_LOG_INFO("INTERACTION-ALL pass=%d fail=%d", passPure + passBridge,
+                        f1 + f2);
+            return (f1 + f2) == 0 ? 0 : 1;
+        }
+
+        // P0-5 宿主能力矩阵（H 表自检）：只校**表本身**（无重复 / 已排序 /
+        // 默认宿主全 0 / 装一个只亮一个）。两个宿主的真实矩阵要各起一次进程
+        // 打 `HOSTCAP` 行，由 `tools/verify_hostcaps.py` 逐行 diff。
+        if (cfg.selftest == "hostcaps") return vks::runHostCapsSelfTest() == 0 ? 0 : 1;
+
         if (!cfg.selftest.empty()) {
             VK_LOG_WARN("未知自检项 '%s'（可用：states | determinism | input | "
                         "character | contact | camera | player | hud | audio |\n"
                         "                        audio-config | material | lod | "
-                        "terrain | script | scriptbench | gameplay | nav | project | "
+                        "terrain | script | scriptbench | gameplay | nav | ai | "
+                        "interaction | hostcaps | project | "
                         "package | scan | pak | locale）",
                         cfg.selftest.c_str());
         }

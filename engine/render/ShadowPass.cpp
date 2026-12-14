@@ -380,8 +380,10 @@ void ShadowPass::updateCascades(const glm::mat4& camView,
 }
 
 void ShadowPass::render(VkCommandBuffer cmd, scene::Scene& scene,
+                        const ShadowCasterSet& casters,
                         VkDescriptorSet frameSet, uint32_t frameIndex,
-                        uint32_t cascade, MorphSlotFn morphSlot) {
+                        uint32_t cascade, MorphSlotFn morphSlot,
+                        ExtraRecordFn extra) {
     if (m_frames.empty() || cascade >= m_cascadeCount) return;
     Frame& f = m_frames[frameIndex % m_frames.size()];
 
@@ -421,56 +423,97 @@ void ShadowPass::render(VkCommandBuffer cmd, scene::Scene& scene,
     }
 
     const glm::mat4& clip = m_lightSpace[cascade];
-    uint32_t considered = 0;
-    uint32_t submitted = 0;
 
-    // 只渲染投射阴影的物体（VisibilityComponent::castShadow）
-    scene.forEachShadowCaster([&](ecs::Entity e, ecs::MeshComponent& mc) {
-        if (!mc.mesh || !mc.mesh->valid()) return;
-        ++considered;
+    // ---- 老路径（MYVK_SHADOW_LEGACY=1）：每级各自线性遍历全场景 ----
+    //
+    // 只为测量而保留：它与下面的新路径在**同一构建、同一夹具**上跑，
+    // 差值才是可辩护的收益。默认不走（50000 实体下慢一个数量级）。
+    if (ShadowCasterSet::legacyEnabled()) {
+        uint32_t considered = 0;
+        uint32_t submitted = 0;
+        scene.forEachShadowCaster([&](ecs::Entity e, ecs::MeshComponent& mc) {
+            if (!mc.mesh || !mc.mesh->valid()) return;
+            ++considered;
 
-        const glm::mat4 world = scene.worldMatrix(e);
-        // 每一级各剔除一次：级联的正交盒只覆盖一个视锥切片，绝大多数
-        // 投影体在每一级里都在盒外。不剔的话提交量就是全场景 × 级联数。
-        if (mc.mesh->hasBounds() &&
-            !visibleInLightClip(clip * world, mc.mesh->boundsMin(),
-                                mc.mesh->boundsMax())) {
-            return;
-        }
-        ++submitted;
+            const glm::mat4 world = scene.worldMatrix(e);
+            if (mc.mesh->hasBounds() &&
+                !visibleInLightClip(clip * world, mc.mesh->boundsMin(),
+                                    mc.mesh->boundsMax())) {
+                return;
+            }
+            ++submitted;
+
+            ShadowPushConstants push{};
+            push.model = world;
+            push.which =
+                glm::vec4(static_cast<float>(cascade), 0.0f, 0.0f, 0.0f);
+            if (const auto* skc =
+                    scene.findInAncestors<ecs::SkinnedMeshComponent>(e)) {
+                if (skc->jointBase >= 0) {
+                    push.skin = glm::vec4(static_cast<float>(skc->jointBase),
+                                          0.0f, 1.0f, 0.0f);
+                }
+            }
+            std::uint32_t slot = 0;
+            if (morphSlot && mc.mesh->morphTargetCount() > 0)
+                slot = morphSlot(scene, e, *mc.mesh);
+            push.which.z = static_cast<float>(slot);
+            vkCmdPushConstants(cmd, m_pipeline->layout(),
+                               VK_SHADER_STAGE_VERTEX_BIT, 0,
+                               sizeof(ShadowPushConstants), &push);
+            mc.mesh->drawInstanced(cmd, 1, slot);
+        });
+        m_considered[cascade] = considered;
+        m_submitted[cascade] = submitted;
+        if (extra) extra(cmd, cascade);
+        vkCmdEndRenderPass(cmd);
+        return;
+    }
+
+    // 候选集：BVH 整棵子树剪枝 + 老路径的精确判定（见 ShadowCasterSet.h
+    // 顶部的"正确性纪律"）。提交集合与"逐实体线性遍历"逐字节一致。
+    m_candidateScratch.clear();
+    casters.query(clip, m_candidateScratch);
+
+    // `considered` 保持老语义：不剔除的话这一级要遍历多少投影体。
+    // 它衡量的是工作量基线，与实现方式无关 —— verify_csm.py 断言的
+    // "considered = 投影体数 × 级联数" 因此继续成立。
+    const uint32_t considered = casters.size();
+    const uint32_t submitted = static_cast<uint32_t>(m_candidateScratch.size());
+
+    for (uint32_t idx : m_candidateScratch) {
+        const ShadowCaster& c = casters.at(idx);
 
         ShadowPushConstants push{};
-        push.model = world;
+        push.model = c.world;
         // which.y = 0 → shadow.vert 从 FrameUBO.lightSpace[x] 取矩阵
         push.which = glm::vec4(static_cast<float>(cascade), 0.0f, 0.0f, 0.0f);
         // 蒙皮网格：jointBase 必须和主前向路径一致，否则阴影用的是
         // 绑定姿势而不是当前姿势（角色一动影子就散架）。
-        //
-        // 沿父链取**本实体**的 SkinnedMeshComponent：不能按 `const Mesh*`
-        // 查表 —— 同一 FBX 实例化两次时 Mesh 指针完全相同，第二个实例会
-        // 覆盖第一个（阴影也跟着串姿势）。
-        if (const auto* skc =
-                scene.findInAncestors<ecs::SkinnedMeshComponent>(e)) {
-            if (skc->jointBase >= 0) {
-                push.skin = glm::vec4(static_cast<float>(skc->jointBase), 0.0f,
-                                      1.0f, 0.0f);
-            }
+        // 快照里已经沿父链按**本实体**取好了（每帧一次，不是每级一次）。
+        if (c.jointBase >= 0) {
+            push.skin = glm::vec4(static_cast<float>(c.jointBase), 0.0f, 1.0f,
+                                  0.0f);
         }
         // morph（§15）：槽位由 Renderer 现场分配（同一个 MorphRig::evaluate，
         // 所以影子与实体的形变必然一致）。which.z 走 push —— 阴影的 push
         // 只有 96 B，which.z/w 一直是空闲的，不必加宽。
         std::uint32_t slot = 0;
-        if (morphSlot && mc.mesh->morphTargetCount() > 0)
-            slot = morphSlot(scene, e, *mc.mesh);
+        if (morphSlot && c.mesh->morphTargetCount() > 0)
+            slot = morphSlot(scene, c.entity, *c.mesh);
         push.which.z = static_cast<float>(slot);
         vkCmdPushConstants(cmd, m_pipeline->layout(),
                            VK_SHADER_STAGE_VERTEX_BIT, 0,
                            sizeof(ShadowPushConstants), &push);
-        mc.mesh->drawInstanced(cmd, 1, slot);
-    });
+        c.mesh->drawInstanced(cmd, 1, slot);
+    }
 
     m_considered[cascade] = considered;
     m_submitted[cascade] = submitted;
+
+    // 追加投影体（草）。放在最后：网格投影体的 push 常量与 set 0 绑定是
+    // 按它们自己的 layout 推的，草那条管线会整份重绑，两边互不影响。
+    if (extra) extra(cmd, cascade);
 
     vkCmdEndRenderPass(cmd);
 }

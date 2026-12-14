@@ -28,6 +28,7 @@ const KeywordInfo kKeywords[kKeywordCount] = {
     {kKeywordParallax, "VENN_PARALLAX", "parallax"},
     {kKeywordShadingToon, "VENN_SHADING_TOON", "shading-toon"},
     {kKeywordOverlay, "VENN_OVERLAY", "overlay"},
+    {kKeywordLeafMask, "VENN_LEAF_MASK", "leaf-mask"},
 };
 
 // 位序 → 表下标的换算。表按位序排，所以下标就是"这是第几个被置的位"。
@@ -86,6 +87,13 @@ KeywordMask keywordsOf(const assets::Material& mat) {
     }
     if (mat.alphaMode == assets::Material::AlphaMode::Mask) {
         m |= kKeywordAlphaMask;
+    }
+    // 叶卡裁切（P2）：**取代** ALPHA_MASK 位（两者互斥，见 ShaderKeywords.h）。
+    // 材质开了 leafMask 就隐含裁切行为，不必同时把 alphaMode 设成 Mask ——
+    // 反过来两者都设也只得到 LEAF_MASK 一个位，不会出现"CMake 没编的组合"。
+    if (mat.leafMask) {
+        m &= ~static_cast<uint32_t>(kKeywordAlphaMask);
+        m |= kKeywordLeafMask;
     }
     // 只看"有没有挂图"。normalScale == 0 时不置位也说得过去（缩放成 0
     // 等于不起作用），但那样同一个材质在拖动 normalScale 经过 0 时会

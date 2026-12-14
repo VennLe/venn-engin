@@ -13,7 +13,7 @@
   D 锚点登记     每个 ANCHOR 在 InspectorPanel.cpp 里真的被打印
   E 派生消费     component.set / sectionKeywords / podKindOf / resetSection
   F 单一事实源   工程里不再有第二份 VENN_COMPONENT_TABLE 定义
-  G 回归纪律     run_regression.py::DEFAULT 仍是 196 例；新增自检已注册
+  G 回归纪律     run_regression.py::DEFAULT 仍是 197 例；新增自检已注册
 
 用法：
     python tools/check_component_schema.py           # 全部检查
@@ -80,7 +80,11 @@ def main() -> int:
     comp_rows = macro_rows(schema, "VENN_COMPONENT_SCHEMA")
     sec_rows = macro_rows(schema, "VENN_SECTION_SCHEMA")
     fld_rows = macro_rows(schema, "VENN_COMPONENT_FIELDS")
-    ck(len(comp_rows) == 48, "组件表 48 行（实得 %d）" % len(comp_rows))
+    # 基线 48 → 51（2026-12-14）：P0-2 / P0-3 各追加了 `ai` / `realtime` /
+    # `hurtbox` 三行却没同步基线（既有欠账），P0-4 追加 `interactable` 时一并
+    # 同步。**这是同步基线，不是放宽判据** —— 数量仍是硬断言，之后谁再增删
+    # 组件照样会在这里红。
+    ck(len(comp_rows) == 51, "组件表 51 行（实得 %d）" % len(comp_rows))
     ck(len(sec_rows) == 21, "分区表 21 行（实得 %d）" % len(sec_rows))
     ck(len(fld_rows) == 6, "字段表 6 行（实得 %d）" % len(fld_rows))
 
@@ -96,8 +100,8 @@ def main() -> int:
     comps = [m.groups() for m in comps]
     names = [c[0] for c in comps]
     ck(len(set(names)) == len(names), "组件 id 无重复")
-    ck(sum(1 for c in comps if c[2] == "true") == 24,
-       "可加组件子集是 24")
+    ck(sum(1 for c in comps if c[2] == "true") == 27,
+       "可加组件子集是 27")
 
     sec_pat = re.compile(
         r'X\(\s*"([^"]+)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*'
@@ -120,7 +124,7 @@ def main() -> int:
     structs = set(re.findall(r"^\s*struct\s+(\w+Component)\b", comp_h, re.M))
     missing_types = sorted({c[1].split("::")[1] for c in comps}
                            - structs)
-    ck(not missing_types, "48 个 TYPE 都有 struct 定义（缺：%s）" %
+    ck(not missing_types, "51 个 TYPE 都有 struct 定义（缺：%s）" %
        (", ".join(missing_types) or "无"))
 
     print("\n[C] 序列化键（SceneSerializer::kEntityKeys[]）")
@@ -181,7 +185,14 @@ def main() -> int:
                 if isinstance(t, ast.Name) and t.id == "DEFAULT" and \
                         isinstance(node.value, (ast.List, ast.Tuple)):
                     default_len = len(node.value.elts)
-    ck(default_len == 196, "DEFAULT 仍是 196 例（实得 %s）" % default_len)
+    # 基线 196 → 197（2026-11-25）：新增 `verify_editor_feat_2026_11_25`
+    # 这条静态契约闸门并登记进 DEFAULT。这是**同步基线**，不是放宽判据 ——
+    # 数量仍然是硬断言，之后谁再增删用例照样会在这里红。
+    # 基线 197 → 207（2026-12-14）：P0-1 / P0-2 / P0-3 各登记了
+    # `verify_team` / `verify_behavior_tree` / `verify_realtime` 等用例却没同步
+    # 基线（既有欠账），P0-4 登记 `verify_interaction` 时一并同步。
+    # 基线 207 → 208（2026-12-14）：P0-5 登记 `verify_hostcaps`。
+    ck(default_len == 208, "DEFAULT 仍是 208 例（实得 %s）" % default_len)
 
     print("\n通过 %d 项，失败 %d 项" % (len(passes), len(fails)))
     print("结果: %s" % ("PASS" if not fails else "FAIL: " + "; ".join(fails)))

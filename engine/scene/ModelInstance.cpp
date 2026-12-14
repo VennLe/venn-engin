@@ -76,7 +76,7 @@ ModelInstanceResult instantiateModel(Scene& scene, assets::Model* model,
         ecs::MeshComponent mc;
         mc.mesh = sub.mesh;
         w.add<ecs::MeshComponent>(e, mc);
-        w.add<ecs::MaterialComponent>(e, ecs::MaterialComponent{sub.material});
+        w.add<ecs::MaterialComponent>(e, ecs::MaterialComponent{sub.material, {}});
 
         if (auto* t = w.get<ecs::TransformComponent>(e)) {
             // 朝向补偿（见 opt.yawOffsetDeg）：**预乘**一个绕 Z 的旋转，

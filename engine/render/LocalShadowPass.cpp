@@ -345,6 +345,7 @@ void LocalShadowPass::createPipeline() {
 }
 
 void LocalShadowPass::render(VkCommandBuffer cmd, scene::Scene& scene,
+                             const ShadowCasterSet& casters,
                              VkDescriptorSet frameSet, uint32_t frameIndex,
                              uint32_t layer, const glm::mat4* clip,
                              MorphSlotFn morphSlot) {
@@ -393,47 +394,82 @@ void LocalShadowPass::render(VkCommandBuffer cmd, scene::Scene& scene,
                                 nullptr);
     }
 
-    uint32_t considered = 0;
-    uint32_t submitted = 0;
+    // ---- 老路径（MYVK_SHADOW_LEGACY=1）：每层各自线性遍历全场景 ----
+    // 只为测量而保留，默认不走。
+    if (ShadowCasterSet::legacyEnabled()) {
+        uint32_t considered = 0;
+        uint32_t submitted = 0;
+        scene.forEachShadowCaster([&](ecs::Entity e, ecs::MeshComponent& mc) {
+            if (!mc.mesh || !mc.mesh->valid()) return;
+            ++considered;
 
-    scene.forEachShadowCaster([&](ecs::Entity e, ecs::MeshComponent& mc) {
-        if (!mc.mesh || !mc.mesh->valid()) return;
-        ++considered;
+            const glm::mat4 world = scene.worldMatrix(e);
+            if (mc.mesh->hasBounds() &&
+                !visibleInLightClip((*clip) * world, mc.mesh->boundsMin(),
+                                    mc.mesh->boundsMax())) {
+                return;
+            }
+            ++submitted;
 
-        const glm::mat4 world = scene.worldMatrix(e);
-        // 每层各剔一次：点光的一层只覆盖 90° 的一个面，绝大多数投影体
-        // 都在这个面之外。不剔的话提交量就是 全场景 × 层数。
-        if (mc.mesh->hasBounds() &&
-            !visibleInLightClip((*clip) * world, mc.mesh->boundsMin(),
-                                mc.mesh->boundsMax())) {
-            return;
-        }
-        ++submitted;
+            ShadowPushConstants push{};
+            push.model = world;
+            push.which = glm::vec4(static_cast<float>(layer), 1.0f, 0.0f, 0.0f);
+            if (const auto* skc =
+                    scene.findInAncestors<ecs::SkinnedMeshComponent>(e)) {
+                if (skc->jointBase >= 0) {
+                    push.skin = glm::vec4(static_cast<float>(skc->jointBase),
+                                          0.0f, 1.0f, 0.0f);
+                }
+            }
+            std::uint32_t slot = 0;
+            if (morphSlot && mc.mesh->morphTargetCount() > 0)
+                slot = morphSlot(scene, e, *mc.mesh);
+            push.which.z = static_cast<float>(slot);
+            vkCmdPushConstants(cmd, m_pipeline->layout(),
+                               VK_SHADER_STAGE_VERTEX_BIT, 0,
+                               sizeof(ShadowPushConstants), &push);
+            mc.mesh->drawInstanced(cmd, 1, slot);
+        });
+        m_considered[layer] = considered;
+        m_submitted[layer] = submitted;
+        vkCmdEndRenderPass(cmd);
+        return;
+    }
+
+    // 候选集：BVH 剪枝 + 老路径的精确判定（见 ShadowCasterSet.h）。
+    // 每层各剔一次：点光的一层只覆盖 90° 的一个面，绝大多数投影体都在
+    // 这个面之外。不剔的话提交量就是 全场景 × 层数。
+    m_candidateScratch.clear();
+    casters.query(*clip, m_candidateScratch);
+
+    // `considered` 保持老语义（不剔除要遍历多少），verify_local_shadow.py
+    // 的 "considered = 投影体数 × used" 断言因此继续成立。
+    const uint32_t considered = casters.size();
+    const uint32_t submitted = static_cast<uint32_t>(m_candidateScratch.size());
+
+    for (uint32_t idx : m_candidateScratch) {
+        const ShadowCaster& c = casters.at(idx);
 
         ShadowPushConstants push{};
-        push.model = world;
+        push.model = c.world;
         // which.y = 1 → shadow.vert 从 binding11 的 records[layer] 取矩阵
         push.which = glm::vec4(static_cast<float>(layer), 1.0f, 0.0f, 0.0f);
         // 蒙皮网格：jointBase 必须与主前向路径一致，否则阴影是绑定姿势。
-        // 沿父链取本实体的组件值（不能按 const Mesh* 查表 —— 同 FBX 的
-        // 多个实例 Mesh 指针相同，会互相覆盖）。
-        if (const auto* skc =
-                scene.findInAncestors<ecs::SkinnedMeshComponent>(e)) {
-            if (skc->jointBase >= 0) {
-                push.skin = glm::vec4(static_cast<float>(skc->jointBase), 0.0f,
-                                      1.0f, 0.0f);
-            }
+        // 快照里已按**本实体**沿父链取好（每帧一次，不是每层一次）。
+        if (c.jointBase >= 0) {
+            push.skin = glm::vec4(static_cast<float>(c.jointBase), 0.0f, 1.0f,
+                                  0.0f);
         }
         // morph（§15）：与级联阴影同一条路 —— push.which.z 带槽位。
         std::uint32_t slot = 0;
-        if (morphSlot && mc.mesh->morphTargetCount() > 0)
-            slot = morphSlot(scene, e, *mc.mesh);
+        if (morphSlot && c.mesh->morphTargetCount() > 0)
+            slot = morphSlot(scene, c.entity, *c.mesh);
         push.which.z = static_cast<float>(slot);
         vkCmdPushConstants(cmd, m_pipeline->layout(),
                            VK_SHADER_STAGE_VERTEX_BIT, 0,
                            sizeof(ShadowPushConstants), &push);
-        mc.mesh->drawInstanced(cmd, 1, slot);
-    });
+        c.mesh->drawInstanced(cmd, 1, slot);
+    }
 
     m_considered[layer] = considered;
     m_submitted[layer] = submitted;

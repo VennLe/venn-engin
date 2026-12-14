@@ -67,12 +67,27 @@ struct StatusState {
     float dotPerTurn = 0.0f;
     std::string dotAttribute = "hp";
     std::string dotElement;
+
+    // ---- 秒级时钟（P0-3，2026-12-14）----
+    // ⚠ `duration` / `tickInterval` 是**定义**（内容），`secondsLeft` /
+    //   `tickAccum` 是**这一局的进度**（真值）。四个都要存：
+    //   · 漏掉定义 → 读档后实时宿主不知道这个状态按秒算，`tickTime()` 不动它，
+    //     症状是"读档后 buff 永不消失"；
+    //   · 漏掉进度 → 读档后重新按满时长算，症状是"读档后毒又跳满次数"。
+    // 与 `turnsLeft`（进度）+ `turns`（定义）的存法是同一条理由。
+    float duration = 0.0f;
+    float tickInterval = 0.0f;
+    float secondsLeft = 0.0f;
+    float tickAccum = 0.0f;
 };
 
 // 快照 → 定义（`StatusSet::restore()` 用它，**不走 `add()`**）。
 StatusDef toStatusDef(const StatusState& s);
-// 定义 + 当前层数/回合 → 快照。
-StatusState toStatusState(const StatusDef& d, int turnsLeft, int stacks);
+// 定义 + 当前层数/回合/秒 → 快照。
+// ⚠ `secondsLeft` / `tickAccum` 必须由调用方从**实例**上取（`StatusInstance`），
+//   不能让这里按 `def.duration` 重算 —— 重算会把已跑掉的时间补回去。
+StatusState toStatusState(const StatusDef& d, int turnsLeft, int stacks,
+                          float secondsLeft = 0.0f, float tickAccum = 0.0f);
 
 // 由"白值 + 状态列表"算出完整的 `AttributeSet`（含状态挂上来的修正器）。
 // ⚠ 这是**唯一**的求值入口。任何地方自己 `setBase` 之后直接读值，
@@ -108,6 +123,9 @@ std::vector<AttrState> defaultAttributes(float hp = 100.0f, float attack = 20.0f
 StatusDef presetPoison();      // Stack：3 回合、最多 5 层、每回合按层数掉血、-3 攻击
 StatusDef presetShield();      // Independent：2 回合、每份 +30 护盾（两份就是两道盾）
 StatusDef presetVulnerable();  // Stack：2 回合、最多 2 层、每层 +25% 受伤
+// P0-3：无敌帧（**秒级**，`duration = 1.0`）。不挂任何修正器 —— 它只被判定框
+// 查询（`RealtimeRuntime::tick`），挂了反而多一个"属性名写错 = 无敌不生效"的坑。
+StatusDef presetInvulnerable();
 
 // 按 id 取上面三条内置预设（也认 `vuln` 这个短名）。
 //

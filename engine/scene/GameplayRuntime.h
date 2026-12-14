@@ -25,6 +25,7 @@
 #include "gameplay/GameRandom.h"
 #include "gameplay/GameplayTypes.h"
 #include "gameplay/Stats.h"
+#include "gameplay/Team.h"
 #include "gameplay/TurnQueue.h"
 
 #include <cstdint>
@@ -92,6 +93,18 @@ public:
     // 整个场景跑一次"回合末"：所有带组件的单位结算 dot 并推进状态寿命。
     // ⚠ dot 用**回合末之前**的属性结算（本回合到期的增益仍然生效）。
     std::string tickTurn();
+
+    // 整个场景跑一次"实时推进"（P0-3）：按**秒**结算 dot 并推进秒级寿命。
+    //
+    // 与 `tickTurn()` 并列而不是取代它 —— "回合"只是"tick 源"的一种。
+    // 两个方法**各管各的时钟**（`tickTurn` 只动 `turnsLeft`，`tickTime` 只动
+    // `secondsLeft`），所以一个宿主同时调两个 = 一个"3 回合 / 3 秒"的状态
+    // 撑 1.5 个单位。实时宿主（`RealtimeRuntime`）**只调这个**。
+    //
+    // ⚠ `dt <= 0` 直接返回（顿帧 / 暂停时什么都不该推进）。
+    // ⚠ 返回值与 `tickTurn()` 同格式（`tick units= dots= dotDamage=`），
+    //   便于判据复用同一条正则。
+    std::string tickTime(float dt);
 
     // ---- 回合队列 ----
     // 从组件重建（**含 gauge 回填**）。实体增删之后必须调一次。
@@ -174,17 +187,39 @@ public:
     // ⚠ 定义查不到时 **不搬牌**，直接返回 `ok=0 reason=unknown-def`：
     //   搬了再静默丢弃＝"这张牌打出去什么也没发生"，而它与"配表没生效"
     //   完全一样 —— 那正是 P3-1 最贵的一类 bug。
-    // `target` 只对 `Enemy` 类生效；`AllEnemies` = 场上除自己以外的全部
-    // 带玩法组件的单位（本引擎还没有阵营概念，Documented 在 docs/cards.md）。
+    // `target` 只对 `Enemy` 类生效；`AllEnemies` = 场上所有**敌方**单位
+    // （`enemiesOf(owner)`；没有阵营区分时 = 除自己以外的全部带玩法组件单位）。
     std::string castCard(ecs::Entity owner, int handIndex, ecs::Entity target);
 
-    // "敌方"目标 = 除 `exclude` 以外**第一个**带玩法组件的实体。没有 → 无效实体。
+    // ---- 阵营（P0-1，2026-12-14）----
     //
-    // ⚠ 本引擎还没有阵营概念，所以"敌方"就是"别人"。面板/调试用它把
-    //   `Enemy` 类的牌打在**看得见的那个单位**身上（打自己会让
-    //   `Enemy` 目标解析落空，症状是"这张牌打出去一点伤害都没有"）。
-    //   加阵营时的唯一改动点：把这里换成按 team 过滤。
-    ecs::Entity firstOtherGameplayEntity(ecs::Entity exclude) const;
+    // 语义见 `gameplay/Team.h`。这一层只负责"接到实体上"：
+    //   · `teamOf` 取组件里的 team（没有组件 → fallback）
+    //   · `hasTeamDistinction` 扫一遍场景，判断"敌方"到底有没有定义
+    //   · 下面所有关系 / 列表查询都**先问 `hasTeamDistinction`**：没有区分时
+    //     退化成旧语义（"除自己以外的都是别人"），保证既有场景逐字节不变。
+    //     ⚠ 全仓既有场景**一个 `team` 字段都没写**（全部缺省 0），不退化的话
+    //       卡牌模板的 `target=enemy` 会一夜之间打不出伤害。
+    int teamOf(ecs::Entity e, int fallback = 0) const;
+    bool hasTeamDistinction() const;
+    // 两个实体的阵营关系。**同一个实体按 id 判**（不是按 team —— 同 team 的
+    // 另一个单位是 Ally，不是自己）。
+    gameplay::TeamRelation relationOf(ecs::Entity a, ecs::Entity b) const;
+    // `a` 与 `b` 是不是敌人（自己永远不是自己的敌人）。
+    bool isEnemyOf(ecs::Entity a, ecs::Entity b) const;
+    // `b` 是不是 `a` 的友方（**含 `a` 自己**）。
+    bool isAllyOf(ecs::Entity a, ecs::Entity b) const;
+    // 敌方列表（**不含**自己）。没有阵营区分时 = 除自己以外的全部。
+    std::vector<ecs::Entity> enemiesOf(ecs::Entity e) const;
+    // 友方列表（**含**自己）。没有阵营区分时 = 只有自己。
+    std::vector<ecs::Entity> alliesOf(ecs::Entity e) const;
+    // "敌方"目标 = 第一个敌方实体。没有 → 无效实体。
+    //
+    // 面板/调试用它把 `Enemy` 类的牌打在**看得见的那个单位**身上（打自己会让
+    // `Enemy` 目标解析落空，症状是"这张牌打出去一点伤害都没有"）。
+    // 2026-12-14 之前它的名字是 `firstOtherGameplayEntity`、语义是"第一个
+    // 别人"——阵营引入后那个名字是错的（会把友军当目标），所以改名。
+    ecs::Entity firstEnemyOf(ecs::Entity exclude) const;
 
     // ---- 窄接口（给脚本动词用）----
     //

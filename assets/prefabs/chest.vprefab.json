@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "name": "Chest",
+  "//": "宝箱：按键打开 → 盖子翻起来 + 记旗标 + 广播 'chest.opened'。开了就**关不上**（没有 open → closed 的规则）—— 宝箱语义上就是一次性的；要能反复开合请照 door 的两条规则补一条。旗标键 `chest_opened` 是全局的：同一关放多个宝箱会互相串，per-chest 计数请改用带后缀的键或回脚本（callHook）。",
+  "entities": [
+    {
+      "localId": "chest",
+      "parent": -1,
+      "name": "Chest",
+      "transform": {
+        "position": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "interactable": {
+        "shape": "sphere",
+        "radius": 1.2,
+        "prompt": "ui.prompt.chest",
+        "input": "Interact",
+        "state": "closed",
+        "cooldown": 0.3,
+        "rules": [
+          {
+            "on": "interact",
+            "from": "closed",
+            "to": "open",
+            "actions": [
+              { "kind": "tween", "channel": "rot", "to": [0.0, -75.0, 0.0], "sec": 0.5, "ease": "outCubic" },
+              { "kind": "emit", "name": "chest.opened" },
+              { "kind": "setFlag", "key": "chest_opened", "value": 1.0 }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -28,6 +28,9 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // 输出：整个立方体（Vulkan 里立方体就是 6 层的 2D 数组）
 layout(set = 0, binding = 0, rgba32f) uniform writeonly image2DArray skyOut;
 
+// 烘焙路径：大气散射参数走 push（第 9 个 vec4）—— 这条管线的布局
+// 是 Environment 自持的，与主前向无关，推 144 字节没有兼容性问题。
+#define VENN_SKY_ATMO_PUSH 1
 #include "sky_model.glsl"
 
 void main() {
@@ -39,5 +42,6 @@ void main() {
     if (pixel.x >= size.x || pixel.y >= size.y) return;
 
     const vec3 dir = vennCubeDir(face, vennCubeFaceUv(pixel, size));
-    imageStore(skyOut, ivec3(pixel, face), vec4(vennSkyRadiance(dir), 1.0));
+    imageStore(skyOut, ivec3(pixel, face),
+               vec4(vennSkyRadiance(dir, skyPC.atmo), 1.0));
 }

@@ -84,6 +84,7 @@ private:
     materialgraph::MaterialParamsView  m_baseline;   // A/B 的 A
     materialgraph::MGValidation        m_validation;
     std::vector<std::uint32_t>         m_selection;
+    std::uint32_t m_gpuApplySlot = 0;  // P4：当前活动 GPU program 槽，0=未应用
     GraphCanvas  m_canvas;
 };
 

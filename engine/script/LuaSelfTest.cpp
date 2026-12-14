@@ -34,6 +34,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -1058,9 +1059,14 @@ void splitSig(const char* sig, std::string* args, std::string* ret) {
 
 } // namespace
 
-void dumpApiMarkdown() {
+// 排版只写**一份**，两个出口（stdout / 落盘）共用。
+// ⚠ 分成两个函数各写一遍的话，两份排版必然漂移 —— 而漂移的症状是
+//   "文档里的表和终端里打出来的不一样"，没人会去比。
+static std::string buildApiMarkdown() {
     const ApiEntry* es = apiEntries();
     const int n = apiEntryCount();
+    std::string out;
+    char buf[512];
 
     // 命名空间顺序 = 表里第一次出现的顺序（改表即改文档顺序）
     std::vector<std::string> order;
@@ -1072,38 +1078,81 @@ void dumpApiMarkdown() {
         if (!seen) order.push_back(ns);
     }
 
-    std::printf("# Lua 游戏逻辑 API · 完整参考\n\n");
-    std::printf("> 本文件由 `Game.exe --selftest api` **自动生成**，"
-                "源数据是 `engine/script/ApiTable.cpp`。\n");
-    std::printf("> **不要手改这一份** —— 改表后重跑，否则下次生成会被覆盖。\n\n");
-    std::printf("共 **%d** 个函数，分布在 **%d** 个命名空间。"
-                "概念与用法见 `docs/script_api.md`。\n\n", n, int(order.size()));
+    out += "# Lua 游戏逻辑 API · 完整参考\n\n";
+    // ⚠⚠ 这段警告是**生成器写死的**，不是手改进文档的 —— 文档不能手改。
+    //   存在的理由：这份表描述的是 **Lua** 后端，而运行时（`ScriptRuntime`）
+    //   目前只跑 `.vks`。给 `ScriptComponent` 填一个 `.lua` 路径的症状是
+    //   「脚本没跑」，作者却会来翻这份教 Lua API 的文档 —— 于是照着写、
+    //   一行都跑不起来。这是方案 §7 说的"最坏状态"。
+    //   S0（把 Lua 接进运行时）完成之后，把这段删掉。
+    out += "> ⚠⚠ **这份是 Lua 的 API，运行时目前不执行 `.lua`。**\n"
+           "> `ScriptRuntime` 现在只跑 `.vks`；给实体的 Script 组件填 `.lua`\n"
+           "> 路径不会执行（日志里有一条 `SCR-LANG … status=not_executed`）。\n"
+           "> **要写能跑的玩法逻辑请用 `.vks`**，语法与可用动词见\n"
+           "> `assets/scripts/templates/` 下的模板。\n"
+           "> 这段警告由生成器写死，S0（Lua 接进运行时）完成后会删掉。\n\n";
+    out += "> 本文件由 `Game.exe --selftest apidoc` **自动生成**，"
+           "源数据是 `engine/script/ApiTable.cpp`。\n";
+    out += "> **不要手改这一份** —— 改表后重跑，否则下次生成会被覆盖。\n\n";
+    std::snprintf(buf, sizeof(buf),
+                  "共 **%d** 个函数，分布在 **%d** 个命名空间。"
+                  "概念与用法见 `docs/script_api.md`。\n\n",
+                  n, int(order.size()));
+    out += buf;
 
-    std::printf("| 命名空间 | 函数数 | 作用 |\n|---|---|---|\n");
+    out += "| 命名空间 | 函数数 | 作用 |\n|---|---|---|\n";
     for (const std::string& ns : order) {
         int c = 0;
         for (int i = 0; i < n; ++i)
             if (ns == es[i].ns) ++c;
-        std::printf("| `%s` | %d | %s |\n", ns.c_str(), c, nsTitle(ns.c_str()));
+        std::snprintf(buf, sizeof(buf), "| `%s` | %d | %s |\n",
+                      ns.c_str(), c, nsTitle(ns.c_str()));
+        out += buf;
     }
-    std::printf("\n");
+    out += "\n";
 
     for (const std::string& ns : order) {
         int c = 0;
         for (int i = 0; i < n; ++i)
             if (ns == es[i].ns) ++c;
-        std::printf("## `%s` · %s（%d）\n\n", ns.c_str(), nsTitle(ns.c_str()), c);
-        std::printf("| 函数 | 返回 | 说明 | 注意 |\n|---|---|---|---|\n");
+        std::snprintf(buf, sizeof(buf), "## `%s` · %s（%d）\n\n",
+                      ns.c_str(), nsTitle(ns.c_str()), c);
+        out += buf;
+        out += "| 函数 | 返回 | 说明 | 注意 |\n|---|---|---|---|\n";
         for (int i = 0; i < n; ++i) {
             if (ns != es[i].ns) continue;
             std::string args, ret;
             splitSig(es[i].sig, &args, &ret);
-            std::printf("| `%s.%s(%s)` | `%s` | %s | %s |\n",
-                        es[i].ns, es[i].name, args.c_str(), ret.c_str(),
-                        es[i].doc, (es[i].note && es[i].note[0]) ? es[i].note : "");
+            std::snprintf(buf, sizeof(buf), "| `%s.%s(%s)` | `%s` | %s | %s |\n",
+                          es[i].ns, es[i].name, args.c_str(), ret.c_str(),
+                          es[i].doc, (es[i].note && es[i].note[0]) ? es[i].note : "");
+            out += buf;
         }
-        std::printf("\n");
+        out += "\n";
     }
+    return out;
+}
+
+void dumpApiMarkdown() {
+    const std::string md = buildApiMarkdown();
+    std::fwrite(md.data(), 1, md.size(), stdout);
+}
+
+bool writeApiMarkdown(const std::string& path, std::string* err) {
+    const std::string md = buildApiMarkdown();
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) {
+        if (err) *err = "cannot open for write: " + path;
+        return false;
+    }
+    f.write(md.data(), static_cast<std::streamsize>(md.size()));
+    f.close();
+    if (!f) {
+        if (err) *err = "write failed: " + path;
+        return false;
+    }
+    if (err) err->clear();
+    return true;
 }
 
 } // namespace vks

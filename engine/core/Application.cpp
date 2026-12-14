@@ -217,7 +217,8 @@ int Application::run(uint64_t maxFrames) {
                 VK_LOG_INFO(
                     "CPU-STATS frame=%.2f events=%.2f scene=%.2f logic=%.2f "
                     "ui=%.2f assets=%.2f render=%.2f wait=%.2f sync=%.2f "
-                    "record=%.2f submit=%.2f present=%.2f",
+                    "record=%.2f submit=%.2f present=%.2f "
+                    "recShadow=%.2f recDepthPre=%.2f recForward=%.2f recPost=%.2f",
                     static_cast<double>(p.lastMs(core::CpuProfiler::kFrame)),
                     static_cast<double>(p.lastMs(core::CpuProfiler::kEvents)),
                     static_cast<double>(p.lastMs(core::CpuProfiler::kScene)),
@@ -230,7 +231,15 @@ int Application::run(uint64_t maxFrames) {
                     static_cast<double>(p.lastMs(core::CpuProfiler::kSceneSync)),
                     static_cast<double>(p.lastMs(core::CpuProfiler::kRecord)),
                     static_cast<double>(p.lastMs(core::CpuProfiler::kSubmit)),
-                    static_cast<double>(p.lastMs(core::CpuProfiler::kPresent)));
+                    static_cast<double>(p.lastMs(core::CpuProfiler::kPresent)),
+                    // record 的四段细分（2026-12-10 规模层压测加）。
+                    // 读法：Σ(四段) ≤ record，差值 = recordFrame 里不属于
+                    // 任何 pass 的准备（begin/时戳复位/收尾）。
+                    static_cast<double>(p.lastMs(core::CpuProfiler::kRecShadow)),
+                    static_cast<double>(
+                        p.lastMs(core::CpuProfiler::kRecDepthPre)),
+                    static_cast<double>(p.lastMs(core::CpuProfiler::kRecForward)),
+                    static_cast<double>(p.lastMs(core::CpuProfiler::kRecPost)));
             }
         }
 

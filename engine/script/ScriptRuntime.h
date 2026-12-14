@@ -132,6 +132,11 @@ struct ScriptInstance {
     //   用 shared_ptr 只为让头文件只见到前向声明（ScriptCoroutine 的布局
     //   里有 Stmt 指针，不对外）。
     std::shared_ptr<ScriptCoroutine> coro;
+    // ★ P0-2：具名钩子（`on call`）专用的协程。**必须是第二份** ——
+    //   与帧协程共用的话，行为树叶子里的 `wait` 会和 `on update` 的帧栈
+    //   互相踩，症状是"敌人卡在 wait 里再也不更新"，而且不报错。
+    //   懒创建（只有真的被 `callNamed` 调过才有）。
+    std::shared_ptr<ScriptCoroutine> callCoro;
 };
 
 // ---------------------------------------------------------------- 运行时
@@ -183,6 +188,29 @@ public:
 
     ScriptInstance* find(ecs::Entity e);
     const ScriptInstance* find(ecs::Entity e) const;
+
+    // ★ P0-2：这个实体挂的脚本里有没有叫 `name` 的 `on call` 钩子。
+    // 行为树**加载期**用它把打错字的叶子标红，而不是等运行时才发现
+    // "敌人什么都做了却什么都没发生"。
+    // 实体没脚本 / 脚本没编译成功 → false。
+    bool hasCallHook(ecs::Entity e, const std::string& name) const;
+
+    // ★ P0-2：按名字触发某个实体的 `on call` 钩子（行为树动作叶子的落点）。
+    //
+    // 返回 false = 实体没脚本 / 脚本编译失败 / 没这个钩子 / 钩子里出错
+    // （原因写进该实例的 `lastError`，与 `tick` 的熔断记账同一条路）。
+    //
+    // ⚠ 它**不**在帧相位里，必须由调用方（`scene::AiRuntime`）在 `tick`
+    //   之后、自己的 AI tick 里显式调。
+    //
+    // ⚠ 具名钩子的 wait 挂在**独立于帧协程**的第二份协程上
+    //   （`ScriptInstance::callCoro`）：共用一份的话，行为树叶子里的 wait
+    //   会和 `on update` 的帧栈互相踩，症状是"敌人卡在 wait 里再也不更新"。
+    //
+    // ⚠ 指令预算与 `tick` **共用**（`inst.stepsLastFrame` 累加）——
+    //   叶子里的死循环必须和 `on update` 里的一样被熔断。
+    bool callNamed(scene::Scene& sc, ecs::Entity e, const std::string& name,
+                   float dt, uint64_t renderFrame);
 
     const std::vector<std::unique_ptr<ScriptInstance>>& instances() const {
         return m_instances;

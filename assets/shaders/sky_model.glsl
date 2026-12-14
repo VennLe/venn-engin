@@ -59,6 +59,15 @@ layout(push_constant) uniform VennSkyPush {
     vec4 starParams;  // rgb = 星色                a = 星星数量 0..1
     vec4 sunParams;   // xyz = 太阳方向（归一化）  a = 太阳强度
     vec4 misc;        // x = 星空亮度 y = 时间(s) z = 云边锐度 w = 地平线辉光
+#ifdef VENN_SKY_ATMO_PUSH
+    // 只有**烘焙**那条 compute 路径带这第 9 个 vec4（它的管线布局是
+    // 自己独有的，推 144 字节没有兼容性问题）。
+    // 背景 pass（sky.frag）与主前向共用同一条 set 0 绑定，push 范围必须
+    // 与主前向**逐字段一致**（128）—— 2026-12-11 实测：范围一旦不同，
+    // 验证层就把前向绑好的 set 0 判成"被 disturb"，整条前向链报错。
+    // 所以背景改从 FrameUBO 读这四个数（见 sky.frag）。
+    vec4 atmo;        // x = 散射混合(0..1) y = Mie 倍率 z = Rayleigh 倍率 w = 强度
+#endif
 } skyPC;
 
 // ------------------------------------------------------------
@@ -155,6 +164,72 @@ vec3 vennSkyStars(vec3 dir, vec3 tint, float amount, float t) {
 }
 
 // ------------------------------------------------------------
+// 解析大气散射（Rayleigh + Mie 单次散射，**无 ray-march**）
+//
+// ---- 为什么不做 ray-march ----
+//   教科书式的做法是沿视线步进 16 步 × 每步再朝太阳步进 8 步
+//   （128 次采样/像素）。天空背景是全屏 pass，1080p 下就是 2.6 亿次
+//   采样/帧 —— 为了一个"看起来对"的天空，这个代价不成比例。
+//
+// ---- 这里用的近似 ----
+//   视线与太阳方向的光学深度都用 **Kasten–Young 大气质量**（1989）
+//   解析给出：
+//       AM(z) = 1 / (cos z + 0.50572 · (96.07995 - z°)^-1.6364)
+//   它把"沿斜路径穿过大气要走多远"拟合成天顶角的函数，地平线处
+//   平滑发散（不会像 1/cos z 那样爆掉）。于是：
+//       τ_view = (β_R·H_R + β_M·H_M) · AM(视线)
+//       τ_sun  = (β_R·H_R + β_M·H_M) · AM(太阳)
+//       内散射 ≈ (β_R·P_R + β_M·P_M)/(β_R+β_M) · (1 - e^-τ_view) · e^-τ_sun
+//   一次 exp、零循环。颜色项 β_R 的强波长依赖（蓝 > 绿 > 红）就是
+//   "天是蓝的"的全部来源；e^-τ_sun 在低太阳角把蓝绿吃掉，就是
+//   "日落是橙的" —— 这两件事**不需要美术参数**，是算出来的。
+//
+// ---- 已知偏差（写下来免得下次当 bug 修）----
+//   · 只算单次散射，没有多次散射：太阳落山后天空不会"余晖"太久，
+//     暮光比真实短。
+//   · 光学深度用整层大气的柱密度，没有沿高度积分：平流层/对流层
+//     的区别体现不出来。
+//   · 地平线以下没有地面反照：dir.z < 0 时这里给的是"很厚的空气"
+//     的颜色，由调用方混回地面色。
+// ------------------------------------------------------------
+float vennAirmass(float cosZ) {
+    float c = clamp(cosZ, 0.0, 1.0);
+    float zDeg = degrees(acos(c));
+    // 96.07995 - z 在 z→90 时趋于 6.08，不会除零；clamp 再守一手。
+    float k = 0.50572 * pow(max(96.07995 - zDeg, 1.0), -1.6364);
+    return 1.0 / (c + k);
+}
+
+// 返回视线方向的内散射辐亮度；sunTrans 输出太阳方向的透过率
+// （日落时它把太阳染红 —— 太阳盘与光晕要乘它）。
+vec3 vennSkyAtmosphere(vec3 dir, vec3 sunDir, vec4 atmo, out vec3 sunTrans) {
+    const float kPi = 3.14159265359;
+    // 海平面散射系数（1/km）与标高（km）
+    vec3 betaR = vec3(5.802e-3, 13.558e-3, 33.1e-3) * max(atmo.z, 0.0);
+    vec3 betaM = vec3(3.996e-3) * max(atmo.y, 0.0);
+    const float hR = 8.0;
+    const float hM = 1.2;
+
+    vec3 tauView = (betaR * hR + betaM * hM) * vennAirmass(dir.z);
+    vec3 tauSun  = (betaR * hR + betaM * hM) * vennAirmass(sunDir.z);
+
+    vec3 transView = exp(-tauView);
+    sunTrans = exp(-tauSun);
+
+    float mu = dot(dir, sunDir);
+    // Rayleigh 相函数：各向同性 + 前后对称的 (1+μ²)
+    float phaseR = 3.0 / (16.0 * kPi) * (1.0 + mu * mu);
+    // Mie 相函数（Henyey–Greenstein），g = 0.76：强烈前向散射 →
+// 太阳周围那圈光晕
+    const float g = 0.76;
+    float phaseM = 3.0 / (8.0 * kPi) * ((1.0 - g * g) * (1.0 + mu * mu)) /
+                   ((2.0 + g * g) * pow(max(1.0 + g * g - 2.0 * g * mu, 1e-4), 1.5));
+
+    vec3 scatter = (betaR * phaseR + betaM * phaseM) / max(betaR + betaM, vec3(1e-6));
+    return scatter * (1.0 - transView) * sunTrans * max(atmo.w, 0.0);
+}
+
+// ------------------------------------------------------------
 // 云
 //
 // 二次元云的关键不是"像真的"，是**块状、软边、有层次**：
@@ -230,7 +305,9 @@ vec3 vennSkyCloudColor(vec3 dir, vec2 plane, float dens, vec3 sunColor,
 // 三段用两次 smoothstep 拼，而不是一次 mix —— 一次 mix 的话
 // "地平线那一圈偏白"这个二次元天空最标志性的特征做不出来。
 // ------------------------------------------------------------
-vec3 vennSkyRadiance(vec3 dirIn) {
+// `atmo` 由**调用方**给（背景走 FrameUBO、烘焙走 push constant）——
+// 见上面 VennSkyPush 里那段说明：两条路径的 push 额度不一样。
+vec3 vennSkyRadiance(vec3 dirIn, vec4 atmo) {
     vec3 d = normalize(dirIn);
 
     // t: 0 = 天底, 0.5 = 地平线, 1 = 天顶（与旧 vennSkyColor 的映射一致）
@@ -247,6 +324,19 @@ vec3 vennSkyRadiance(vec3 dirIn) {
     vec3 upper = mix(skyPC.horizon.rgb, skyPC.zenith.rgb,
                      smoothstep(0.50, 0.64, t));
     vec3 col = t < 0.5 ? lower : upper;
+
+    // ---------- 1b) 大气散射 ----------
+    // atmo.x = 0 时整段跳过（老场景逐像素不变）。
+    // 太阳方向的透过率要带到下面的太阳盘/光晕上，日落时一起变红。
+    vec3 sunTrans = vec3(1.0);
+    if (atmo.x > 0.001) {
+        vec3 sdA = normalize(skyPC.sunParams.xyz + vec3(0.0, 0.0, 1e-5));
+        vec3 scat = vennSkyAtmosphere(d, sdA, atmo, sunTrans);
+        // 地平线以下：散射模型在那里没有意义（空气"无限厚"），
+        // 压暗并混回地面色。
+        scat = mix(scat, skyPC.ground.rgb * 0.5, smoothstep(0.0, -0.25, d.z));
+        col = mix(col, scat, clamp(atmo.x, 0.0, 1.0));
+    }
 
     // 地平线以下再压暗一档：天空球下半部不该和地面一样亮，
     // 否则仰视时"地平线"这条线会消失
@@ -269,6 +359,9 @@ vec3 vennSkyRadiance(vec3 dirIn) {
     // 太阳颜色：暖白，再往地平线色偏一点 —— 黄昏时地平线是橙的，
     // 太阳自然跟着橙，不需要额外一个"太阳色"参数（128 字节装不下）
     vec3 sunTint = mix(vec3(1.0, 0.96, 0.88), skyPC.horizon.rgb, 0.35);
+    // 大气散射打开时，太阳盘乘上它自己那条路径的透过率 ——
+    // 低太阳角时蓝绿被吃掉，太阳自然变橙红，不需要额外参数。
+    sunTint *= sunTrans;
     float sunAmt = max(skyPC.sunParams.a, 0.0);
     col += sunTint * sunAmt * (disk * 18.0 + halo);
 

@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "name": "Door",
+  "//": "门：按键交互 → 旋转 90° 打开，再按一次关上。⚠ 刻意**不**让门自己 emit 一个自己又监听的事件：事件总线不排除发射者自己（`dispatchEvents` 遍历全场景），下一帧会再命中一次 tween —— 而「一个实体一个通道同时只有一个 tween，新来的顶掉旧的」，症状是门开到一半动画重启。所以这里 emit 的是 `door.opened` / `door.closed`（给**别人**听的），门自己只靠 interact 规则驱动。要让拉杆开门，见 door_lever 组合：拉杆 emit `door.opened` 时，给门加一条 `on event door.opened` 规则即可。",
+  "entities": [
+    {
+      "localId": "door",
+      "parent": -1,
+      "name": "Door",
+      "transform": {
+        "position": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "interactable": {
+        "shape": "capsule",
+        "radius": 1.6,
+        "halfHeight": 1.0,
+        "prompt": "ui.prompt.door",
+        "input": "Interact",
+        "state": "closed",
+        "cooldown": 0.2,
+        "rules": [
+          {
+            "on": "interact",
+            "from": "closed",
+            "to": "open",
+            "actions": [
+              { "kind": "tween", "channel": "rot", "to": [0.0, 0.0, -90.0], "sec": 0.4, "ease": "outCubic" },
+              { "kind": "emit", "name": "door.opened" },
+              { "kind": "setFlag", "key": "door_opened", "value": 1.0 }
+            ]
+          },
+          {
+            "on": "interact",
+            "from": "open",
+            "to": "closed",
+            "actions": [
+              { "kind": "tween", "channel": "rot", "to": [0.0, 0.0, 0.0], "sec": 0.4, "ease": "outCubic" },
+              { "kind": "emit", "name": "door.closed" },
+              { "kind": "setFlag", "key": "door_opened", "value": 0.0 }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

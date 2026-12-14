@@ -1,0 +1,30 @@
+{
+  "type": "material",
+  "version": 1,
+  "id": "data/tutorial_house/materials/ceiling_lamp",
+  "emissive": [
+    0.14,
+    0.14,
+    0.13
+  ],
+  "doubleSided": false,
+  "normalScale": 0.0,
+  "ao": 1.0,
+  "alphaCutoff": 0.5,
+  "alphaMode": "opaque",
+  "shadingModel": "default",
+  "baseColor": [
+    0.64,
+    0.63,
+    0.6,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.35,
+  "albedo": {
+    "kind": "file",
+    "name": "lamp_diffuser_diff",
+    "path": "textures/materials/tutorial_house/lamp_diffuser_diff.png",
+    "srgb": true
+  }
+}

@@ -99,6 +99,10 @@ struct MGCompileReport {
 
 MGCompileReport optimizeGraph(const MaterialGraph& g);
 
+// P2 opt-in：把「所有输出槽都能常量折叠」的图写回 13 个 .vmat 参数。
+// 这是 Blender 风格内联数值真正影响渲染的唯一入口；P1 默认仍只接受常量图。
+bool foldP2GraphToParams(const MaterialGraph& g, MaterialParamsView& out);
+
 void passBindOutputs(const MaterialGraph& g, MGCompileReport& r);
 void passDce(const MaterialGraph& g, MGCompileReport& r);
 void passConstantFold(const MaterialGraph& g, MGCompileReport& r);

@@ -69,6 +69,35 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # ------------------------------------------------------------
+# GNU / Clang Debug：必须带 -Og，**不能是裸 -O0**
+# ------------------------------------------------------------
+# CMake 给 GNU 的 `CMAKE_CXX_FLAGS_DEBUG` 默认只有 `-g`，也就是 -O0。
+# 在本工程里 -O0 **链接不出 Game.exe / Editor.exe**，症状极具误导性：
+#
+#   undefined reference to `typeinfo for ecs::LockedComponent'
+#   undefined reference to `vtable for ecs::ComponentPool<ecs::LockedComponent>'
+#   undefined reference to `vtable for editor::EditorApp'
+#   undefined reference to `std::vector<T>::pop_back()'
+#   relocation truncated to fit: IMAGE_REL_AMD64_ADDR32NB against `.pdata$…'
+#
+# 看起来像"缺源文件 / CMake 漏加 .cpp / 归档没被拉进来"，其实都不是：
+#   · 报错符号**在归档里根本没有定义**（`nm build/libVennEngine.a` 全是 `U`），
+#     同一个文件用 `-Og`/`-O1` 编出来就是 `R`（已定义）；
+#   · `-O0` 下 GCC 把这些 COMDAT 符号（vtable / typeinfo / 模板内联成员）
+#     只当**外部引用**发出，不落地定义 —— 没有任何 TU 会补上，链接必然失败；
+#   · 同时 -O0 不内联，每个模板/内联函数各占一组 `.text$/.pdata$/.xdata$/
+#     .debug_frame$`，单个 .obj 的段数暴涨：`SceneSerializer.cpp` 45,108 段
+#     （`-Og` 12,451 / `-O1` 4,582 / Release 2,060）。整包 682 MB 的
+#     libVennEngine.a 最终把镜像撑过 2 GB → 32 位 RVA 重定位溢出。
+#
+# `-Og` 是 GCC 专为"要调试"设计的档位（保留可单步的代码结构，只做不干扰
+# 调试的优化），段数降到 1/3.6，符号也齐了。实测 `-Og` 下上述符号全部
+# 变成已定义。**别改回 -O0**：它在这个工程里不是"慢一点"，是"链不出来"。
+if(NOT MSVC)
+    add_compile_options($<$<CONFIG:Debug>:-Og>)
+endif()
+
+# ------------------------------------------------------------
 # MSVC 全局开关
 # ------------------------------------------------------------
 # /utf-8：本工程的源文件是 UTF-8 无 BOM，注释与日志字符串里有大量中文。
@@ -632,6 +661,7 @@ set(SHADER_KEYWORDS
     # 而编出来的 .spv 与不带的版本逐字节相同。
     # 运行时由 VariantPipelines 的 spvMask 剔除，见 kKeywordStateOnly。
     VENN_OVERLAY        # bit7  覆盖带：不写深度 + 深度测试恒通过（P0-2/B）
+    VENN_LEAF_MASK      # bit8  叶卡裁切（P2）：按 uv2 的卡内坐标裁叶形
 )
 list(LENGTH SHADER_KEYWORDS KEYWORD_COUNT)
 
@@ -658,7 +688,9 @@ endfunction()
 #   那批）一份都不会生成。实测症状：60 份变成 40 份，且 configure 不报错。
 #   "none" 不在 SHADER_KEYWORDS 里，keyword_bit() 对它返回 0，正好等于
 #   "这一位不置"。
-set(GROUP_alpha none VENN_ALPHA_BLEND VENN_ALPHA_MASK)
+# 叶卡裁切（P2）进的是**这个互斥组**而不是 FEATURES_*：它本身就隐含
+# alpha 裁切，与 MASK 互斥；放进 FEATURES 会让每个模型的组合数翻倍。
+set(GROUP_alpha none VENN_ALPHA_BLEND VENN_ALPHA_MASK VENN_LEAF_MASK)
 
 # 着色模型：名字列表 + 名字→宏（"" = Default / PBR）。
 # 名字同时是 FEATURES_<name> 的后缀，所以三者必须同名。
@@ -1202,11 +1234,27 @@ function(myvk_copy_runtime_assets target)
             VERBATIM
         )
     endif()
+    # P2（2026-12-14）：交互预制件五件。⚠ 漏了这一条的症状很隐蔽：
+    #   `--selftest prefab` 会在**源目录**找到资产（开发机上碰巧能找到），
+    #   但打包/换机器就全红，而报错是"cannot open"，看起来像资产没提交。
+    #   本轮就踩了：`build-rel/bin/assets/prefabs/` 压根不存在。
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/assets/prefabs AND NOT TARGET VennPrefabsCopy)
+        add_custom_target(VennPrefabsCopy ALL
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                ${CMAKE_CURRENT_SOURCE_DIR}/assets/prefabs
+                ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets/prefabs
+            COMMENT "Copying prefabs to binary dir"
+            VERBATIM
+        )
+    endif()
     if(TARGET VennScenesCopy)
         add_dependencies(${target} VennScenesCopy)
     endif()
     if(TARGET VennScriptsCopy)
         add_dependencies(${target} VennScriptsCopy)
+    endif()
+    if(TARGET VennPrefabsCopy)
+        add_dependencies(${target} VennPrefabsCopy)
     endif()
     # C1/C2（2026-11-02）：配表（`assets/data/*.csv`）与本地化覆盖层
     # （`assets/i18n/zh.csv`）。与 scenes/scripts 同一档 —— 它们都是

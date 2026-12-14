@@ -14,6 +14,7 @@
 #include "character/MannequinSkeleton.h"  // UE5 标准骨架（35 根骨）
 #include "character/ViewRig.h"   // 眼位 / 藏身体 / 身体度量（与运行时同一份）
 #include "ecs/Components.h"
+#include "physics/CollisionWorld.h"   // setupCapsuleCollider：创建即带碰撞
 #include "scene/Camera.h"
 #include "scene/ModelInstance.h"
 #include "scene/Scene.h"
@@ -38,7 +39,7 @@ void attachRenderable(ecs::World& w, ecs::Entity e, assets::Mesh* mesh,
     ecs::MeshComponent mc;
     mc.mesh = mesh;   // params 保持 None：几何由文件决定
     w.add<ecs::MeshComponent>(e, mc);
-    w.add<ecs::MaterialComponent>(e, ecs::MaterialComponent{mat});
+    w.add<ecs::MaterialComponent>(e, ecs::MaterialComponent{mat, {}});
 }
 
 // 内置图元：几何 + 材质 + **生成参数**。
@@ -51,7 +52,7 @@ void attachPrimitive(ecs::World& w, ecs::Entity e, assets::AssetManager& am,
     mc.params = defaultPrimitiveParams(kind);
     rebuildPrimitive(am, mc);
     w.add<ecs::MeshComponent>(e, mc);
-    w.add<ecs::MaterialComponent>(e, ecs::MaterialComponent{mat});
+    w.add<ecs::MaterialComponent>(e, ecs::MaterialComponent{mat, {}});
 }
 
 // 材质用的通用调色板（够用就好，不追求美术效果）
@@ -150,6 +151,32 @@ ecs::Entity createPrimitive(scene::Scene& scene, assets::AssetManager& assets,
         }
         case PrimitiveKind::Empty:
             break;
+    }
+
+    // 2026-12-04：引擎内创建的物体**自动初始化碰撞检测**。
+    // 用户诉求："在引擎中创建的物体请自动初始化碰撞检测"。所有编辑器创建
+    // 入口（视口 Shift+A / 工具栏 GameObject / 层级树 Create）都汇聚到这里，
+    // 所以在 switch 后统一挂最省。只给有网格的图元挂 —— 灯光 / Empty 没有
+    // 几何，挂了只会得到"看不见的胶囊"。
+    // 用 Capsule 而非 ConvexHull：内置图元都是简单几何，胶囊 O(N) 扫一遍
+    // AABB 即可（QuickHull 对 1225 顶点的球要几十万次距离计算，创建卡顿），
+    // 且胶囊是 CollisionComponent 的出厂形状、编辑器可随时在 Inspector
+    // 改成 ConvexHull。挂失败（空网格）只 WARN，不影响实体创建。
+    if (const auto* mc = w.get<ecs::MeshComponent>(e)) {
+        if (mc->mesh && !w.has<ecs::CollisionComponent>(e)) {
+            ecs::CollisionComponent cc;
+            if (physics::setupCapsuleCollider(*mc->mesh, cc)) {
+                w.add<ecs::CollisionComponent>(e, cc);
+                VK_LOG_INFO("EDIT-AUTO-COLLIDER name=%s shape=capsule "
+                            "radius=%.3f halfHeight=%.3f",
+                            primitiveKindName(kind),
+                            static_cast<double>(cc.capsuleRadius),
+                            static_cast<double>(cc.capsuleHalfHeight));
+            } else {
+                VK_LOG_WARN("EDIT-AUTO-COLLIDER name=%s failed (empty mesh)",
+                            primitiveKindName(kind));
+            }
+        }
     }
     return e;
 }

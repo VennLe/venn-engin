@@ -54,6 +54,36 @@ MOUSE_LUP = 0x0004        # MOUSEEVENTF_LEFTUP
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "build", "bin")
+
+
+def _usable_exe(path):
+    """PE 魔数检查 —— "文件存在" ≠ "能用"。
+
+    ⚠ Debug 的 exe 会被**失败的链接**写成坏文件（首 2 字节全零 → WinError 1392）。
+    这不是本脚本的问题，但硬编码 `build/bin` 的脚本会全部假失败。
+    """
+    try:
+        with open(path, "rb") as f:
+            return f.read(2) == b"MZ"
+    except OSError:
+        return False
+
+
+# ⚠ 2026-12-14（P2）：加回退。`verify_interaction.py` / `verify_flags.py` 早就
+#   走 `resolve_game()` 了，这条还在硬编码 `build/bin` —— Debug 链不出来时
+#   整条用例一步都跑不了，而症状是"找不到 exe"（看起来像没构建）。
+#   ⚠ 路径是 `ROOT/build-rel/bin`（与 `build/bin` **同级**），不是
+#   `build/build-rel/bin` —— 后者是 `dirname(BIN)` 拼出来的，第一版就写错了，
+#   症状是"两个目录都不可用"而其实 build-rel 好得很。
+_REL = os.path.join(ROOT, "build-rel", "bin")
+if not (_usable_exe(os.path.join(BIN, "Editor.exe"))
+        and _usable_exe(os.path.join(BIN, "Game.exe"))):
+    if _usable_exe(os.path.join(_REL, "Editor.exe")):
+        print("[info] build/bin 的 exe 不可用 → 回退到 %s" % _REL)
+        BIN = _REL
+    else:
+        print("[警告] build/bin 与 build-rel 的 exe 都不可用")
+
 EDITOR = os.path.join(BIN, "Editor.exe")
 GAME = os.path.join(BIN, "Game.exe")
 OUT = os.path.join(os.path.dirname(ROOT), "_venn_verify", "g18")
@@ -250,9 +280,16 @@ def run_selftest():
     ok_lines = out.count("result=PASS")
     fail_lines = out.count("result=FAIL")
     check("A1 selftest 退出码 0", proc.returncode == 0, "rc=%d" % proc.returncode)
-    check("A2 36 条全过", ok_lines == 36 and fail_lines == 0,
-          "ok=%d fail=%d" % (ok_lines, fail_lines))
+    # ⚠ 2026-12-14（P2）：原来钉的是"**36** 条全过"。P2 加了交互预制件五件的
+    #   35 条（`prefab_interact_*`），条数变成 71，钉字面量会让 A2 假红。
+    #   **同一不变量是"自检全绿"**，不是"恰好 36 条" —— 条数是实现细节，
+    #   加判据本来就该让它变。所以改成"fail=0 且条数与汇总行一致"，
+    #   汇总行是自检自己打的，两边对不上才说明解析出了问题。
     m = re.search(r"PREFAB-TOTAL pass=(\d+) fail=(\d+)", out)
+    total_ok = int(m.group(1)) if m else -1
+    check("A2 自检全绿（fail=0 且条数自洽）",
+          fail_lines == 0 and ok_lines > 0 and ok_lines == total_ok,
+          "ok=%d fail=%d total=%d" % (ok_lines, fail_lines, total_ok))
     check("A3 汇总行 fail=0", m is not None and m.group(2) == "0",
           m.group(0) if m else "没有 PREFAB-TOTAL 行")
     # 负向用例真的存在（否则"解析器什么都能解析"也会全绿）
@@ -635,6 +672,84 @@ def run_gizmo_override(work, prefab_dir):
         kit.shutdown(proc, hwnd)
 
 
+# ------------------------------------------------------------------ F 组（P2 交互预制件）
+
+def run_interact_prefab(work):
+    """F 组（P2，2026-12-14）：把**仓库里的** `door` 预制件实例化进场景。
+
+    ⚠ 为什么必须单独跑一趟编辑器：A 组的 `prefab_interact_*` 只验到"资产能
+    解析 + 能实例化 + 规则表健康"，验的是**资产层**。而"作者在编辑器里摆一份
+    门进来，它真的带上了交互体、规则真的进了场景文件"是**写端**的事。
+
+    ⚠ 判据用 `PREFAB-INSTANCE`（`instantiatePrefab` 打的），**不是**
+    `SCENE-INTERACT` —— 后者是**读场景 JSON** 时打的，而 `prefab.instantiate`
+    是把预制件摆进内存场景、不走读盘，所以那一行永远不会出现（第一版就踩了，
+    症状是"交互体没建出来"而其实建出来了）。读端由 A 组的
+    `prefab_scene_roundtrip_*` 与 `verify_interaction.py` 的 B 组兜住。
+    """
+    scene_path = os.path.join(work, "f_interact.json")
+    write_json(scene_path, {
+        "version": 1,
+        "generator": "verify_prefab",
+        "camera": {"target": [0, 0, 0.5], "yaw": 1.5707963, "pitch": 0.0,
+                   "distance": 9.0},
+        "entities": [cube("Ground", (0.0, 0.0, 0.0))],
+    })
+    proc, tap, hwnd = launch(
+        scene_path,
+        "prefab.instantiate prefabs/door.vprefab.json 0 0 0;scene.save")
+    if not hwnd:
+        check("F0 编辑器窗口没出现", False)
+        return
+    try:
+        ok = wait_count(tap, "PREFAB-INSTANCE", 1, 60.0)
+        check("F1 门预制件真的被摆进场景", ok,
+              "inst=%d" % tap.count_line("PREFAB-INSTANCE"))
+        m = last_match(tap, re.compile(
+            r"PREFAB-INSTANCE path=(\S+) instance=(\d+) root=(\d+) "
+            r"members=(\d+) at=(\S+)"))
+        check("F2 摆进来 1 个成员（door 是单节点预制件）",
+              m is not None and m.group(1) == "prefabs/door.vprefab.json"
+              and m.group(4) == "1",
+              m.group(0) if m else "没有 PREFAB-INSTANCE 行")
+
+        # 存盘之后，场景文件里必须**真的有** interactable 块 —— 这是"写端写了"。
+        # 只验内存等于没验：写端漏字段是静默的，症状是"存一次盘交互就没了"。
+        time.sleep(1.2)
+        try:
+            with open(scene_path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+        except (OSError, ValueError) as e:
+            check("F3 场景文件可读", False, str(e))
+            return
+        door = find_entity(saved, "Door")
+        ia = (door or {}).get("interactable")
+        check("F3 存盘后 Door 带着 interactable 块", isinstance(ia, dict),
+              "door=%s" % ("有" if door else "无"))
+        if not isinstance(ia, dict):
+            return
+        check("F4 interactable 块带 2 条规则、状态 closed",
+              len(ia.get("rules", [])) == 2 and ia.get("state") == "closed",
+              "rules=%d state=%s" % (len(ia.get("rules", [])),
+                                     ia.get("state")))
+        # 规则里必须真的写着 tween 动作（否则这份"门"不会动）。
+        kinds = [a.get("kind") for r in ia.get("rules", [])
+                 for a in r.get("actions", [])]
+        check("F5 规则里带 tween 动作（门真的会转）", "tween" in kinds,
+              "kinds=%s" % ",".join(str(k) for k in kinds))
+
+        # 预制件标记必须在（否则改母版时这扇门不会跟着变）。
+        pl = (door or {}).get("prefab")
+        check("F6 实例带着 prefab 标记", isinstance(pl, dict),
+              "prefab=%s" % ("有" if pl else "无"))
+
+        # 实例化出来的门**不能**带死规则（范例必须干净）。
+        issues = [l for l in tap.lines if "IA-RULE-ISSUE" in l]
+        check("F7 预制件的规则表没有死规则", not issues, issues[:2])
+    finally:
+        kit.shutdown(proc, hwnd)
+
+
 # ------------------------------------------------------------------ main
 
 def main():
@@ -655,6 +770,7 @@ def main():
     run_source_edit_and_revert(work, prefab_dir)
     run_apply(work, prefab_dir)
     run_gizmo_override(work, prefab_dir)
+    run_interact_prefab(work)
 
     # 清理：只删本脚本自己造的 prefab 资产（单文件删除，不碰目录）
     for rel in ("vtest_a.vprefab.json", "vtest_c.vprefab.json"):

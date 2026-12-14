@@ -27,8 +27,50 @@ layout(location = 0) out vec4 outColor;
 
 #include "sky_model.glsl"
 
+// ---- 大气散射参数（2026-12-11）----
+// 背景 pass 不能把第 9 个 vec4 塞进 push constant：它与主前向共用
+// 同一条 set 0 绑定，push 范围必须与主前向逐字段一致（128 字节），
+// 范围一旦不同，验证层会把前向绑好的 set 0 判成"被 disturb"。
+// 所以这四个数走 FrameUBO（set 0 / binding 0，本来就绑着）。
+//
+// ⚠ 这个块必须与 render/RenderTypes.h 的 FrameUBO **逐字段对应**
+//   （std140，偏移由前面的字段决定）。它只声明到 skyAtmo —— 后面
+//   没有字段了，所以这里就是完整声明。
+layout(set = 0, binding = 0) uniform FrameUBO {
+    mat4 view;
+    mat4 proj;
+    vec4 lightDir;
+    vec4 lightColor;
+    vec4 camPos;
+    mat4 lightSpace[4];
+    vec4 cameraParams;
+    vec4 clusterDims;
+    vec4 screenSize;
+    vec4 lightParams;
+    mat4 invViewProj;
+    vec4 envParams;
+    vec4 shadowParams;
+    vec4 cascadeSplits;
+    vec4 shadowBias;
+    vec4 localShadowParams;
+    vec4 fogParams;
+    vec4 viewModeParams;
+    vec4 shadowFilter;
+    vec4 vfogParams;
+    vec4 sssParams;
+    vec4 pomParams;
+    vec4 decalParams;
+    vec4 probeParams;
+    vec4 charLightDir;
+    vec4 charLightColor;
+    vec4 giParams;
+    vec4 giGridMin;
+    vec4 giGridInv;
+    vec4 skyAtmo;
+} ubo;
+
 void main() {
     // 已经是 HDR 线性值，直接写进 HDR 目标，交给后处理做 tonemap。
     // 不做 clamp —— 太阳盘亮度 > 1 正是 bloom 的来源。
-    outColor = vec4(vennSkyRadiance(vDir), 1.0);
+    outColor = vec4(vennSkyRadiance(vDir, ubo.skyAtmo), 1.0);
 }

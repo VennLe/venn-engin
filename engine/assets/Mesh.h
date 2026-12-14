@@ -80,9 +80,9 @@ struct Vertex {
     //
     // ⚠ 这个集合**不是**"结构体有几个通道"，而是"顶点着色器读哪几个
     //   location"，而且它**不是连续前缀**：
-    //     pbr.vert  读 0..5（pos/normal/uv/joints/weights/color）+ 7/8（morph）
-    //               + 9（tangent，A4 各向异性头发起才有人读）
-    //     —— 只剩 6（uv2）无人读
+    //     pbr.vert  读 0..5（pos/normal/uv/joints/weights/color）+ 6（uv2，P2
+    //               叶卡的卡内坐标）+ 7/8（morph）+ 9（tangent，A4 各向异性
+    //               头发起才有人读）
     //   多喂一条没被消费的属性，校验层会报
     //       VUID-VkGraphicsPipelineCreateInfo-Input-07904
     //   而**少**喂一条被消费的是未定义行为（读到的全是 0，
@@ -91,14 +91,15 @@ struct Vertex {
     //   所以属性表按 location **挑着给**，不能再用"前 N 条"。
     //   加新通道时只有两处要改：这张表 + 顶点着色器的 location 声明。
     static std::vector<VkVertexInputAttributeDescription> attributeDescriptions() {
-        return attributesFor({0, 1, 2, 3, 4, 5, 7, 8, 9});
+        return attributesFor({0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
     }
 
     // 阴影管线（shadow.vert / CSM 与局部光源共用一个着色器）。
-    // 它不读顶点色，但读 morph —— 影子必须跟着表情走，否则脸在笑、
-    // 影子还是静止的（见 §15.5）。
+    // 它读顶点色（**只为风场的锚定度**，2026-12-11）与 morph ——
+    // 影子必须跟着表情和树一起动，否则脸在笑、影子还是静止的（§15.5），
+    // 或者树在摆、影子纹丝不动（2026-12-11）。
     static std::vector<VkVertexInputAttributeDescription> attributeDescriptionsShadow() {
-        return attributesFor({0, 1, 2, 3, 4, 7, 8});
+        return attributesFor({0, 1, 2, 3, 4, 5, 7, 8});
     }
 
     // 连续前缀版（0..count-1）。只给"真的只读前几条"的管线用：
@@ -146,7 +147,11 @@ static_assert(offsetof(MorphDelta, vertex) == 28, "MorphDelta.vertex 偏移");
 // 也依赖同一套东西。
 // ============================================================
 struct MeshSource {
-    enum class Kind { Unknown, Builtin, OBJ, GLTF, FBX };
+    // Runtime（2026-11-25）：编辑器里就地生成的网格（Ctrl+J 合并、网格
+    // 编辑工具染色等），没有磁盘来源，但**有 AssetManager 缓存键**。
+    // 场景 JSON 存这个键，读回时按 findMesh() 找回同一份 GPU 网格 ——
+    // 这样「合并完按 Ctrl+Z」能把几何还原，而不是变成一个空实体。
+    enum class Kind { Unknown, Builtin, OBJ, GLTF, FBX, Runtime };
 
     Kind kind = Kind::Unknown;
     std::string shape;         // Builtin: "cube" / "plane" / "sphere"
@@ -160,6 +165,12 @@ struct MeshSource {
     // 否则读回来的模型和存下去的不是一个东西。
     int segments = 0;
     int rings = 0;
+    // Builtin 的随机种子（目前只有 rock 用）。0 = 生成器默认值。
+    //
+    // ⚠ 漏存它的后果很隐蔽：石头存盘再打开会**换一块形状**（seed 归 0），
+    //   而日志一条错都没有 —— 与 segments/rings 同一类"读回来的不是存下去
+    //   的那个东西"的问题。
+    int seed = 0;
     std::string path;          // OBJ / GLTF 的文件路径
     // 缓存键：
     //   Builtin / OBJ → 网格自身的 AssetManager 键
@@ -350,19 +361,61 @@ std::vector<uint32_t> makeCylinderIndices(int segments = 48);
 //   错位（顶点够、索引指到别的叶片上，画出来是一团乱线）。合成一个函数
 //   之后这类错位在结构上不可能发生。
 // ------------------------------------------------------------
+// ------------------------------------------------------------
+// 2026-12-11：植被 / 岩石接入 LOD 链（P1）
+// ------------------------------------------------------------
+// 植被是"规模层"里最大的受益者：撒几百上千株时，同一份高模被画上千遍。
+// `buildBuiltinLods` 之前只认 sphere / cylinder，植被落到 `else break`
+// 分支 → 链停在 1 级 → **撒多少株都是满细节**。
+//
+// 这里给五个生成函数加一个 `FoliageLod` 参数：同一套形状参数按级减面
+// **重新生成**（不是顶点聚类减面）—— 拓扑干净、UV 连续、叶卡不会被
+// 聚成碎片，是"真低模"。默认 `FoliageLod{}` = 满细节，**逐字节等于
+// 改动前的输出**，所以既有场景与验证判据不受影响。
+//
+// ⚠ 为什么不用通用的 `decimateClustered`：那是对**导入网格**的兜底
+//   （顶点聚类会把一格里的顶点合并）。植被是"薄片 + 噪声球团"，
+//   聚类会把叶片压成碎片、把 UV 平均掉 —— 与角色脸变白板是同一类问题。
+//   重生成没有这些副作用，代价只是多一份代码。
+struct FoliageLod {
+    // LOD 级：0 = 满细节；1..3 逐级减面（与 assets/Lod.h 的 kMaxLodLevels 对应）。
+    int level = 0;
+
+    // ---- 风场锚定度的高度范围（见 FoliageMesh.cpp 的 writeWindAnchor）----
+    // 锚定度 = 顶点色 alpha，是**高度的函数**：同一种植被在 LOD0 与 LOD2
+    // 必须用**同一条曲线**，否则同一个高度在两级拿到不同的位移权重 ——
+    // 症状是"镜头一拉远，树的风摆幅度跳一下，影子跟着跳"。
+    //
+    // 而抽稀后的几何**高度范围会变**（最高的那片叶子可能正好被丢掉），
+    // 所以范围不能由各自的顶点现算，必须由调用方（buildBuiltinLods）从
+    // **LOD0 网格**量出来传进来。
+    //
+    // 留成 `topZ <= rootZ` 表示"从自己的顶点现算"—— 只有 LOD0 该走这条。
+    float anchorRootZ = 0.0f;
+    float anchorTopZ = 0.0f;
+};
+
 void buildGrassMesh(float size, std::vector<Vertex>& verts,
-                    std::vector<uint32_t>& idx);
+                    std::vector<uint32_t>& idx,
+                    const FoliageLod& lod = FoliageLod{});
 void buildFlowerMesh(float size, std::vector<Vertex>& verts,
-                     std::vector<uint32_t>& idx);
+                     std::vector<uint32_t>& idx,
+                     const FoliageLod& lod = FoliageLod{});
 void buildBushMesh(float size, std::vector<Vertex>& verts,
-                   std::vector<uint32_t>& idx);
+                   std::vector<uint32_t>& idx,
+                   const FoliageLod& lod = FoliageLod{});
 void buildTreeMesh(float size, std::vector<Vertex>& verts,
-                   std::vector<uint32_t>& idx);
+                   std::vector<uint32_t>& idx,
+                   const FoliageLod& lod = FoliageLod{});
 // 石头：低面数、顶点随机位移、**逐面法线**（平面着色）的球。
 // 为什么要单独一份而不是压扁的 sphere：光滑球压扁之后仍然处处是圆滑的
 // 高光，一堆摆在一起像"塑料蛋"；平面着色 + 位移才有岩块的棱。
 void buildRockMesh(float size, int seed, std::vector<Vertex>& verts,
-                   std::vector<uint32_t>& idx);
+                   std::vector<uint32_t>& idx,
+                   const FoliageLod& lod = FoliageLod{});
 
+// 纯 CPU 自检：逐级省面 ≥15%、锚定度跨级一致、岩石恒钉死、生成确定性。
+// 挂进 `--selftest=hairfur`（见 editor/main.cpp）。返回失败条数。
+int runFoliageLodSelfTest();
 
 } // namespace assets

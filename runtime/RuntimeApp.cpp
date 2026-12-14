@@ -7,6 +7,7 @@
 #include "nav/NavSerialize.h"   // C8：`.vnav.json` 读写
 #include "assets/Model.h"
 #include "animation/TransformClip.h"   // C5：实体 TRS 轨道的运行时消费者
+#include "animation/AnimSwitch.h"      // P0-5：脚本 playAnim 的引擎侧实现（两宿主共用）
 #include "animation/ExpressionDriver.h" // B6：表情预设 + 眨眼/口型驱动
 #include "character/MannequinSkeleton.h"  // UE5 标准骨架（35 根骨）
 #include "character/ViewRig.h"   // 第一/第三人称的装配与相机口径（唯一一份）
@@ -25,10 +26,12 @@
 #include "scene/CameraMove.h"   // 镜头光学换算（fStop→光圈 / 快门角→模糊）
 #include "scene/CameraSystem.h"
 #include "scene/ModelInstance.h"
+#include "scene/SpawnModel.h"    // P0-5：脚本 spawn 的引擎侧实现（两宿主共用）
 #include "scene/Scene.h"
 #include "scene/SaveSlot.h"
 #include "scene/SceneSerializer.h"
 #include "script/ScriptEngine.h"
+#include "script/HostCaps.h"      // P0-5：宿主能力矩阵
 #include "script/ScriptRuntime.h"
 #include "sequence/SequencerSystem.h"
 #include "fx/AnimEventRouter.h"   // P1：动画事件 → 特效（与编辑器同一份路由）
@@ -68,72 +71,10 @@ namespace {
 //   跳变（B 组那次用户原话是"机械、僵硬"）。0.2 s 是"看得出在过渡、
 //   又不拖沓"的档位，与 AnimController 的默认淡入同量级。
 bool switchAnimClip(scene::Scene& scene, ecs::Entity e, const std::string& clip) {
-    ecs::World& w = scene.world();
-    auto* sk = w.get<ecs::SkinnedMeshComponent>(e);
-    auto* an = w.get<ecs::AnimatorComponent>(e);
-    // ⚠ 三种失败必须分开报。"没有 Animator / 没有骨架 / 没有这段 clip"
-    //   合并成一句话的后果是：开发者拼错一个 clip 名，看到的提示是
-    //   "has no Animator component"，于是去查组件挂没挂 —— 方向从一开始
-    //   就错了。可用 clip 列表直接打出来，拼错这件事一秒就能发现。
-    if (!sk || !an) {
-        VK_LOG_WARN("RUNTIME-SWITCH-ANIM-MISS entity=%u clip=%s "
-                    "reason=no-animator (needs SkinnedMesh + Animator)",
-                    static_cast<unsigned>(e.id), clip.c_str());
-        return false;
-    }
-    if (!sk->model || !sk->model->skeleton) {
-        VK_LOG_WARN("RUNTIME-SWITCH-ANIM-MISS entity=%u clip=%s "
-                    "reason=no-skeleton",
-                    static_cast<unsigned>(e.id), clip.c_str());
-        return false;
-    }
-    if (clip.empty()) {
-        VK_LOG_WARN("RUNTIME-SWITCH-ANIM-MISS entity=%u clip=<empty> "
-                    "reason=empty-clip",
-                    static_cast<unsigned>(e.id));
-        return false;
-    }
-
-    const assets::Skeleton& skel = *sk->model->skeleton;
-    // 骨架里没有这段 clip 就不切 —— 切了会让采样回落到 rest pose（T-pose），
-    // 而"角色突然摆成 T 字"看起来像渲染 bug，实际是名字拼错了。
-    if (!skel.findClip(clip)) {
-        std::string avail;
-        for (const auto& c : skel.clips) {
-            if (!avail.empty()) avail += "|";
-            avail += c.name;
-        }
-        VK_LOG_WARN("RUNTIME-SWITCH-ANIM-MISS entity=%u clip=%s "
-                    "reason=no-such-clip available=[%s]",
-                    static_cast<unsigned>(e.id), clip.c_str(), avail.c_str());
-        return false;
-    }
-
-    if (!sk->clipName.empty() && sk->clipName != clip) {
-        sk->fadeFromClip = sk->clipName;
-        sk->fadeFromTime = sk->time;
-        sk->fadeDur = 0.2f;
-        sk->fadeT = 0.0f;
-    }
-    const std::string from = sk->clipName;
-    sk->clipName = clip;
-    sk->time = 0.0f;
-    sk->playing = true;
-
-    an->defaultClip = clip;
-    // 标成"已经补过"：否则下一次 AnimatorSystem 会拿 defaultClip 再覆盖一遍
-    // （值相同、无害，但会在切到别的 clip 后又把它改回去）。
-    an->appliedDefaultClip = true;
-    an->time = 0.0f;
-    an->playing = true;
-
-    // 锚点：**这一行是"脚本说切、宿主真切了"的唯一直接证据**。
-    // 没有它，端到端只能看到 `ANIM-FADE`（那是采样层的反应，切错对象时
-    // 一样可能出现）—— 而 `playAnim` 最典型的失败模式正是"改了个没人读
-    // 的字段，日志全绿、画面不动"。
-    VK_LOG_INFO("RUNTIME-SWITCH-ANIM entity=%u from=[%s] to=%s",
-                static_cast<unsigned>(e.id), from.c_str(), clip.c_str());
-    return true;
+    // P0-5：实现提到引擎 `animation::playAnimOnEntity`（编辑器 Play 也要
+    // `playAnim`，抄一份的代价是"编辑器里切动画正常、出包后不动"）。
+    // 日志前缀仍是 "RUNTIME"，既有 `RUNTIME-SWITCH-ANIM` 锚点逐字不变。
+    return animation::playAnimOnEntity(scene, e, clip, "RUNTIME");
 }
 
 // ============================================================
@@ -830,6 +771,7 @@ void RuntimeApp::onInit() {
     anim::syncExpressionPlayState(activeScene().world(), false);
     buildPhysics();
     preloadScripts();
+    preloadBehaviorTrees();   // P0-2：场景里引用到的 `.vbt` 全部读进来
 
     // ---- 出生点（GameStart，2026-10-21 第八轮）----
     // 模板场景现在是"空场景"（只有地形 + 出生点），玩家由这里生成 ——
@@ -1535,7 +1477,8 @@ void RuntimeApp::applyPendingSceneSwitch() {
 
     // ⑤ 与 `onInit` 同一套重建：物理 → 脚本 → 出生点 → 玩家接管。
     buildPhysics();
-    preloadScripts();   // 内部先 `clear()`，所以旧实例不会带着旧实体活着
+    preloadScripts();
+    preloadBehaviorTrees();   // P0-2：场景里引用到的 `.vbt` 全部读进来   // 内部先 `clear()`，所以旧实例不会带着旧实体活着
     spawnPlayerFromGameStart(activeScene(), assets(), m_cfg.player,
                              m_binding.world ? m_binding.world->heightfield()
                                              : nullptr);
@@ -1543,6 +1486,18 @@ void RuntimeApp::applyPendingSceneSwitch() {
     // （兜底范围以玩家为中心）、在 `attach` **之前**（attach 要 heightfield，
     // 顺序不能倒）。
     setupNav();
+    // P0-2：换场景后旧的行为树运行态必须清 —— 实体 id 换了之后，沿用旧
+    // `Agent` 会让新实体继承上一个场景的冷却 / 记忆 / 叶子私有数据，
+    // 而症状是"新关卡的敌人一出生就在冷却中"。
+    m_ai.reset();
+    // P0-3：换场景后清判定框运行态。⚠ **不清组件里的冷却与判定框规格** ——
+    // 那是内容与这一局的进度，由场景文件管；这里只清"激活时刻 / 去重表"
+    // 这种跟着旧实体 id 走的运行态（不清的话新场景的实体 id 撞上旧的会
+    // "一出生就在冷却中 / 这一刀已经被打过了"）。
+    m_rt.reset();
+    // P0-4：换场景后清交互运行态（占用表 / 事件队列 / 告警去重）。
+    // ⚠ **不清组件里的状态与规则** —— 那是内容与这一局的进度。
+    m_ia.reset();
     m_player = std::make_unique<PlayerController>(m_input);
     const bool attached =
         m_player->attach(activeScene(), m_binding.world.get());
@@ -1570,96 +1525,26 @@ void RuntimeApp::applyPendingSceneSwitch() {
 
 ecs::Entity RuntimeApp::spawnModelEntity(const std::string& relPath,
                                          glm::vec3 pos) {
-    if (relPath.empty()) {
-        VK_LOG_WARN("RUNTIME-SPAWN-FAIL reason=empty-path");
-        return ecs::Entity{};
-    }
-    const std::string resolved = assets::resolveAssetPath(relPath);
-    try {
-        // ---- .obj：单网格（与编辑器拖放同一条分派）----
-        if (assets::isObjPath(relPath)) {
-            assets::Mesh* mesh = assets().loadModel(resolved, relPath);
-            if (!mesh || !mesh->valid()) {
-                VK_LOG_WARN("RUNTIME-SPAWN-FAIL path=%s reason=mesh-load",
-                            relPath.c_str());
-                return ecs::Entity{};
-            }
-            const ecs::Entity e = activeScene().createObject(relPath);
-            ecs::World& w = activeScene().world();
-            if (auto* t = w.get<ecs::TransformComponent>(e)) t->position = pos;
-            ecs::MeshComponent mc;
-            mc.mesh = mesh;   // params 留 None：几何由文件决定
-            w.add<ecs::MeshComponent>(e, mc);
-            // ⚠ OBJ 不带材质（格式里就没有）。不给的话渲染层拿到的是空
-            //   MaterialComponent —— 那等于**看不见**。这里给一块中性灰，
-            //   与编辑器 `paletteMaterial(..., "editor_obj_default")` 同一个
-            //   意思（同一个资产名，两边颜色不会漂）。
-            uint8_t c[4] = {190, 190, 195, 255};
-            assets::Material* mat = assets().makeMaterial(
-                "editor_obj_default", assets().solid("editor_obj_default_tex", c),
-                glm::vec4(1.0f), 0.6f, 0.0f);
-            w.add<ecs::MaterialComponent>(e, ecs::MaterialComponent{mat});
-            VK_LOG_INFO("RUNTIME-SPAWN entity=%u path=%s pos=(%.2f,%.2f,%.2f) "
-                        "skinned=0",
-                        e.id, relPath.c_str(), static_cast<double>(pos.x),
-                        static_cast<double>(pos.y), static_cast<double>(pos.z));
-            return e;
-        }
+    // P0-5：实现提到引擎 `scene::spawnModelEntity`（编辑器 Play 也要刷东西，
+    // 抄一份必然漂移）。日志前缀仍是 "RUNTIME"，既有 `RUNTIME-SPAWN` 锚点
+    // 与 `tools/verify_world_api.py` 的判据逐字不变。
+    return scene::spawnModelEntity(activeScene(), assets(), relPath, pos, "RUNTIME");
+}
 
-        // ---- 其余按 FBX / glTF 分派（两者都产出 Model + SubMesh）----
-        assets::Model* model = assets::isFbxPath(relPath)
-                                   ? assets().loadFBX(resolved, relPath)
-                                   : assets().loadGLTF(resolved, relPath);
-        if (!model || !model->valid()) {
-            VK_LOG_WARN("RUNTIME-SPAWN-FAIL path=%s reason=model-load",
-                        relPath.c_str());
-            return ecs::Entity{};
-        }
-        scene::ModelInstanceOptions opt;
-        opt.subNameSuffix = "_spawn";
-        opt.position = pos;
-        // 实体名取文件名主干（`models/slime.vmesh` → `slime`），而不是整条
-        // 路径：Hierarchy / 日志里出现 `models/slime.vmesh` 这种名字没法看。
-        // ⚠ 不做**唯一化**（编辑器那边有 `uniqueRootName`）：刷十只史莱姆
-        //   就该叫十次 `slime`，玩家在场景里本来就是这么理解的。
-        {
-            std::string stem = relPath;
-            const size_t slash = stem.find_last_of("/\\");
-            if (slash != std::string::npos) stem = stem.substr(slash + 1);
-            const size_t dot = stem.find_last_of('.');
-            if (dot != std::string::npos) stem = stem.substr(0, dot);
-            opt.rootName = stem.empty() ? std::string("Spawned") : stem;
-        }
-        opt.autoPlay = true;
-        opt.sourcePath = relPath;    // 打开 MODEL-INSTANCE 锚点
-        // ⚠ `dropToGround` **关着**：spawn 的位置是**调用方给的世界坐标**，
-        //   不是"请把脚放地上"。刷一个悬空的宝箱是正常需求，自动落地会
-        //   让"我在天上刷了一只鸟"变成"地上多了一只鸟"。
-        const scene::ModelInstanceResult inst =
-            scene::instantiateModel(activeScene(), model, opt);
-        if (!inst.root.valid()) {
-            VK_LOG_WARN("RUNTIME-SPAWN-FAIL path=%s reason=instantiate",
-                        relPath.c_str());
-            return ecs::Entity{};
-        }
-        VK_LOG_INFO("RUNTIME-SPAWN entity=%u path=%s pos=(%.2f,%.2f,%.2f) "
-                    "skinned=%d joints=%d meshes=%zu",
-                    inst.root.id, relPath.c_str(), static_cast<double>(pos.x),
-                    static_cast<double>(pos.y), static_cast<double>(pos.z),
-                    inst.skinned ? 1 : 0, inst.joints, inst.entities.size());
-        return inst.root;
-    } catch (const std::exception& ex) {
-        // 加载器会抛（坏文件 / 不支持的版本）。这一层必须兜住：脚本的
-        // 一条 `spawn()` 不该把整局游戏带走。
-        VK_LOG_WARN("RUNTIME-SPAWN-FAIL path=%s reason=exception what=%s",
-                    relPath.c_str(), ex.what());
-        return ecs::Entity{};
-    }
+bool RuntimeApp::syncBodyFromScene(ecs::Entity e) {
+    if (!m_binding.world) return false;   // 场景关了物理：没有刚体可同步
+    return physics::syncBodyFromScene(activeScene(), *m_binding.world,
+                                      m_binding.entityToBody, e, m_bodySynced,
+                                      m_bodyStaticWarned);
 }
 
 void RuntimeApp::buildPhysics() {    // 与编辑器**同一份**绑定逻辑（engine/physics/ScenePhysics.cpp）——
     // 这是"编辑器里调好的手感，出包一样"的结构保证。
     m_binding = physics::buildSceneWorld(activeScene());
+    // 新世界 = 新刚体：去重集合必须清空，否则换了场景之后同一个实体 id
+    // 不会再打 `PHYS-BODY-SYNC` / `PHYS-STATIC-MOVED`（验收锚点会凭空消失）。
+    m_bodySynced.clear();
+    m_bodyStaticWarned.clear();
     if (!m_binding.enabled) {
         VK_LOG_INFO("GAME-PHYS disabled by scene settings");
         return;
@@ -1754,6 +1639,173 @@ void RuntimeApp::setupNav() {
     }
     m_nav.setGrid(std::move(g));
     VK_LOG_INFO("GAME-NAV source=bake walk=%d %s", st.walk, nav::bakeSummary(st).c_str());
+}
+
+// ---------------------------------------------------------------- P0-2 行为树
+//
+// 决策层。`NavSystem` 头注释写着「它**不**做决策：打谁、什么时候去、去哪，
+// 全部由脚本 / 行为树 / 关卡作者设的 `goal` 决定」—— 这里就是那个决策层。
+
+void RuntimeApp::preloadBehaviorTrees() {
+    // 扫场景里所有 `BehaviorTreeComponent`，把引用到的 `.vbt` 读进来。
+    // ⚠ 只读**场景里真的引用了**的树，不是把 `ai/` 目录整个扫一遍 ——
+    //   后者会让"删掉一棵树"之后仍然加载它，而症状是"改了行为但没生效"。
+    std::vector<std::string> paths;
+    activeScene().world().each<ecs::BehaviorTreeComponent>(
+        [&](ecs::Entity, ecs::BehaviorTreeComponent& c) {
+            if (c.treePath.empty()) return;
+            for (const std::string& p : paths) {
+                if (p == c.treePath) return;
+            }
+            paths.push_back(c.treePath);
+        });
+
+    int loaded = 0;
+    int failed = 0;
+    for (const std::string& rel : paths) {
+        if (m_ai.treeLoaded(rel)) {
+            ++loaded;
+            continue;
+        }
+        const std::string resolved = assets::resolveAssetPath(rel);
+        std::ifstream in(resolved, std::ios::binary);
+        if (!in) {
+            // ⚠ 读不到要**报错**：静默忽略的症状是"敌人站着不动，日志一行
+            //   都没有"（与 `warnUnsupportedScript` 同一条纪律）。
+            VK_LOG_WARN("GAME-AI path=%s resolved=%s status=read-failed", rel.c_str(),
+                        resolved.c_str());
+            ++failed;
+            continue;
+        }
+        std::string text((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+        std::string err;
+        if (m_ai.loadTree(rel, text, &err)) {
+            ++loaded;
+        } else {
+            ++failed;
+            VK_LOG_WARN("GAME-AI path=%s status=invalid err=%s", rel.c_str(), err.c_str());
+        }
+    }
+    VK_LOG_INFO("GAME-AI preload trees=%zu loaded=%d failed=%d", paths.size(), loaded,
+                failed);
+}
+
+void RuntimeApp::tickAi(float dt) {
+    // 依赖按需接：没有 nav / physics / 脚本时对应动作静默无效（不是崩）。
+    m_ai.setNav(&m_nav);
+    m_ai.setScripts(m_scriptRuntime.get());
+    m_ai.setGameplay(&m_gameplay);
+    m_ai.setRandom(&m_gameplay.streams());
+    if (m_binding.world) m_ai.setPhysics(m_binding.world.get());
+
+    m_ai.tick(activeScene(), dt, time().frameCount());
+
+    // 遥测：每帧一行会把日志刷爆，只在"这一帧有 AI 真的 tick 了"且跨过 1 秒
+    // 时打（与 `tickNav` 同一条节流）。
+    //
+    // ⚠ `stats()` 是**每帧重置**的，而感知按 `senseInterval`（默认 0.1s）节流：
+    //   60fps 下约 5/6 的帧 `sensed=0`。1 秒打一行、采到的却是任意一帧，
+    //   "感知跑没跑 / 看得见吗"就成了掷骰子 —— 所以同时给一份**窗口累计**
+    //   （win*）。判据必须读 win*，读每帧值等于在赌采样点。
+    static float acc = 0.0f;
+    static int wTicks = 0, wSensed = 0, wVisible = 0, wScript = 0;
+    acc += dt;
+    const scene::AiStats& s = m_ai.stats();
+    wTicks += s.ticked;
+    wSensed += s.sensed;
+    wVisible += s.visible;
+    wScript += s.scriptCalls;
+    if (acc >= 1.0f) {
+        acc = 0.0f;
+        if (s.agents > 0) {
+            VK_LOG_INFO("GAME-AI tick agents=%d ticked=%d sensed=%d visible=%d "
+                        "scriptCalls=%d navReq=%llu winTicks=%d winSensed=%d "
+                        "winVisible=%d winScriptCalls=%d",
+                        s.agents, s.ticked, s.sensed, s.visible, s.scriptCalls,
+                        static_cast<unsigned long long>(s.navRequests),
+                        wTicks, wSensed, wVisible, wScript);
+        }
+        wTicks = wSensed = wVisible = wScript = 0;
+    }
+}
+
+void RuntimeApp::tickRealtime(float dt) {
+    scene::Scene* s = &activeScene();
+    m_rt.attach(s);
+    // 数值与敌我归 `m_gameplay`（`gp()` 负责换场景时 attach + 重建队列）。
+    m_rt.setGameplay(&gp());
+    m_rt.tick(dt);
+
+    // 遥测：与 `tickAi` 同一条节流（1 秒一行）+ **窗口累计**。
+    // ⚠ `stats()` 的每帧值不能当判据：判定框按帧推进，1 秒才打一行采到的
+    //   是任意一帧。判据读 `win*`（`RealtimeRuntime` 自己在累，不在这里清）。
+    static float acc = 0.0f;
+    acc += dt;
+    if (acc >= 1.0f) {
+        acc = 0.0f;
+        const scene::RealtimeStats& st = m_rt.stats();
+        if (st.units > 0 || st.winTicks > 1) {
+            VK_LOG_INFO("GAME-RT tick units=%d ticked=%d cd=%d hits=%d "
+                        "overlaps=%d noGameplay=%d winTicks=%llu winHits=%llu "
+                        "winOverlaps=%llu winCd=%llu winNoGp=%llu winInvuln=%llu",
+                        st.units, st.ticked, st.cooldownsDone, st.hits,
+                        st.overlaps, st.noGameplay,
+                        static_cast<unsigned long long>(st.winTicks),
+                        static_cast<unsigned long long>(st.winHits),
+                        static_cast<unsigned long long>(st.winOverlaps),
+                        static_cast<unsigned long long>(st.winCooldowns),
+                        static_cast<unsigned long long>(st.winNoGameplay),
+                        static_cast<unsigned long long>(st.winInvuln));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 交互（P0-4）
+
+void RuntimeApp::tickInteraction(float dt) {
+    m_ia.attach(&activeScene());
+    m_ia.setGameplay(&gp());
+    m_ia.setScripts(m_scriptRuntime.get());
+    // 旗标：读 / 写都接同一张表（`m_flags`），writer 记"交互"——
+    // 旗标面板上"谁写的"那一列只能靠写入那一刻的信息。
+    m_ia.setFlagSink([this](const std::string& n) { return m_flags.get(n); },
+                     [this](const std::string& n, double v) {
+                         m_flags.set(n, v, "interaction");
+                         return true;
+                     });
+    m_ia.setPlayerSink([this]() {
+        return m_player ? m_player->entity() : ecs::Entity{};
+    });
+    // ⚠ 传的是**动作名**（InputMap 的 "Interact"），不是键码。
+    m_ia.setInputSink([this](const std::string& a) { return m_input.wasPressed(a); });
+    // P0-5：tween 写完局部变换后同一帧把刚体摆过去（与脚本的
+    // `act.syncBodyFromScene` 是**同一个**实现，不是第二份）。
+    m_ia.setBodySink([this](ecs::Entity e) { return syncBodyFromScene(e); });
+    // 提示：目前没有 HUD 提示槽，所以只在**变化时**打一行日志（不刷屏）。
+    // ⚠ 这是"能力存在但表现未接"的诚实记账 —— 面板 / HUD 接上之前，
+    //   玩家看不到"按 E 开门"，但日志能证明链路是通的。
+    m_ia.setPromptSink([this](ecs::Entity e, const std::string& key) {
+        static std::string lastKey;
+        static unsigned lastId = 0xFFFFFFFFu;
+        if (key == lastKey && e.id == lastId) return;
+        lastKey = key;
+        lastId = e.id;
+        VK_LOG_INFO("GAME-IA-PROMPT entity=%u key=%s", static_cast<unsigned>(e.id),
+                    key.c_str());
+    });
+    m_ia.tick(dt);
+
+    // 遥测：与 `tickRealtime` 同一条节流（1 秒一行）+ **窗口累计**。
+    static float acc = 0.0f;
+    acc += dt;
+    if (acc >= 1.0f) {
+        acc = 0.0f;
+        const scene::InteractionStats& st = m_ia.stats();
+        if (st.units > 0 || st.winTicks > 1) {
+            VK_LOG_INFO("GAME-IA %s", m_ia.stateLine().c_str());
+        }
+    }
 }
 
 void RuntimeApp::tickNav(float dt) {
@@ -2523,6 +2575,12 @@ void RuntimeApp::simulate(float dt) {
     // ⚠ 与 `m_animator` 顺序无关（一个动 joints、一个动 TRS，字段不重叠）。
     anim::tickTransformClips(activeScene(), dt);
 
+    // ---- 行为树（P0-2）----
+    // ⚠ 必须排在 `tickNav` **之前**：行为树这一帧设的 `goal` 要被同一帧的
+    //   nav 推进。排在之后 = 代理永远晚一帧，追玩家时看得出"跟着影子走"。
+    //   （与 tickNav 自己"必须排在物理之前"是同一条理由。）
+    tickAi(dt);
+
     // ---- 导航代理（C8）----
     // ⚠ 必须排在**物理之前**：无胶囊的代理直接写 Transform（物理的
     //   `syncKinematicFromScene` 会读它），有胶囊的代理写的是**期望速度**
@@ -2551,6 +2609,18 @@ void RuntimeApp::simulate(float dt) {
                                   m_binding.entityToBody);
         pumpContactEvents();
     }
+
+    // ---- 实时玩法（P0-3）----
+    // ⚠ 排在**物理之后**：判定框要用这一帧写回之后的最终位置。
+    // ⚠ 也排在**脚本之后**（脚本在 `runScripts` 里跑的，远在前面）：脚本调的
+    //   `hitStart` 要在这一帧就生效 —— `RealtimeRuntime` 先判定再推进
+    //   `elapsed`，就是为了这个。
+    //   ⚠ 物理块外面也要跑（`m_binding.world` 为空时没有物理，但冷却与
+    //   判定框不该因此停摆）。
+    tickRealtime(dt);
+    // ---- 交互（P0-4）----
+    // 排在实时之后：角色这一帧的最终位置已经写回，占用差分要用它。
+    tickInteraction(dt);
 
     if (m_playerDumpEvery > 0 &&
         (m_simFrames % static_cast<std::uint64_t>(m_playerDumpEvery)) == 0u &&
@@ -2907,6 +2977,11 @@ void RuntimeApp::installScriptServices() {
     svc.act.held = [this](const std::string& a) { return m_input.isHeld(a); };
     svc.act.released = [this](const std::string& a) { return m_input.wasReleased(a); };
     svc.act.axis = [this](const std::string& a) { return m_input.axis(a); };
+    // P0-5：脚本改了实体变换 → 同一帧把刚体摆过去（动态体否则会被写回、
+    // 静态体否则永远不动 —— "门板转开了，看不见的墙还在"）。
+    svc.act.syncBodyFromScene = [this](ecs::Entity e) {
+        return syncBodyFromScene(e);
+    };
 
     // ---- 演出（C6 导演 API）----
     //
@@ -3041,6 +3116,96 @@ void RuntimeApp::installScriptServices() {
         return rt.lastDotCount();
     };
 
+    // ---- 阵营五件（P0-1，2026-12-14）----
+    //
+    // 与编辑器同一套语义（见 EditorApp 的同一段），唯一差别是这一侧用的是
+    // **运行时的**那一份 `m_gameplay`。
+    svc.act.getTeam = [this](ecs::Entity e) { return gp().teamOf(e, 0); };
+    svc.act.setTeam = [this](ecs::Entity e, int team) -> bool {
+        scene::GameplayRuntime& rt = gp();
+        if (!rt.scene()) return false;
+        ecs::GameplayComponent* c =
+            rt.scene()->world().get<ecs::GameplayComponent>(e);
+        // 没有玩法组件 → 什么都不做（不凭空 add 一个不完整的玩法单位）。
+        if (!c) return false;
+        c->team = team;
+        return true;
+    };
+    svc.act.isEnemy = [this](ecs::Entity a, ecs::Entity b) {
+        return gp().isEnemyOf(a, b);
+    };
+    svc.act.enemyCount = [this](ecs::Entity e) {
+        return static_cast<int>(gp().enemiesOf(e).size());
+    };
+    svc.act.enemiesOf = [this](ecs::Entity e) { return gp().enemiesOf(e); };
+
+    // ---- 实时五件（P0-3，2026-12-14）----
+    //
+    // 全部委托给 `m_rt`（判定框 / 冷却的权威）。⚠ `m_rt` 只在 `tickRealtime`
+    // 里 attach 场景 —— 脚本可能在 tick 之前跑（`hitStart` 要在这一帧生效），
+    // 所以这里**每次调用都重新 attach**，否则第一次调用会撞上"还没接场景"。
+    svc.act.cooldownStart = [this](ecs::Entity e, const std::string& id, float sec) {
+        m_rt.attach(&activeScene());
+        return m_rt.cooldownStart(e, id, sec);
+    };
+    svc.act.cooldownReady = [this](ecs::Entity e, const std::string& id) {
+        m_rt.attach(&activeScene());
+        return m_rt.cooldownReady(e, id);
+    };
+    svc.act.cooldownLeft = [this](ecs::Entity e, const std::string& id) {
+        m_rt.attach(&activeScene());
+        return m_rt.cooldownLeft(e, id);
+    };
+    svc.act.cooldownTotal = [this](ecs::Entity e, const std::string& id) {
+        m_rt.attach(&activeScene());
+        return m_rt.cooldownTotal(e, id);
+    };
+    svc.act.hitStart = [this](ecs::Entity e, const std::string& id) {
+        m_rt.attach(&activeScene());
+        return m_rt.hitStart(e, id);
+    };
+    svc.act.hitStop = [this](ecs::Entity e, const std::string& id) {
+        m_rt.attach(&activeScene());
+        return m_rt.hitStop(e, id);    };
+
+    // ---- 交互四件（P0-4，2026-12-14）----
+    //
+    // 全部委托给 `m_ia`（交互运行时的权威）。⚠ 与 `m_rt` 同一条纪律：
+    // `m_ia` 只在 `tickInteraction` 里 attach 场景，而脚本可能在那之前跑，
+    // 所以每次调用前自己 attach 一次。
+    svc.act.interactState = [this](ecs::Entity e) {
+        m_ia.attach(&activeScene());
+        return m_ia.stateOf(e);
+    };
+    svc.act.setInteractState = [this](ecs::Entity e, const std::string& s) {
+        m_ia.attach(&activeScene());
+        return m_ia.setState(e, s);
+    };
+    svc.act.emitEvent = [this](const std::string& n) {
+        m_ia.attach(&activeScene());
+        m_ia.emit(n);
+        return true;
+    };
+    svc.act.setInteractable = [this](ecs::Entity e, bool on) {
+        m_ia.attach(&activeScene());
+        return m_ia.setEnabled(e, on);
+    };
+
+    // ---- 内建 tween 两件（P1-1，2026-12-14）----
+    //
+    // 落点同样是 `m_ia`：规则动作的补间存在 `InteractableComponent::tweens`，
+    // 脚本的在 `m_scriptTweens` —— "一个实体一个通道同一时刻只有一个 tween"
+    // 这条不变量只能在同一个运行时里守住（两处各管一半就是门来回抖）。
+    svc.act.tweenEntity = [this](ecs::Entity e, const std::string& channel, glm::vec3 to,
+                                 float sec, const std::string& ease) {
+        m_ia.attach(&activeScene());
+        return m_ia.tweenEntity(e, channel, to, sec, ease);
+    };
+    svc.act.stopTweens = [this](ecs::Entity e) {
+        m_ia.attach(&activeScene());
+        return m_ia.stopTweens(e);
+    };
+
     // ---- 卡牌（P3-4）----
     //
     // `castCard` 只记账（`GameplayRuntime` 里 push 事件），表现由
@@ -3052,7 +3217,7 @@ void RuntimeApp::installScriptServices() {
         if (!rt.ready()) return 0.0f;
         if (!rt.deck(e)) return 0.0f;   // 没有牌组：静默返回 0（见头注释）
         rt.clearCardFxEvents();         // 丢掉上一帧没消费的残渣
-        const ecs::Entity target = rt.firstOtherGameplayEntity(e);
+        const ecs::Entity target = rt.firstEnemyOf(e);
         rt.castCard(e, idx, target);
         return rt.lastDamage().dealt;
     };
@@ -3315,6 +3480,13 @@ void RuntimeApp::installScriptServices() {
         if (!jc || jc->target == ecs::kInvalidGuid) return ecs::Entity{};
         return activeScene().world().find(jc->target);
     };
+
+    // ---- P0-5 能力矩阵 ----
+    // ⚠ 必须在 `std::move(svc)` **之前**打：move 之后 `svc` 是空壳，
+    //   打出来的矩阵会全是 0 —— 而那正是"两个宿主能力一致"的假绿。
+    if (std::getenv("MYVK_HOSTCAPS") != nullptr) {
+        vks::logHostCaps(vks::hostFromServices(svc), "runtime");
+    }
 
     m_scriptRuntime->setServices(std::move(svc));
 

@@ -24,6 +24,7 @@
 
 #include "ecs/Entity.h"      // MorphSlotFn 的入参，30 行、只依赖 <cstdint>
 #include "render/RenderTypes.h"
+#include "render/ShadowCasterSet.h"
 #include "rhi/VulkanCommon.h"
 
 #include <functional>
@@ -110,12 +111,28 @@ public:
                                                     const assets::Mesh&)>;
 
     // 在独立的 depth-only render pass 内渲染**第 cascade 级**。
-    // 蒙皮网格的 jointBase 由 pass 自己按实体沿父链取
-    // （`SkinnedMeshComponent::jointBase`，逐实体）—— 以前是由调用方传
-    // 一份"mesh → 下标"的映射，同一 FBX 的多个实例会互相覆盖。
+    //
+    // `casters` 是本帧的投影体快照（见 render/ShadowCasterSet.h）：
+    // 世界矩阵与 jointBase **每帧只算一次**，4 级级联共用同一份，
+    // 并用 BVH 整棵子树剪枝。调用方负责在录制任何阴影通道之前
+    // `casters.beginFrame(scene)`。
+    //
+    // 蒙皮网格的 jointBase 取自快照（老路径是每级联沿父链查一次）。
+    //
+    // `extra`（P2，2026-12-13）：在**本 render pass 内、网格投影体画完之后**
+    // 追加录制的不走 ShadowCasterSet 的投影体 —— 目前只有草（GPU 实例化
+    // 缓冲，不是一实体一网格，所以进不了 BVH 快照）。它必须在 pass 内录，
+    // 因为 framebuffer 挂的是这一级的层。传空 = 老行为。
+    using ExtraRecordFn = std::function<void(VkCommandBuffer, uint32_t)>;
     void render(VkCommandBuffer cmd, scene::Scene& scene,
+                const ShadowCasterSet& casters,
                 VkDescriptorSet frameSet, uint32_t frameIndex,
-                uint32_t cascade, MorphSlotFn morphSlot = {});
+                uint32_t cascade, MorphSlotFn morphSlot = {},
+                ExtraRecordFn extra = {});
+
+    // depth-only render pass 句柄。给"要在本 Pass 内追加绘制"的管线
+    // （草的阴影管线）建管线时用 —— 管线与 render pass 必须匹配。
+    VkRenderPass renderPass() const { return m_renderPass; }
 
     // 本帧第 cascade 级的提交统计（验证脚本用：证明剔除真的在省）
     uint32_t submitted(uint32_t cascade) const;
@@ -159,6 +176,8 @@ private:
     // 本帧各级的剔除统计（render 时填）
     uint32_t m_submitted[kMaxCascades] = {};
     uint32_t m_considered[kMaxCascades] = {};
+    // 各级共用的候选缓冲（避免每级重新分配）
+    std::vector<uint32_t> m_candidateScratch;
 };
 
 } // namespace render

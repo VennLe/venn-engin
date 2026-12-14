@@ -79,13 +79,14 @@ int runMaterialSelfTest() {
         //    20 → 22 是 2026-10-26 追加色带的 rampEdge/rampSoftness（A6），
         //    22 → 24 是同日追加头发各向异性的 anisoStrength/anisoShift（A4），
         //    24 → 27 是同日追加眼睛的 eyeStrength/eyeIrisDepth/eyeCatchlight（A3），
-        //    **只追加不插队**，所以旧存档的低 24 位含义完全不变。
-        //    ⚠ 位 27..31 是最后 **5** 个空位。用完之后 `Params` 这个 POD
+        //    27 → 28 是 2026-12-13 追加叶卡裁切的 leafMask（Foliage-P2），
+        //    **只追加不插队**，所以旧存档的低 27 位含义完全不变。
+        //    ⚠ 位 28..31 是最后 **4** 个空位。用完之后 `Params` 这个 POD
         //      快照就要换结构（位掩码是 u32），那时必须升 kMaterialVersion。
         char mb[32];
         std::snprintf(mb, sizeof(mb), "mask=0x%05X",
                       static_cast<unsigned>(M::kOvScalarMask));
-        check("A1 material_bits_frozen", M::kOvScalarMask == 0x7FFFFFFu, mb);
+        check("A1 material_bits_frozen", M::kOvScalarMask == 0xFFFFFFFu, mb);
 
         // A2 每个位各自独立（改一个字段 → 只有那一位亮）
         const M::Params base;
@@ -123,6 +124,9 @@ int runMaterialSelfTest() {
         p = base;
         p.ditherAlpha = true;
         cases.push_back({"ditherAlpha", M::kOvDitherAlpha, p});
+        p = base;
+        p.leafMask = true;
+        cases.push_back({"leafMask", M::kOvLeafMask, p});
         p = base;
         p.shadingModel = M::ShadingModel::Skin;
         cases.push_back({"shadingModel", M::kOvShadingModel, p});
@@ -197,7 +201,7 @@ int runMaterialSelfTest() {
         std::snprintf(sb, sizeof(sb), "wrong=%d seen=0x%03X", wrong,
                       static_cast<unsigned>(seen));
         check("A2 material_diff_each_bit_isolated", wrong == 0, sb);
-        // 27 个字段全改 → 恰好是全集，且没有第 28 位
+        // 28 个字段全改 → 恰好是全集，且没有第 29 位
         check("A3 material_diff_all_bits", seen == M::kOvScalarMask, sb);
         check("A4 material_diff_identical_is_zero",
               M::diffParams(base, base) == 0u, "");

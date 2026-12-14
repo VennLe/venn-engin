@@ -1,0 +1,56 @@
+# interact_hook.vks —— 模板：给交互体挂的**逃生舱**脚本
+#
+# 什么时候需要它
+# ==============
+# 声明式规则（Inspector 里配的「条件 + 动作 + 状态」）能覆盖绝大多数交互。
+# 但它**故意**做不到这几件事 —— 遇到时回脚本：
+#   · 改**别的**实体（规则动作的 tween 只作用于交互体自己）；
+#   · 循环 / 复杂算法 / 读别的实体的状态；
+#   · 需要真正的"做完就没了"（规则关不掉交互体积，只有 `setInteractable` 能）。
+#
+# 怎么接上
+# =========
+# 1. 把这份脚本挂到**交互体那个实体**上（Inspector ▸ Script）；
+# 2. 在规则的 `callHook`（面板里叫 "call this script hook"）填钩子名，
+#    例如 `onInteract` —— 规则命中时引擎按名字调它；
+# 3. 行为树叶子也可以按名调（`callScript("onInteract")`）。
+#
+# ⚠ 具名钩子**不由帧相位触发**：`runFrame` 永远不会跑它，只由外部显式调。
+#   漏了这条的话每帧都会被顺带执行一遍，症状是"敌人每帧都在攻击"。
+#
+# ⚠ `let` **只能写在顶层**。写进块里不崩不红 —— 整份脚本 not runnable、
+#   print 一行都不打，看起来像"两个宿主都没跑起来"。要块内局部量就
+#   顶层声明 + 块内普通赋值。
+
+let busy = 0
+
+on start {
+    # 首次执行前一次。`on start` **不随热重载重跑**（改了脚本不会把你挪回出生点）。
+    print("ready", name(self()))
+}
+
+on update {
+    # 每帧一次。⚠ 帧协程与具名钩子协程是**两份** —— 这里的 `wait` 不会和
+    #   `on call` 里的互相踩（共用一份的话症状是"卡在 wait 里再也不更新"）。
+}
+
+on call onInteract {
+    # 规则命中时调这里。`interactState()` 读的是**当前**状态名，
+    # `setInteractState(name)` 改它 —— 状态存在组件上，**进存档**；
+    # 而上面那个 `busy` 是实例变量，**不存盘**（读档就丢）。
+    if (interactState() == "closed") {
+        setInteractState("open")
+        emitEvent("door.opened")     # 广播给别的交互体 / 脚本
+        print("opened", name(self()))
+    } else {
+        setInteractState("closed")
+        emitEvent("door.closed")
+        print("closed", name(self()))
+    }
+}
+
+on call onDisable {
+    # 彻底关掉这个交互体：之后它不产出任何事件，占用表清空。
+    # 规则动作里**没有**这个能力（ActionKind 只有 tween / setFlag / emit / call）。
+    setInteractable(false)
+}

@@ -126,15 +126,25 @@ struct GpuMaterialPage {
     //   z = eyeCatchlight（程序化眼神光强度，0 = 关）
     //   w = 预留（下一刀：眼白/虹膜分离的阈值之类）
     glm::vec4 spare2{0};  // 96
+
+    // ---- 112 B ~ 128 B：材质图程序槽（P3/P4，2026-11-24）----
+    // x = program 在 GraphPrograms SSBO 里的起始指令下标
+    // y = 指令条数（**0 = 没有材质图，解释器整段跳过 → 逐像素基线**）
+    // z = closure 位掩码（bit0=有 Shader 闭包，bit1=有 Volume，bit2=有 Background）
+    // w = 保留
+    // 默认全 0：所有既有材质都不带图，pbr.frag 的 VM 分支在
+    // `graph.y == 0` 时一个寄存器都不碰，逐像素回到未接图时的结果。
+    glm::vec4 graph{0};  // 112
 };
-static_assert(sizeof(GpuMaterialPage) == 112,
-              "GpuMaterialPage 必须与 pbr.frag 的 std430 布局一致（7 × 16B）");
+static_assert(sizeof(GpuMaterialPage) == 128,
+              "GpuMaterialPage 必须与 pbr.frag 的 std430 布局一致（8 × 16B）");
 static_assert(offsetof(GpuMaterialPage, tex1) == 16 &&
                   offsetof(GpuMaterialPage, tex2) == 32 &&
                   offsetof(GpuMaterialPage, params) == 48 &&
                   offsetof(GpuMaterialPage, params2) == 64 &&
                   offsetof(GpuMaterialPage, spare) == 80 &&
-                  offsetof(GpuMaterialPage, spare2) == 96,
+                  offsetof(GpuMaterialPage, spare2) == 96 &&
+                  offsetof(GpuMaterialPage, graph) == 112,
               "偏移必须逐 16B 对齐 —— std430 的 vec4 对齐规则，"
               "差 4 字节就是采样到别的贴图（不报错的那种错）");
 
@@ -189,6 +199,20 @@ public:
     // 惰性分配本帧的材质页，返回页号（写进 push 常量）。
     uint32_t materialPage(const assets::Material& mat);
 
+    // P3/P4：把一段材质图程序绑定到某材质（slot=0 表示清除）。
+    // 跨帧稳定；materialPage 写页表时把 (slot,count,mask) 填进 graph 字段。
+    // 没有绑定的材质 graph.y=0 → pbr.frag 的 VM 整段跳过。
+    void setMaterialGraph(const assets::Material* mat, uint32_t slot,
+                          uint32_t count, uint32_t mask);
+    bool materialGraphInfo(const assets::Material* mat, uint32_t* slot,
+                           uint32_t* count, uint32_t* mask) const;
+
+    // P4 编辑器预览：没有专属 program 的材质统一用这段「活动图」。
+    // setDefaultMaterialGraph(0,0,0) 即关闭预览，回到逐像素基线。
+    void setDefaultMaterialGraph(uint32_t slot, uint32_t count, uint32_t mask);
+    void defaultMaterialGraphInfo(uint32_t* slot, uint32_t* count,
+                                  uint32_t* mask) const;
+
     // 把 set 1 绑上（每个 render pass 一次即可 —— 页表内容随 push 变化，
     // 不需要逐 draw 重绑）。
     void bind(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frame);
@@ -216,6 +240,10 @@ private:
     std::unordered_map<const assets::Material*, uint32_t> m_pageOf;
     // 纹理指针 → 数组下标（跨帧稳定）
     std::unordered_map<const assets::Texture*, uint32_t> m_indexOf;
+    // 材质指针 → 材质图程序（跨帧稳定；P3/P4）
+    struct GraphBinding { uint32_t slot = 0, count = 0, mask = 0; };
+    std::unordered_map<const assets::Material*, GraphBinding> m_graphOf;
+    GraphBinding m_defaultGraph;   // 编辑器活动图（无专属绑定时回退）
     std::vector<Slot> m_slots;
 
     uint32_t m_capacity = 0;   // 实际数组容量（≤ kMaxTextures）

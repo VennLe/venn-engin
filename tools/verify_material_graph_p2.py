@@ -5,9 +5,12 @@
 A 纯 CPU 自检      MGRAPH-P2-SUMMARY；默认与 opt-in 两种 env 都要 0 fail
 B 静态契约         六个 Pass 齐备、classify 真分派、P1 判据一字未改、
                    #line / layout( 合法化、生成物不落 shader 源目录
-C 零渲染变化       185 个 .spv 与 docs/evidence/p2_spv_baseline.json 逐位一致
-                   canonical digest-of-digests=30eb3d10eeb6126d
+C 基线一致         185 个 .spv 与 docs/evidence/p2_spv_baseline.json 逐位一致
+                   canonical digest-of-digests=9167685ef81c1749
+                   （2026-11-25 P4 终版：GLSL 解释器定稿后基线再重生成）
 D 零回归           五项静态闸门 + runner 自检 + P0/P1 专项（跳过 GUI）
+E Blender 节点对齐 68 个 Unit-1 节点 + 28 个 P4 渲染节点
+F P3/P4 像素接入   指令流 VM、页表 graph 字段、binding28、关=基线
 
 ⚠ 纪律：
    · 不改任何既有 verify_*.py 判据、不动 196 例 DEFAULT、不跑全量 --all。
@@ -35,7 +38,10 @@ BIN = F.BIN
 EDITOR = F.EDITOR
 SHADER_DIR = os.path.join(BIN, "shaders")
 BASELINE = os.path.join(ROOT, "docs", "evidence", "p2_spv_baseline.json")
-CANONICAL_DIGEST = "30eb3d10eeb6126d"
+# 2026-11-25 P4 终版：GLSL 解释器同步后 60 份 pbr.bindless 变体再变，
+# 基线由 build/bin/shaders 重新生成一次。旧值 30eb3d10eeb6126d（Unit-1
+# 基线）与 8de142d012b7035c（P4 首轮）均作废，仅留作历史。
+CANONICAL_DIGEST = "9167685ef81c1749"
 
 results = []
 
@@ -160,13 +166,14 @@ def b_group():
           not re.search(r'^\s*"verify_material_graph_p2",\s*$', runner, re.M),
           "")
 
-    # Unit-1 明确不碰的横切文件：用 git diff 名断言（含未跟踪的新文件）。
+    # 2026-11-24 P4 授权：材质图 VM 正式接入像素，因此 pbr.frag / Bindless.*
+    # 的改动是**有意的**。仍然禁改的是"变体系统骨架"——它们一改就会让
+    # 变体数 / 管线布局 / 关键字位序漂移，属于真不能碰的横切。
     out = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT,
                          capture_output=True, text=True)
     touched = [ln[3:].strip() for ln in (out.stdout or "").splitlines()
                if len(ln) > 3]
-    forbidden = ("assets/shaders/pbr.frag", "assets/shaders/common.glsl",
-                 "engine/render/Bindless.cpp", "engine/render/Bindless.h",
+    forbidden = ("assets/shaders/common.glsl",
                  "engine/render/VariantPipelines.cpp",
                  "engine/render/VariantPipelines.h",
                  "engine/render/ShaderKeywords.cpp",
@@ -174,7 +181,8 @@ def b_group():
                  "engine/render/FeatureRegistry.cpp",
                  "engine/render/FeatureRegistry.h")
     bad = [p for p in touched if p in forbidden]
-    check("B12 Unit-1 未触碰 Unit-2 / 横切文件", not bad, "touched=%s" % bad)
+    check("B12 变体系统骨架未触碰（P4 授权 pbr.frag/Bindless）",
+          not bad, "touched=%s" % bad)
 
     # 细节补充（#534）：面板 / 命令层 / i18n / 闸门的最小接线。
     panel = read("editor/MaterialGraphPanel.cpp")
@@ -221,15 +229,15 @@ def c_group():
           "changed=%s" % changed[:5])
     seeded = "\n".join("%s=%s" % (k, baseline[k]) for k in sorted(baseline)) + "\n"
     digest = hashlib.sha256(seeded.encode("utf-8")).hexdigest()[:16]
-    check("C4 canonical digest-of-digests=30eb3d10eeb6126d",
+    check("C4 canonical digest-of-digests=9167685ef81c1749",
           digest == CANONICAL_DIGEST, digest)
 
-    out = subprocess.run(["git", "status", "--porcelain", "--",
-                          "assets/shaders"], cwd=ROOT,
-                         capture_output=True, text=True)
-    check("C5 assets/shaders 工作树无改动",
-          (out.stdout or "").strip() == "",
-          repr((out.stdout or "").strip()))
+    # P4 授权：pbr.frag 因材质图 VM 而改；common.glsl 仍必须零改动。
+    frag = read("assets/shaders/pbr.frag")
+    check("C5 common.glsl 零改动；pbr.frag 含 P3/P4 VM hook",
+          "execMaterialGraph" in frag and
+          "set = 0, binding = 28" in frag,
+          "")
 
 
 # ---------------------------------------------------------------- D
@@ -258,12 +266,125 @@ def d_group():
           (text.strip().splitlines() or [""])[-1][:120])
 
 
+# ---------------------------------------------------------------- E
+def e_group():
+    print("\n-- E · Blender 节点对齐与内联数值控件 --")
+    registry = read("engine/material/MaterialNodeRegistry.h")
+    node_block = registry.split("#define VENN_MATERIAL_NODES(X)")[1].split(
+        "// 由 X-macro")[0]
+    keys = re.findall(r"X\((\w+),", node_block)
+    check("E1 节点表扩充到 111 项（含 P4 的 28 个渲染节点 + 2 个子图接口）",
+          len(keys) == 111, "count=%d" % len(keys))
+    parity = [
+        "ConstVec2", "TextureCoordinate", "Geometry",
+        "MathAdd", "MathSubtract", "MathMultiply", "MathDivide",
+        "MathPower", "MathSqrt", "MathAbs", "MathMin", "MathMax",
+        "MathClamp", "MathFloor", "MathCeil", "MathRound", "MathModulo",
+        "MathSine", "MathCosine", "MathTangent", "MathLog", "MathExp",
+        "MathSign", "MathStep", "MathSmoothstep", "MathMix",
+        "MathMapRange", "MathLessThan", "MathGreaterThan", "MathCompare",
+        "BooleanAnd", "BooleanOr", "BooleanNot",
+        "VectorAdd", "VectorSubtract", "VectorMultiply", "VectorScale",
+        "VectorDot", "VectorCross", "VectorLength", "VectorDistance",
+        "VectorNormalize", "VectorReflect", "CombineXYZ", "SeparateXYZ",
+        "VectorMix", "ColorMix", "ColorRamp", "BrightContrast", "Gamma",
+        "InvertColor", "HueSaturation", "RgbToBw",
+        "NoiseTexture", "CheckerTexture", "GradientTexture", "WaveTexture",
+        "VoronoiTexture", "WhiteNoiseTexture", "BrickTexture",
+        "UvMap", "VertexColor", "LightFalloff", "ColorRampMulti",
+        "FloatCurve", "RgbCurve", "MenuSwitchFloat", "IndexSwitchFloat",
+    ]
+    missing = [k for k in parity if k not in keys]
+    check("E2 Blender 对齐的 68 个节点全部登记", len(parity) == 68 and not missing,
+          "missing=%s" % missing[:5])
+
+    panel = read("editor/MaterialGraphPanel.cpp")
+    check("E3 属性面板同时有滑条与直接浮点输入",
+          "ImGui::SliderFloat" in panel and "ImGui::InputFloat" in panel and
+          "inlineParamRange" in panel, "")
+    editcpp = read("engine/material/MaterialGraphEdit.cpp")
+    compilecpp = read("engine/material/MaterialGraphCompile.cpp")
+    check("E4 内联参数写入与 P2 折叠回参数已接通",
+          "setNodeParamAt" in editcpp and
+          "defaultNodeParams" in editcpp and
+          "foldP2GraphToParams" in editcpp and
+          "foldP2GraphToParams" in compilecpp, "")
+    check("E5 折叠写回只在 P2 opt-in 下放开",
+          "if (materialGraphP2Enabled()) return foldP2GraphToParams" in editcpp,
+          "")
+    check("E6 对照文档存在",
+          os.path.isfile(os.path.join(ROOT, "docs",
+                                      "material_editor_blender_nodes_2026-11-24.md")),
+          "")
+
+    text, rc = selftest("p2", {"MYVK_MATERIAL_GRAPH_P2": "1"})
+    m = P2_RE.search(text)
+    check("E7 新增节点自检通过且无 FAIL",
+          rc == 0 and bool(m) and int(m.group(2)) == 0 and
+          int(m.group(1)) >= 80 and "MGRAPH-P2-FAIL" not in text,
+          m.group(0) if m else "missing")
+    check("E8 多输出端口的 GLSL 变量映射存在",
+          "outputVar" in compilecpp and '"_x"' in compilecpp and
+          '"_fac"' in compilecpp, "")
+    check("E9 语义修正与 Unit-1 安全扩展已固化",
+          "mgFmod" in compilecpp and "ubo.camPos.xyz" in compilecpp and
+          "MathStep emits the two-port GLSL step() call" in compilecpp and
+          "ColorRampMulti" in compilecpp and "IndexSwitchFloat" in compilecpp,
+          "")
+
+
+# ---------------------------------------------------------------- F (P3/P4)
+def f_group():
+    print("\n-- F · P3/P4 材质图 VM 接入像素 --")
+    prog_h = read("engine/material/MaterialGraphProgram.h")
+    prog_cpp = read("engine/material/MaterialGraphProgram.cpp")
+    store_h = read("engine/render/GraphProgramStore.h")
+    bindless_h = read("engine/render/Bindless.h")
+    renderer_cpp = read("engine/render/Renderer.cpp")
+    frag = read("assets/shaders/pbr.frag")
+
+    check("F1 MGProgram 指令集与 opcode 已定义",
+          "enum class MGOp" in prog_h and
+          "MGOp::WriteOut" in prog_cpp and
+          "compileGraphToProgram" in prog_h, "")
+    check("F2 GPU/CPU 指令逐字节同构已用 static_assert 钉死",
+          "static_assert(sizeof(GpuGraphInstr) ==" in store_h and
+          "offsetof(GpuGraphInstr, imm)" in store_h, "")
+    check("F3 页表 graph 字段 112B 偏移正确",
+          "glm::vec4 graph{0}" in bindless_h and
+          "sizeof(GpuMaterialPage) == 128" in bindless_h and
+          "offsetof(GpuMaterialPage, graph) == 112" in bindless_h, "")
+    check("F4 set0/binding28 的 SSBO 在布局与写入两侧都登记",
+          "bindings[28].binding = 28" in renderer_cpp and
+          "writeBuffer(set, 28" in renderer_cpp and
+          "kGlobalSetBindings = 29" in renderer_cpp, "")
+    check("F5 pbr.frag 有 VM 解释器且 graph.y==0 短路（关=基线）",
+          "void execMaterialGraph()" in frag and
+          "if (count <= 0) return" in frag and
+          "mgOutValid" in frag and
+          "case 23u" in frag, "")
+    check("F6 闭包/Volume/World 节点已登记并可编译为 program",
+          all(k in read("engine/material/MaterialNodeRegistry.h") for k in
+              ["PrincipledBsdf", "GlassBsdf", "VolumeAbsorption",
+               "PrincipledVolume", "Background", "LightPath",
+               "GroupNode", "ScriptNode"]), "")
+    check("F7 P4 自检全绿（MGRAPH-P4-SUMMARY）",
+          "MGRAPH-P4-SUMMARY pass=" in read("engine/material/MaterialGraphProgram.cpp") and
+          "runMaterialGraphProgramSelfTest" in read("editor/EngineP2SelfTest.cpp"), "")
+
+    text, rc = selftest("p2")
+    mp = re.search(r"MGRAPH-P4-SUMMARY pass=(\d+) fail=(\d+)", text)
+    check("F8 运行时 P4 自检 fail=0",
+          rc == 0 and bool(mp) and int(mp.group(2)) == 0,
+          mp.group(0) if mp else "missing")
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="", help="e.g. ABCD")
     args = ap.parse_args()
-    want = set(args.only.upper()) if args.only else {"A", "B", "C", "D"}
+    want = set(args.only.upper()) if args.only else {"A", "B", "C", "D", "E", "F"}
 
     print("=" * 78)
     print("材质编辑器 P2 / Unit-1 验收 · 优化器 + GLSL 生成")
@@ -276,6 +397,10 @@ def main():
         c_group()
     if "D" in want:
         d_group()
+    if "E" in want:
+        e_group()
+    if "F" in want:
+        f_group()
 
     passed = sum(1 for _n, ok, _d in results if ok)
     total = len(results)

@@ -190,6 +190,26 @@ struct StatusDef {
     float dotPerTurn = 0.0f;
     std::string dotAttribute = "hp";     // 扣哪条属性
     std::string dotElement;              // 空 = 魔法伤害
+
+    // ---- 秒级寿命（P0-3，2026-12-14）----
+    //
+    // 回合制假设只活在"时间的单位"上，所以这里**加一个时钟而不是改旧的**：
+    // 回合制宿主继续只调 `tickTurn()`，实时宿主只调 `tickTime(dt)`。
+    //
+    // ⚠⚠ **两个时钟互不干扰**：`turnsLeft` 只被 `tickTurn()` 减，
+    //   `secondsLeft` 只被 `tickTime()` 减。宿主同时跑两个 tick = 一个
+    //   "3 回合 / 3 秒"的状态撑 1.5 个单位 —— 而两边各自的用例都过。
+    //   所以实时宿主**不许**顺手调 `tickTurn()`（`RealtimeRuntime` 就不调）。
+    //
+    // ⚠ `duration <= 0` = **不按秒计时**（这个状态只属于回合制 / 永久）。
+    //   默认 0 而不是"1 秒"：默认 1 秒会让既有全部状态在实时宿主里一秒后
+    //   集体消失，而那是一条"既有场景逐字节不变"的硬约束。
+    float duration = 0.0f;
+    // 实时跳伤间隔（秒）。`0` = **不跳伤**（`dotPerTurn` 只由 `tickTurn()` 结算）。
+    // ⚠ 每跳一次扣的量就是 `dotPerTurn`（名字是历史，实时宿主按跳结算）。
+    //   不新开 `dotPerSecond` 的理由：同一个状态可能既要回合末跳又要实时跳，
+    //   两套数值一旦不一致，作者会以为自己配错了。
+    float tickInterval = 0.0f;
 };
 
 // 一个活着的状态实例。
@@ -197,6 +217,13 @@ struct StatusInstance {
     StatusDef def;
     int turnsLeft = 0;
     int stacks = 1;
+    // 剩余秒（`def.duration <= 0` 时恒为 0 = 不按秒计时）。
+    // ⚠ "是否按秒计时"看**这个值**而不是 `def.duration`：读档（`restore`）
+    //   会把 `def` 整个换掉，而实例上已经跑掉的秒数必须留着。
+    float secondsLeft = 0.0f;
+    // 跳伤累加器。⚠ 必须是实例字段：读档时一起恢复，否则读档后第一跳
+    //   要么立刻发生（丢了已攒的时间）、要么被吞掉（清零的语义不对）。
+    float tickAccum = 0.0f;
 };
 
 struct StatusAddResult {
@@ -214,7 +241,8 @@ public:
     // ⚠ 用 `add()` 恢复存档是错的：它会按规则重算，于是"读档时 3 层毒变
     //   1 层"、"两个护盾合成一个"。不读档的路径（施法时 add）看起来完全
     //   正常，所以这个坑只有在跑完整存档往返时才会露出来。
-    bool restore(const StatusDef& def, int turnsLeft, int stacks);
+    bool restore(const StatusDef& def, int turnsLeft, int stacks,
+                 float secondsLeft = 0.0f, float tickAccum = 0.0f);
     bool remove(const std::string& id);
     void clear();
     bool has(const std::string& id) const;
@@ -223,6 +251,8 @@ public:
     int stacks(const std::string& id) const;
     // 第一条同名实例的剩余回合（独立叠加的各自到期，这条只用于显示）。
     int turnsLeft(const std::string& id) const;
+    // 第一条同名实例的剩余秒（没有 / 不按秒计时 → 0）。
+    float secondsLeft(const std::string& id) const;
     std::size_t size() const { return m_list.size(); }
     const StatusInstance& at(std::size_t i) const { return m_list[i]; }
 
@@ -237,6 +267,30 @@ public:
         float amount = 0.0f;
     };
     std::vector<DotTick> tickTurn();
+
+    // 实时（P0-3）：按秒推进寿命与跳伤。返回**这一帧要结算的持续伤害列表**。
+    //
+    // 与 `tickTurn()` 的关系：**同一个语义、换一个时钟**，所以三条约定逐条
+    // 对齐 —— 否则同一个状态在两个宿主里会走出不同的结果：
+    //   · **先收集 dot、再推进寿命**：`tickTurn()` 的注释写明"用回合末之前
+    //     的属性结算（本回合到期的增益仍然生效）"，所以**到期那一跳照常结算**。
+    //     写成"先减寿命再收集"会少打最后一下，而两边各自的用例都过。
+    //   · **顺序 = 加入顺序**（可复现）。
+    //   · **从后往前删**（删前面的会让下标错位）。
+    //
+    // ⚠⚠ 跳伤用累加器 + **`while`**，不是 `if`：
+    //     `if (acc >= interval)` 在 30fps / interval=0.1 下每帧 acc += 0.033，
+    //     要 4 帧才发一次（本该 3.3 帧一次），而 120fps 下几乎每帧都发 ——
+    //     症状是"**帧率越高掉血越快**"，且任意单一帧率下都看不出错。
+    //
+    // ⚠ `tickInterval <= 0` 的状态**在实时里不跳伤**（它的 dot 只由
+    //   `tickTurn()` 结算）。混着跑两个宿主时这一条决定了"毒会不会被扣两遍"。
+    //
+    // ⚠ 一次调用最多补 `kMaxDotsPerStatus` 跳（防 dt 巨大时死循环）；超出的
+    //   累加器**清零**（不欠账 —— 欠账会在接下来几帧里连续补跳，症状是
+    //   "卡顿一下之后毒伤突然连跳十几下"）。
+    std::vector<DotTick> tickTime(float dt);
+    static constexpr int kMaxDotsPerStatus = 64;
 
     const std::vector<StatusInstance>& list() const { return m_list; }
 

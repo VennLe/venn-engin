@@ -112,11 +112,17 @@ enum ShaderKeyword : uint32_t {
     // 只改管线固定状态（depthTest=ALWAYS + depthWrite=false），
     // **不改代码** —— 因此不参与 .spv 选择，见 kKeywordStateOnly。
     kKeywordOverlay = 1u << 7,
+    // 叶卡裁切（P2，2026-12-13）：材质 leafMask。带卡内坐标（uv2 ≥ 1）的
+    // 顶点按叶形裁掉四角；uv2 == 0 的顶点（球/管子/普通网格）不裁。
+    // 它与 ALPHA_MASK **互斥**：叶卡本身就隐含"按阈值丢片元 + 写深度"，
+    // 所以它进的是 alpha 互斥组（见 CMakeLists 的 GROUP_alpha），而不是
+    // 自由叠加的 FEATURES —— 后者会让每个模型的组合数直接翻倍。
+    kKeywordLeafMask = 1u << 8,
 
     // ⚠ 这里的数字只决定**位空间**，不决定编译出多少组合。
     //   组合数由 CMakeLists.txt 的白名单（GROUP_*/FEATURES_*/MODELS_*）决定，
     //   详见文件头"位宽 ≠ 组合数"。加模型时这里加一位即可，不会翻倍。
-    kKeywordCount = 8,
+    kKeywordCount = 9,
     kKeywordAll = (1u << kKeywordCount) - 1u,
 
     // 只改管线固定状态、不改着色器代码的位。
@@ -133,7 +139,7 @@ enum ShaderKeyword : uint32_t {
 // 编译、链接、启动、加载场景全跑完了，排查成本高得多。
 #ifndef VENN_KEYWORD_COUNT
 // 非 CMake 构建（手工 g++ / IDE 直接打开）时的兜底。值与上表同步。
-#define VENN_KEYWORD_COUNT 8
+#define VENN_KEYWORD_COUNT 9
 #endif
 static_assert(kKeywordCount == VENN_KEYWORD_COUNT,
               "ShaderKeywords.h 的 kKeywordCount 与 CMakeLists.txt 的 "
@@ -190,6 +196,7 @@ std::string keywordNames(KeywordMask m);
 //   alphaMode == Blend  -> kKeywordAlphaBlend
 //   normalMap != null   -> kKeywordNormalMap
 //   alphaMode == Mask   -> kKeywordAlphaMask
+//   leafMask            -> kKeywordLeafMask（取代 AlphaMask 位）
 //   shadingModel == Skin -> kKeywordShadingSkin
 //
 // ⚠ Blend 与 Mask 互斥（一次只能一个），枚举本身就保证了这点。

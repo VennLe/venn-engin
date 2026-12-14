@@ -81,6 +81,14 @@
 #ifndef VENN_ALPHA_MASK
 #define VENN_ALPHA_MASK 0
 #endif
+// VENN_LEAF_MASK  叶卡裁切（P2，2026-12-13）：带卡内坐标（uv2 ≥ 1）的顶点
+//                 按叶形裁掉四角。与 VENN_ALPHA_MASK **互斥**（CMake 的
+//                 GROUP_alpha 保证两者不会同时出现），但行为上隐含裁切：
+//                 走同一条"按阈值丢片元 + 写深度"的路径，只是阈值乘上
+//                 叶形函数的结果。
+#ifndef VENN_LEAF_MASK
+#define VENN_LEAF_MASK 0
+#endif
 #ifndef VENN_SHADING_SKIN
 #define VENN_SHADING_SKIN 0
 #endif
@@ -198,6 +206,14 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 charLightDir;
     // rgb = 角色光颜色 × 强度（直射项辐射度）；w = 常量环境色强度。
     vec4 charLightColor;
+
+    // ---- 间接光探针体（GI-P0，见 render/IrradianceVolume.h）----
+    // x = 总开关 y = 强度 z = 法线偏移(米) w = 镜面遮挡强度
+    vec4 giParams;
+    // xyz = 网格最小角（世界坐标）
+    vec4 giGridMin;
+    // xyz = 1 / 网格间距
+    vec4 giGridInv;
 } ubo;
 
 // 级联阴影贴图：一张 **2D array** 的深度图，第 i 层就是第 i 级级联。
@@ -298,6 +314,9 @@ struct GpuMaterialPage {
     //   z = eyeCatchlight（程序化眼神光强度，0 = 关）
     //   w = 预留
     vec4  spare2;  // 96
+    // P3/P4 材质图程序槽（2026-11-24）：x=指令起点 y=条数(0=无图)
+    //   z=closure 掩码 w=保留。默认全 0 → 解释器整段跳过 → 基线。
+    vec4  graph;   // 112
 };
 layout(set = 1, binding = 0) uniform sampler2D textures[];
 layout(std430, set = 1, binding = 1) readonly buffer MaterialPages {
@@ -345,6 +364,11 @@ layout(set = 7, binding = 0) uniform sampler2D heightMap;
 //   · prefilterMap ：128² 立方体、5 级 mip，mip ↔ 粗糙度
 //   · brdfLut      ：256² 二维表，(N·V, roughness) → (A, B)
 layout(set = 0, binding = 7) uniform samplerCube irradianceMap;
+
+// ---- GI-P0 间接光探针体（见 render/IrradianceVolume.h）----
+// 2026-12-11 抽到 venn_gi.glsl，草与其共用同一份（声明 + vennGiIrradiance）。
+#include "venn_gi.glsl"
+
 layout(set = 0, binding = 8) uniform samplerCube prefilterMap;
 layout(set = 0, binding = 9) uniform sampler2D brdfLut;
 // 天空立方体（与 sky pass 同一张图）：高度雾用它取雾色 —— 远处物体
@@ -450,8 +474,311 @@ layout(location = 3) in vec4 vColor;
 // （导入资产没带 TANGENT / LOD 层被刻意丢掉），frag 侧会回退到用
 // 屏幕空间导数现建一个 —— 见 anisoTangent()。
 layout(location = 4) in vec4 vTangent;
+#if VENN_LEAF_MASK
+// 叶卡的卡内坐标（见 pbr.vert 的 inUv2）。只有这一族变体声明它 ——
+// 其余变体里 pbr.vert 照样输出 location 5，没被消费是合法的。
+layout(location = 5) in vec2 vUv2;
+#endif
 
 layout(location = 0) out vec4 outColor;
+
+#if VENN_LEAF_MASK
+// ------------------------------------------------------------ 叶卡裁切（P2）
+// 入参是**顶点插值出来的 uv2**（约定：卡内 UV + 1；0 = 不是卡）。
+//
+// 哨兵判据用 `uv2.x > 0.5`：一张卡的所有顶点 uv2 都在 [1,2]，插值出来也
+// 必然 ≥1；非卡顶点是 0。0.5 落在两者正中间，两边都不会误判。
+//
+// 叶形：中脉在 u=0.5，最宽处在 v≈0.35，叶尖收成尖、叶基收窄；再叠一点
+// 锯齿缘。返回值是**软边 alpha**（叶缘处连续变化），于是：
+//   · 硬裁切（cutoff=0.5）→ 一条干净的叶缘；
+//   · 抖动（ditherAlpha）→ 叶缘按 Bayer 阈值概率穿透，TAA 累积成柔和半透明。
+float vennLeafMask(vec2 uv2) {
+    if (uv2.x < 0.5) return 1.0;               // 不是叶卡 → 不裁
+    const vec2 p = clamp(uv2 - 1.0, 0.0, 1.0);
+    const float x = abs(p.x - 0.5) * 2.0;      // 0 = 中脉，1 = 叶缘
+    const float w = sin(3.14159265 * pow(p.y, 0.75));   // 叶宽轮廓
+    const float saw = 1.0 + 0.07 * sin(p.y * 42.0);     // 锯齿缘
+    // 0.5 落在叶缘上：w*saw == x 处 alpha = 0.5（硬裁切的阈值正好压在这里）。
+    return clamp((w * saw - x) * 6.0 + 0.5, 0.0, 1.0);
+}
+#endif
+
+// 材质图 VM 只在 bindless 路径工作（gMat 页表只在那里存在）。
+// 非 bindless 变体在 #else 里提供恒不生效的 stub，保证 main() 共用一份源码。
+#if VENN_BINDLESS
+// ============================================================
+// P3/P4：材质图 VM（数据驱动的节点图解释器）
+//
+// 一张材质图被 CPU 编成定长指令流，放进 set0/binding28 的常驻 SSBO。
+// gMat.graph.x/y 给出这条指令流的起点与长度；**graph.y == 0 时整段
+// 解释器不执行**，逐像素回到没有材质图时的结果（关 = 基线）。
+//
+// 契约与 engine/material/MaterialGraphProgram.h / render/GraphProgramStore.h
+// 逐字一致：每条指令 32 B = uvec4 h(op,dst,a,b) + vec4 imm。
+// 寄存器文件 64 个 vec4。所有变体共用这一个 binding，不新增关键字。
+// ============================================================
+struct MGInstr { uvec4 h; vec4 imm; };
+layout(std430, set = 0, binding = 28) readonly buffer GraphPrograms {
+    MGInstr mgInstrs[];
+};
+
+// 图输出槽 —— 索引对应 MGOut（见 MaterialGraphProgram.h）。
+// mgOutValid[i] 表示该槽被 WriteOut 写过；未写过的槽不参与覆盖。
+// 用独立 bool 而不是靠数值哨兵：法线/颜色分量可能是负值，无法用 x<0 判空。
+vec4 mgOut[7] = vec4[7](
+    vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0),
+    vec4(0.0), vec4(0.0), vec4(0.0));
+bool mgOutValid[7] = bool[7](false, false, false, false, false, false, false);
+
+float mgvmHash(vec2 p) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+float mgvmNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mgvmHash(i), mgvmHash(i + vec2(1, 0)), u.x),
+               mix(mgvmHash(i + vec2(0, 1)), mgvmHash(i + vec2(1)), u.x), u.y);
+}
+float mgvmFmod(float a, float b) {
+    return abs(b) < 1e-6 ? 0.0 : a - b * trunc(a / b);
+}
+vec3 mgvmPalette(float t) {
+    return 0.5 + 0.5 * cos(6.2831853 * (vec3(0.0, 0.33, 0.67) + t));
+}
+vec3 mgvmRgb2Hsv(vec3 c) {
+    vec4 K = vec4(0.0, -1.0/3.0, 2.0/3.0, -1.0);
+    vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-6)),
+                d / (q.x + 1e-6), q.x);
+}
+vec3 mgvmHsv2Rgb(vec3 c) {
+    vec3 p = abs(fract(c.xxx + vec3(0.0, 2.0/3.0, 1.0/3.0)) * 6.0 - 3.0);
+    return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
+}
+
+float mgvmUnary(uint fn, vec4 v) {
+    switch (fn) {
+        case 0u:  return sin(v.x);
+        case 1u:  return cos(v.x);
+        case 2u:  return tan(v.x);
+        case 3u:  return sqrt(max(v.x, 0.0));
+        case 4u:  return abs(v.x);
+        case 5u:  return floor(v.x);
+        case 6u:  return ceil(v.x);
+        case 7u:  return floor(v.x + 0.5);
+        case 8u:  return fract(v.x);
+        case 9u:  return sign(v.x);
+        case 10u: return log(max(v.x, 1e-6));
+        case 11u: return exp(v.x);
+        case 12u: return 1.0 - v.x;                 // Invert（Fresnel 用）
+        case 13u: return dot(v.rgb, vec3(0.2126, 0.7152, 0.0722));
+        case 14u: return v.x > 0.5 ? 0.0 : 1.0;    // BooleanNot / Script '!'
+        default:  return v.x;
+    }
+}
+vec4 mgvmBinary(uint fn, vec4 a, vec4 b) {
+    switch (fn) {
+        case 0u:  return a + b;                      // Add
+        case 1u:  return a - b;                      // Sub
+        case 2u:  return a * b;                      // Mul
+        case 3u:  return vec4(a.x / (abs(b.x) < 1e-6 ? 1e-6 : b.x));
+        case 4u:  return vec4(pow(max(a.x, 0.0), max(b.x, 0.0)));  // Power
+        case 5u:  return min(a, b);
+        case 6u:  return max(a, b);
+        case 7u:  return vec4(mgvmFmod(a.x, b.x));   // Modulo
+        case 8u:  return vec4(a.x < b.x ? 1.0 : 0.0);
+        case 9u:  return vec4(a.x > b.x ? 1.0 : 0.0);
+        case 10u: return vec4(abs(a.x - b.x) <= 0.001 ? 1.0 : 0.0);
+        case 11u: return vec4((a.x > 0.5 && b.x > 0.5) ? 1.0 : 0.0);
+        case 12u: return vec4((a.x > 0.5 || b.x > 0.5) ? 1.0 : 0.0);
+        case 13u: return a + b;                      // VecAdd
+        case 14u: return a - b;                      // VecSub
+        case 15u: return a * b;                      // VecMul
+        case 16u: return a * b.x;                    // VecScale
+        default:  return a;
+    }
+}
+vec4 mgvmTernary(uint fn, vec4 a, vec4 b, vec4 c) {
+    switch (fn) {
+        case 0u:  return clamp(a, b, c);
+        case 1u:  return step(a, b);                 // Blender step(edge,value)
+        case 2u:  return vec4(smoothstep(a.x, b.x, c.x));
+        case 3u:  return mix(a, b, clamp(c.x, 0.0, 1.0));
+        case 4u:  return vec4(mix(b.x, c.x, clamp((a.x - b.x) /
+                       (abs(c.x - b.x) < 1e-6 ? 1e-6 : (c.x - b.x)), 0.0, 1.0)));
+        case 5u:  return mix(a, b, clamp(c.x, 0.0, 1.0));  // ColorMix
+        case 6u:  return (a - 0.5) * (1.0 + c) + 0.5 + b;  // Bright(a)/Contrast(b)
+        case 7u:  return pow(max(a, 0.0), vec4(max(b.x, 0.001)));  // Gamma
+        case 8u:  { vec3 hsv = mgvmRgb2Hsv(a.rgb);
+                    hsv.x = fract(hsv.x + b.x);
+                    hsv.y = clamp(hsv.y * c.x, 0.0, 1.0);
+                    return vec4(mgvmHsv2Rgb(hsv), a.a); }
+        case 9u:  return mix(b, c, clamp(a.x, 0.0, 1.0));  // ColorRamp(Fac,Low,High)
+        default:  return a;
+    }
+}
+
+// 采样页表里的第 slot 张贴图（slot 与 gMat 的 11 个槽同义）。
+vec4 mgvmSample(uint slot, vec2 uv) {
+    switch (slot) {
+        case 0u:  return texture(albedoMap, uv);
+        case 1u:  return texture(normalMap, uv);
+        case 2u:  return texture(ormMap, uv);
+        case 3u:  return texture(roughnessMap, uv);
+        case 4u:  return texture(metallicMap, uv);
+        case 5u:  return texture(emissiveMap, uv);
+        case 6u:  return texture(heightMap, uv);
+        case 7u:  return texture(rampMap, uv);
+        case 8u:  return texture(matcapMap, uv);
+        case 9u:  return texture(sdfShadowMap, uv);
+        default:  return texture(detailMap, uv);
+    }
+}
+// scale 由节点第二端口（Scale / Detail）驱动，不再写死 4.0。
+vec4 mgvmProcedural(uint fn, vec2 uv, float scale) {
+    const float s = scale > 0.001 ? scale : 1.0;
+    const vec2 p = uv * s;
+    float f = 0.0;
+    switch (fn) {
+        case 0u:  f = mgvmNoise(p * 4.0); break;                     // Noise
+        case 1u:  f = (fract(p.x * 4.0) > 0.5) !=
+                      (fract(p.y * 4.0) > 0.5) ? 1.0 : 0.0; break;  // Checker
+        case 2u:  f = fract(p.x * 4.0); break;                       // Gradient
+        case 3u:  f = 0.5 + 0.5 * sin(p.x * 25.13); break;           // Wave
+        case 4u:  { vec2 g = fract(p * 4.0);
+                    f = 1.0 - min(min(g.x, 1.0 - g.x),
+                                  min(g.y, 1.0 - g.y)) * 2.0; break; } // Voronoi
+        case 5u:  f = mgvmHash(p); break;                            // WhiteNoise
+        case 6u:  f = fract(p.x * 4.0 + p.y); break;                 // Brick
+        case 7u:  { // Environment：方向向量 → 等距柱状环境色
+                    vec3 d = normalize(vec3(p - 0.5, 0.5));
+                    return vec4(mgvmPalette(0.5 + 0.5 * d.y), 1.0); }
+        case 8u:  { // IES：方向 → 角度衰减光强
+                    float a = clamp(1.0 - length(p - 0.5) * 2.0, 0.0, 1.0);
+                    return vec4(a, a, a, a); }
+        case 9u:  { // Sky：天顶渐变
+                    float h = clamp(0.5 + p.y, 0.0, 1.0);
+                    return vec4(mix(vec3(0.35, 0.55, 0.85),
+                                    vec3(0.85, 0.92, 1.0), h), h); }
+        case 10u: f = 0.5 + 0.5 * sin(p.x * 6.2831 +
+                                        sin(p.y * 6.2831) * 3.0); break; // Magic
+        case 11u: { // Gabor：高斯包络 × 条纹
+                    float g = exp(-dot(p - 0.5, p - 0.5) * 8.0);
+                    f = g * (0.5 + 0.5 * sin(p.x * 25.13)); break; }
+        default:  f = fract(p.x * 4.0); break;
+    }
+    return vec4(mgvmPalette(f), f);   // rgb=Color, a=Fac
+}
+
+// 闭包分派：把 BSDF 的语义折算成对输出槽的覆盖（在 mgOut 上累加/覆盖）。
+void mgvmClosure(uint fn, vec4 base, vec4 prm) {
+    if (fn == 5u) {                       // Holdout → 完全透明
+        mgOut[6] = vec4(0.0); mgOutValid[6] = true;
+        return;
+    }
+    mgOut[0] = base;       mgOutValid[0] = true;
+    mgOut[1] = vec4(0.0);  mgOutValid[1] = true;
+    mgOut[2] = vec4(0.5);  mgOutValid[2] = true;
+    if (fn == 2u) {                       // Glossy：低粗糙、金属度 1
+        mgOut[1] = vec4(1.0);
+        mgOut[2] = vec4(clamp(prm.y, 0.02, 0.5));
+    } else if (fn == 1u) {                // Glass：非金属、低粗糙、半透明
+        mgOut[2] = vec4(clamp(prm.y, 0.02, 0.3));
+        mgOut[6] = vec4(0.7);  mgOutValid[6] = true;
+    } else if (fn == 3u) {                // Translucent：从背面透光
+        mgOut[2] = vec4(0.85);
+    } else if (fn == 4u) {                // Toon：交给 shadingModel 分支
+        mgOut[2] = vec4(clamp(prm.y, 0.2, 1.0));
+    } else if (fn == 8u) {                // Emission：纯自发光
+        mgOut[3] = base * max(prm.x, 0.0);  mgOutValid[3] = true;
+    } else if (fn == 9u) {                // Volume Absorption：Beer-Lambert 吸收
+        float d = clamp(prm.x, 0.0, 4.0);
+        mgOut[0] = vec4(base.rgb * exp(-d), base.a);
+        mgOut[6] = vec4(clamp(1.0 - d * 0.15, 0.0, 1.0)); mgOutValid[6] = true;
+    } else if (fn == 10u) {               // Volume Scatter：自发光 + 半透明
+        mgOut[3] = vec4(base.rgb * max(prm.x, 0.0), 1.0); mgOutValid[3] = true;
+        mgOut[6] = vec4(0.75); mgOutValid[6] = true;
+    } else if (fn == 11u) {               // Principled Volume：吸收 + 散射
+        float d = clamp(prm.x, 0.0, 4.0);
+        mgOut[3] = vec4(base.rgb * 0.25 * d, 1.0); mgOutValid[3] = true;
+        mgOut[6] = vec4(clamp(1.0 - d * 0.1, 0.0, 1.0)); mgOutValid[6] = true;
+    } else {                              // Principled / Mix / Add
+        mgOut[1] = vec4(clamp(prm.x, 0.0, 1.0));
+        mgOut[2] = vec4(clamp(prm.y, 0.04, 1.0));
+    }
+}
+
+void execMaterialGraph() {
+    const int count = int(gMat.graph.y + 0.5);
+    if (count <= 0) return;   // 关 = 基线：一个寄存器都不碰
+    const int base = int(gMat.graph.x + 0.5);
+    vec4 R[64];
+    for (int i = 0; i < 64; ++i) R[i] = vec4(0.0);
+
+    for (int pc = 0; pc < count; ++pc) {
+        const MGInstr ins = mgInstrs[base + pc];
+        const uint op = ins.h.x;
+        const int dst = int(ins.h.y) & 63;
+        const int ia  = int(ins.h.z) & 63;
+        const int ib  = int(ins.h.w) & 63;
+        vec4 result = vec4(0.0);
+        switch (op) {
+            case 1u:  result = ins.imm; break;                        // Const
+            case 2u:  result = vec4(vUV, 0.0, 1.0); break;            // InUv
+            case 3u:  result = vec4(0.0, 0.0, 0.0, 1.0); break;       // InUv2
+            case 4u:  result = vColor; break;
+            case 5u:  result = vec4(vWorldPos, 1.0); break;
+            case 6u:  result = vec4(normalize(vNormal), 0.0); break;
+            case 7u:  result = vec4(normalize(ubo.camPos.xyz - vWorldPos), 0.0); break;
+            case 8u:  result = vTangent; break;
+            case 9u:  result = vec4(mgvmUnary(uint(ins.imm.x), R[ia])); break;
+            case 10u: result = mgvmBinary(uint(ins.imm.x), R[ia], R[ib]); break;
+            case 11u: result = mgvmTernary(uint(ins.imm.x), R[ia], R[ib],
+                                           R[int(ins.imm.y) & 63]); break;
+            case 12u: result = vec4(dot(R[ia].xyz, R[ib].xyz),0,0,0); break;
+            case 13u: result = vec4(cross(R[ia].xyz, R[ib].xyz),0); break;
+            case 14u: result = vec4(length(R[ia].xyz),0,0,0); break;
+            case 15u: result = vec4(distance(R[ia].xyz, R[ib].xyz),0,0,0); break;
+            case 16u: result = vec4(normalize(R[ia].xyz + vec3(1e-6)),0); break;
+            case 17u: result = vec4(reflect(-normalize(R[ia].xyz+vec3(1e-6)),
+                                             normalize(R[ib].xyz+vec3(1e-6))),0); break;
+            case 18u: result = vec4(R[ia].x, R[ib].x, R[int(ins.imm.z)&63].x, 1.0); break;
+            case 19u: result = vec4(R[ia][int(ins.imm.x) & 3], 0, 0, 1.0); break;
+            case 20u: result = mgvmSample(uint(ins.imm.x), R[ia].xy); break;
+            case 21u: result = mgvmProcedural(uint(ins.imm.x), R[ia].xy,
+                                              R[ib].x); break;
+            case 22u: mgvmClosure(uint(ins.imm.x), R[ia], R[ib]); result = R[ia]; break;
+            case 23u: { int slot = int(ins.imm.x) & 6;
+                        mgOut[slot] = R[ia]; mgOutValid[slot] = true; } break;
+            case 24u: { // Switch：4 选 1（b=cand0, imm.y/z/w=cand1/2/3）
+                        int k = clamp(int(R[ia].x + 0.5), 0, 3);
+                        result = k == 0 ? R[ib] :
+                               ( k == 1 ? R[int(ins.imm.y) & 63] :
+                               ( k == 2 ? R[int(ins.imm.z) & 63] :
+                                          R[int(ins.imm.w) & 63] )); } break;
+            case 25u: { // Curve：4 控制点分段线性插值
+                        float x = clamp(R[ia].x, 0.0, 1.0) * 3.0;
+                        int seg = clamp(int(floor(x)), 0, 2);
+                        float t = (seg == 2) ? (x - 2.0) : fract(x);
+                        float y0 = seg == 0 ? ins.imm.x :
+                                  (seg == 1 ? ins.imm.y : ins.imm.z);
+                        float y1 = seg == 0 ? ins.imm.y :
+                                  (seg == 1 ? ins.imm.z : ins.imm.w);
+                        result = vec4(mix(y0, y1, clamp(t, 0.0, 1.0))); } break;
+            default:  result = vec4(0.0); break;
+        }
+        R[dst] = result;
+    }
+}
+#else   // !VENN_BINDLESS —— 非 bindless 变体：材质图恒不生效
+vec4 mgOut[7] = vec4[7](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0),
+                        vec4(0.0), vec4(0.0), vec4(0.0));
+bool mgOutValid[7] = bool[7](false, false, false, false, false, false, false);
+void execMaterialGraph() { /* 非 bindless 路径不支持材质图 */ }
+#endif  // VENN_BINDLESS
 
 // ---------------- BRDF 各项 ----------------
 
@@ -934,147 +1261,8 @@ vec2 parallaxUv(vec3 N, vec3 worldPos, vec2 uv) {
 }
 #endif
 
-// ================= 级联阴影（CSM）=================
-//
-// 三层"距离分级"：
-//   ① **级联划分**：近处一级小而密，远处一级大而疏。分割点由 CPU 按
-//      log/uniform 混合算好放进 ubo.cascadeSplits。
-//   ② **级联选择按视深度**（不是世界距离、也不是 gl_FragCoord.z）：用
-//      ubo.view 把世界点变到视图空间取 -z，与 CPU 侧算分割点是同一把尺子。
-//   ③ **最大阴影距离 + 淡出**：超出 ubo.shadowParams.y 彻底没有阴影，并在
-//      最后一段距离里 smoothstep 淡出，避免阴影在地平线处"一刀切"。
-//
-// 级联盒的构造见 ShadowPass::updateCascades —— 关键点是每级用**视锥切片的
-// 包围球**（与光方向无关 → 相机平移时半径稳定），并把球心在光空间里量化到
-// 纹素网格（消除相机移动时的阴影边缘抖动）。
-
-// 按视深度选级联，返回 [0, 级联数)
-int selectCascade(float viewDepth) {
-    int n = int(ubo.shadowParams.x);
-    int last = max(n - 1, 0);
-    int c = last;   // 视深度超过所有分割点时落到最后一级
-    for (int i = 0; i < 4; ++i) {
-        if (i >= n) break;
-        if (viewDepth <= ubo.cascadeSplits[i]) {
-            c = i;
-            break;
-        }
-    }
-    return c;
-}
-
-// 3×3 PCF。单点采样会得到锯齿状硬边，对邻域取平均后边缘自然柔和。
-// 核半径（纹素）随级联变远而变大：远级联一个纹素覆盖的世界尺寸更大，
-// 用同样的纹素半径会显得更硬、也更容易随相机移动而闪烁。
-//
-// radiusScale 是 R3-1 接触硬化引入的额外乘子（1.0 = 不缩放，即旧行为）。
-float pcfCascade(vec3 proj, int cascade, float bias, float radiusScale) {
-    ivec3 size = textureSize(shadowMap, 0);
-    vec2 texel = 1.0 / vec2(size.xy);
-    float radius = ubo.shadowBias.z * (1.0 + ubo.shadowBias.w * float(cascade))
-                   * radiusScale;
-
-    float sum = 0.0;
-    for (int x = -1; x <= 1; ++x) {
-        for (int y = -1; y <= 1; ++y) {
-            sum += texture(shadowMap,
-                           vec4(proj.xy + vec2(x, y) * texel * radius,
-                                float(cascade), proj.z - bias));
-        }
-    }
-    return sum / 9.0;
-}
-
-// 采样**单一级联**的可见度（不含距离淡出）。落在本级正交盒之外 → 1.0。
-// radiusScale 透传给 PCF（接触硬化用）。
-//
-// 之所以把"选级联 + 距离淡出"留在 shadowFactor 里、把单级采样拆出来：
-// R3-1 的混合带需要**同时**采样相邻两级再按 depth 混合，只有单级版本
-// 才能被复用两次而不重复那段盒外判断。
-float sampleCascade(vec3 worldPos, int cascade, float NdotL,
-                    float radiusScale) {
-    vec4 lsp = ubo.lightSpace[cascade] * vec4(worldPos, 1.0);
-    vec3 proj = lsp.xyz / lsp.w;
-    // 只有 xy 需要从 NDC [-1,1] 映射到纹理坐标 [0,1]。
-    // ⚠ z **不能**再 *0.5+0.5：光源投影是 Zero-to-One 约定（近=0 远=1，
-    // 见 ShadowPass::updateCascades），深度已经是 Vulkan 的 [0,1]。
-    // 再压一次会把参考深度变成实际深度的一半，整片覆盖区都会被误判成阴影。
-    proj.xy = proj.xy * 0.5 + 0.5;
-
-    // 落在本级的正交盒之外 → 视为无遮挡。**不能在这里淡出**：级联盒边缘
-    // 在屏幕上是任意形状的，做淡出会留下一圈假的暗带。真正的距离淡出
-    // 由 shadowFactor 负责（它只依赖视深度，与级联盒无关）。
-    if (proj.z > 1.0 || proj.z < 0.0 || proj.x < 0.0 || proj.x > 1.0 ||
-        proj.y < 0.0 || proj.y > 1.0) {
-        return 1.0;
-    }
-
-    // 斜率相关深度偏移：表面越趋近平行于光线，自阴影条纹越严重
-    float bias = max(ubo.shadowBias.y * (1.0 - NdotL), ubo.shadowBias.x);
-    return pcfCascade(proj, cascade, bias, radiusScale);
-}
-
-// 返回 [0,1] 的**可见度**：1 = 完全受光，0 = 完全在阴影里。
-float shadowFactor(vec3 worldPos, float NdotL) {
-    if (ubo.shadowParams.w < 0.5) return 1.0;
-
-    // 视深度：与 CPU 侧算分割点用的是同一把尺子（沿相机视线的线性深度）
-    float viewDepth = -(ubo.view * vec4(worldPos, 1.0)).z;
-
-    // ---- 距离分级：超出最大阴影距离 → 完全没有阴影 ----
-    float maxDist = ubo.shadowParams.y;
-    if (viewDepth > maxDist) return 1.0;
-    // 最后一段距离线性淡出：1（完整阴影）→ 0（无阴影）。
-    // 两个端点都连续，所以不会出现一圈突兀的边界。
-    float fade = 1.0 - smoothstep(maxDist * ubo.shadowParams.z, maxDist,
-                                  viewDepth);
-
-    // ---- 选级联 ----
-    int cascade = selectCascade(viewDepth);
-    const int n = int(ubo.shadowParams.x);
-
-    // ---- 接触硬化（R3-1 之②）----
-    // 用接收点在**本级覆盖跨度内的相对位置**当作"离接触区多远"的代理：
-    //   近端（t→0，物体与地面接触的地方）→ radiusScale 收到 1（最锐利，
-    //     不会因 PCF 模糊而在地面接缝处漏出亮边）；
-    //   远端（t→1）→ radiusScale 放大到 1 + strength·k，阴影自然变软。
-    // hardenK 取 4 是经验值：配合默认 PCF 半径 1.0 纹素，最多到 5 纹素，
-    // 恰好是 3×3 核在纹素被放大后仍不至于跨过整个核的程度。
-    // strength = 0 时 radiusScale 恒为 1 → 逐位回到旧路径。
-    float radiusScale = 1.0;
-    if (ubo.shadowFilter.y > 0.001) {
-        float splitEnd = cascade < 3 ? ubo.cascadeSplits[cascade]
-                                     : maxDist;
-        float t = clamp(viewDepth / max(splitEnd, 1e-3), 0.0, 1.0);
-        radiusScale = mix(1.0, 1.0 + ubo.shadowFilter.y * 4.0, t);
-    }
-
-    float sh = sampleCascade(worldPos, cascade, NdotL, radiusScale);
-
-    // ---- 级联间混合带（R3-1 之①）----
-    // 级联交界处"本级的最后几个纹素"与"下一级的头几个纹素"分辨率不同，
-    // 直接切换会在屏幕上留下一条亮线（本级分辨率更细 → 交界处阴影突然
-    // 变锐/变糊）。做法：接收点落在"本级远端最后 band 比例"内时，同时
-    // 采样下一级并按深度线性混合 —— 交界处两级各占一半，亮线被抹平。
-    //
-    // band 用**本级覆盖跨度**的比例表示（不是世界距离常量）：近级的
-    // 跨度只有几米、远级有几十米，写死米数会让近级几乎全被混合带吃掉。
-    float band = ubo.shadowFilter.x;
-    if (band > 0.001 && cascade + 1 < n) {
-        float splitEnd = ubo.cascadeSplits[cascade];
-        float splitPrev = cascade > 0 ? ubo.cascadeSplits[cascade - 1] : 0.0;
-        float span = max(splitEnd - splitPrev, 1e-3);
-        float bandLo = splitEnd - span * band;
-        if (viewDepth > bandLo) {
-            float t = clamp((viewDepth - bandLo) / (span * band), 0.0, 1.0);
-            float shNext = sampleCascade(worldPos, cascade + 1, NdotL,
-                                         radiusScale);
-            sh = mix(sh, shNext, t);
-        }
-    }
-
-    return mix(1.0, sh, fade);
-}
+// 级联阴影（CSM）—— 2026-12-11 抽到 venn_csm.glsl，草与其共用同一份。
+#include "venn_csm.glsl"
 
 // ---------------- 局部光源阴影（点光 / 聚光灯）----------------
 
@@ -1594,9 +1782,11 @@ void main() {
     // 只有半透明材质才让 albedo 的 alpha 参与输出 —— 管线侧同时开了混合、
     // 关了深度写（见 VariantPipelines::applyKeywordState），两边是一体的。
     float alpha = albedoSample.a * push.baseColorFactor.a;
-#elif VENN_ALPHA_MASK
+#elif VENN_ALPHA_MASK || VENN_LEAF_MASK
     // alpha 裁切（R4-1）：alpha 低于阈值直接丢弃片元 —— 既不写颜色也不写
     // 深度，于是镂空处从背面能透光。
+    // VENN_LEAF_MASK（P2）走的是同一条路径，只是阈值比较的对象先乘上
+    // 叶形函数（见下面的 vennLeafMask）。
     //
     // 与 **alpha-to-coverage** 共存（管线在 MSAA 下开了 a2c，见
     // applyKeywordState）：把 alpha 预映射成
@@ -1611,6 +1801,9 @@ void main() {
     //   · samples == 1：a2c 是空操作，outColor.a 被忽略 —— 这次 discard
     //     就是唯一的裁决手段，两者行为一致。
     float rawAlpha = albedoSample.a * push.baseColorFactor.a;
+#if VENN_LEAF_MASK
+    rawAlpha *= vennLeafMask(vUv2);
+#endif
     // **抖动模式**（ditherAlpha，R4-1）：push.skin.w 的**符号**是开关
     // （负 → 抖动，绝对值仍是 cutoff）。借符号位是因为 push 已满 128 字节。
     // 抖动 = 用一个屏幕空间有序抖动阈值代替固定 cutoff —— 一个片元要么
@@ -1704,6 +1897,17 @@ void main() {
         N = normalize(TBN * normalize(nSample));
     }
 #endif
+
+    // ---------------- P3/P4 材质图 VM ----------------
+    // 在所有基础材质量算完、F0 / 贴花 / 光照之前执行。graph.y==0 时
+    // execMaterialGraph 直接返回，mgOutValid[] 全为 false，下面每段覆盖
+    // 都不执行 → 一个像素都不变（关 = 基线的落点）。
+    execMaterialGraph();
+    if (mgOutValid[0]) albedo = mgOut[0].rgb;                   // BaseColor
+    if (mgOutValid[1]) metallic = clamp(mgOut[1].x, 0.0, 1.0);
+    if (mgOutValid[2]) roughness = clamp(mgOut[2].x, 0.04, 1.0);
+    if (mgOutValid[4]) ao = clamp(mgOut[4].x, 0.0, 1.0);        // AO
+    if (mgOutValid[5]) N = normalize(mgOut[5].xyz + vec3(1e-6));// Normal
 
     // ---------------- 延迟贴花（R4-4）----------------
     // 位置是关键：必须在 albedo / roughness / metallic / N **都算完之后、
@@ -1846,13 +2050,34 @@ void main() {
     const float ssao = texture(ssaoTex, ssuv).r;
 
     vec3 ambient;
+    float giSpecOcc = 1.0;
     if (ubo.envParams.x > 0.5) {
         // ---- 真 IBL（split-sum，Karis）----
         // 三项的来龙去脉见 render/Environment.h；这里只讲用法。
 
         // 漫反射：辐照度图存的已经是 E/π，直接乘 albedo 就是 Lambert 项
         // （(albedo/π)·E == albedo·(E/π)，卷积时那个 π 就是为此乘的）。
-        const vec3 irradiance = texture(irradianceMap, N).rgb;
+        vec3 irradiance = texture(irradianceMap, N).rgb;
+
+        // ---- GI-P0：间接光探针体 ----
+        // 探针体已经**包含**了天空的贡献（没被挡住的射线采到的就是天），
+        // 所以在网格内是**替换**而不是叠加 —— 叠加等于把天光算两遍。
+        // 镜面那边同理：按"探针辐照度 / 天空辐照度"估一个天空可见度去
+        // 压预过滤图，否则屋里的地板会映出整片蓝天（室内发平、发光）。
+        const bool giOn = ubo.giParams.x > 0.5;
+        vec3 giIrr = vec3(-1.0);
+        if (giOn) giIrr = vennGiIrradiance(vWorldPos, N);
+        const bool giHit = giOn && giIrr.x >= 0.0;
+        if (giHit) {
+            const float skyLuma = max(dot(irradiance, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+            const float giLuma = dot(giIrr, vec3(0.2126, 0.7152, 0.0722));
+            // 天空可见度：开阔处 ≈ 1（探针几乎全是天），室内 ≈ 0。
+            const float skyVis = clamp(giLuma / skyLuma, 0.0, 1.0);
+            irradiance = giIrr;
+            // 镜面遮挡只作用在**探针**这一路，不动反射探针的结果 ——
+            // 探针图描述的本来就是"这间屋子"，再压一次就是双倍遮挡。
+            giSpecOcc = mix(1.0, skyVis, ubo.giParams.w);
+        }
 
         // 环境光的菲涅尔要先按粗糙度压一下：光滑表面掠射角几乎全反射，
         // 粗糙表面则没那么极端。用 kS 同时把能量分给镜面与漫反射。
@@ -1886,7 +2111,10 @@ void main() {
         const vec2 ab = texture(brdfLut, vec2(max(NdotV, 1e-4), roughness)).rg;
 
         const vec3 diffuseIbl = kD_env * albedo * irradiance;
-        const vec3 specularIbl = prefiltered * (kS_env * ab.x + ab.y);
+        // giSpecOcc 在反射探针**之后**乘：探针图自己就是"室内"，
+        // 这里压的是"无限远的天空"那一路。
+        const vec3 specularIbl =
+            prefiltered * (kS_env * ab.x + ab.y) * giSpecOcc;
 
         ambient = (diffuseIbl + specularIbl) * ao * ambientScale * ssao;
     } else {
@@ -1945,6 +2173,8 @@ void main() {
     // 自发光 = 因子 + 贴图。贴图槽空着时绑的是内置纯黑，加法恒等；
     // 放一张图进去立刻发光（因子保留 0 也亮），不用两头调。
     vec3 emissive = push.emissive.rgb + texture(emissiveMap, matUV).rgb;
+    // P3/P4：材质图的 Emission 闭包 / Emissive 输出槽覆盖自发光。
+    if (mgOutValid[3]) emissive = mgOut[3].rgb;
 
     vec3 color = ambient + direct + localLights + emissive;
 
@@ -2094,5 +2324,8 @@ void main() {
     }
 
     // alpha 参与混合：透明材质走 baseline blend 管线
-    outColor = vec4(color, alpha);
+    // P3/P4：材质图的 Alpha 输出槽 / Holdout 闭包覆盖 alpha。
+    float finalAlpha = alpha;
+    if (mgOutValid[6]) finalAlpha = clamp(mgOut[6].x, 0.0, 1.0);
+    outColor = vec4(color, finalAlpha);
 }

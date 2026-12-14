@@ -30,6 +30,7 @@
 #include "material/MaterialGraph.h"      // P1：材质图 IR
 #include "material/MaterialGraphEdit.h"  // P1：classify / fold
 #include "material/MaterialGraphCompile.h"  // P2 Unit-1：opt-in 分派 / GLSL 片段
+#include "material/MaterialGraphProgram.h"  // P4：图 → GPU 指令流
 #include "ui/DebugRects.h"   // P0：控件几何契约（widget.* 查询面）
 #include "core/Version.h"
 #include "rhi/DeviceLoss.h"
@@ -1718,6 +1719,84 @@ void registerMaterialGraphCommands() {
                 r.message = "P2 preview: GLSL fragment generated; "
                             "no .spv written in Unit-1";
             }
+            return r;
+        };
+        addCmd(reg, std::move(c));
+    }
+
+    // --------------------------------------------- material.graph.apply (Write)
+    // P4 最后一公里：把编辑器当前这张图编成 VM 指令并上传 SSBO，作为
+    // 「没有专属 program 的材质」的默认程序。clear=true 恢复逐像素基线。
+    // 全程不写 .spv：解释器在 pbr.frag 里，185 份 spv 是通用代码。
+    {
+        auto c = base("material.graph.apply", "Material",
+                      "P4: compile a material graph into the GPU VM program and "
+                      "bind it as the editor's active graph. clear=true unbinds "
+                      "it (zero-change baseline). Never writes .spv.");
+        c.permission = CmdPermission::Write;
+        c.supportsDryRun = true;
+        c.params.push_back(param("graph", "string", false,
+                                 "full graph JSON (graphToJson format)"));
+        c.params.push_back(param("path", "string", false,
+                                 "relative .mg.json path under assets/"));
+        c.params.push_back(param("clear", "bool", false,
+                                 "unbind the active graph (back to baseline)"));
+        c.run = [](const Json& p, CmdContext& cx) -> CmdResult {
+            if (!cx.app)
+                return CmdResult::fail(CmdErrorCode::Unavailable,
+                                       "editor app unavailable");
+            const bool clear = p.contains("clear") && p["clear"].is_boolean() &&
+                               p["clear"].get<bool>();
+            if (clear) {
+                if (!cx.dryRun) cx.app->clearActiveMaterialGraph();
+                CmdResult r = CmdResult::success("active material graph cleared");
+                r.data["active"] = false;
+                r.data["instructions"] = 0;
+                r.data["spv"] = false;
+                return r;
+            }
+
+            std::string text;
+            if (p.contains("graph") && p["graph"].is_string()) {
+                text = p["graph"].get<std::string>();
+            } else if (p.contains("path") && p["path"].is_string()) {
+                const std::string rel = p["path"].get<std::string>();
+                std::string used;
+                text = readVmatText(rel, used);
+                if (text.empty())
+                    return CmdResult::fail(CmdErrorCode::Unavailable,
+                                           "graph file not found: " + rel);
+            } else {
+                return CmdResult::fail(CmdErrorCode::InvalidParams,
+                                       "provide graph JSON, path, or clear=true");
+            }
+
+            materialgraph::MaterialGraph g;
+            if (!materialgraph::graphFromJson(text, g))
+                return CmdResult::fail(CmdErrorCode::Failed,
+                                       "invalid material graph JSON");
+            const std::string digest = materialgraph::graphDigestHex(g);
+            if (cx.dryRun) {
+                CmdResult r = CmdResult::success("dry-run: graph parses");
+                r.data["digest"] = digest;
+                r.data["nodes"] = static_cast<int>(g.nodes.size());
+                r.data["active"] = false;
+                return r;
+            }
+
+            const uint32_t slot = cx.app->applyActiveMaterialGraph(g, 0);
+            if (slot == 0)
+                return CmdResult::fail(CmdErrorCode::Failed,
+                                       "failed to compile/upload graph program");
+            materialgraph::MGProgram prog;
+            materialgraph::compileGraphToProgram(g, prog, nullptr);
+            CmdResult r = CmdResult::success("material graph applied to GPU");
+            r.data["slot"] = static_cast<int>(slot);
+            r.data["instructions"] = static_cast<int>(prog.instr.size());
+            r.data["digest"] = digest;
+            r.data["nodes"] = static_cast<int>(g.nodes.size());
+            r.data["active"] = true;
+            r.data["spv"] = false;
             return r;
         };
         addCmd(reg, std::move(c));

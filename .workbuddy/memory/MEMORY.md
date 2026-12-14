@@ -24,9 +24,12 @@
 ③ **UI 面** ④ 序列化 ⑤ 用例 + `TRIGGERS`。**界面点不到 = 没交付**。
 
 ## ⚠ 本机环境
-**GPU = Intel Iris Xe**（`maxBoundDescriptorSets=32`；低端只保 8）→ 加纹理槽走
-**bindless**（`render/Bindless.h`，默认关）。Python 用 envs\default\Scripts\python.exe；
-⚠ **裸 `python` 不带 PIL** → 回归整批 FAIL。
+**GPU = NVIDIA RTX 3060**（2026-12-11 `perf_baseline.md` 更正，旧记的 Iris Xe 是错的）。
+`maxBoundDescriptorSets=32`；加纹理槽仍走 **bindless**（`render/Bindless.h`，默认关）。
+⚠⚠ **验证脚本要用 Python 3.12**：`C:\Users\v_lweiili\AppData\Local\Programs\Python\Python312\python.exe`
+（带 PIL 12.2 / numpy 2.4）。WorkBuddy 自带的 3.13 **没有 PIL** → 回归整批 FAIL。
+⚠⚠ **VS 装在 C 盘**：`vcvars.cmd` 默认写的是 `D:\Microsoft Visual Studio\2022\Professional`，
+构建要带 `VENN_VS_DIR="C:\Program Files\Microsoft Visual Studio\2022\Professional"`。
 
 ## 构建（细则 → 归档十一 A）
 `./make.cmd build`（`TOOLCHAIN=auto` → **MSVC**；`Debug` → **性能数字是 Debug 的**）。
@@ -44,8 +47,9 @@
 - **Pass 序**：`Shadow → LocalShadow → DepthPrePass → SSAO → ClusterBuild → VolumetricFog(×2) →
   Forward → PostProcess → 交换链`。**compute 不能在 RP 内执行**；栅格夹在不透明与透明之间、
   **绝不能**做成 ImGui 叠加层。
-- **改一处同步改 N 处**：`FrameUBO` 768B/推常量 128B/set0 25 binding/分簇编址/旁路管线 range 与主管线
-  **逐字段相同**（VUID-08600）。
+- **改一处同步改 N 处**：`FrameUBO` 864B/推常量 128B/set0 **32** binding/分簇编址/旁路管线 range 与主管线
+  **逐字段相同**（VUID-08600）。⚠ 天空 push 一度加到 144B → 验证层把前向链绑好的 set 0 判成
+  "disturbed"，整条前向刷 VUID-08600；**同一 pass 内 push 范围必须逐字节相同**，大气四参数因此走 FrameUBO。
 - ⚠⚠ 三处"看着能省"的雷：**默认槽不能空**（DBuffer 必须 `m_defaultTransparent`；探针 binding 23 绑 1×1
   全黑 cube array）；**材质按名共享缓存**（父子的材质覆盖存盘即丢）。
 - ⚠⚠ **水体没有网格** → 不在绘制列表/BVH（`WaterPass` 只看 `WaterBody`）。⚠ **出生点 = `GameStartComponent`**

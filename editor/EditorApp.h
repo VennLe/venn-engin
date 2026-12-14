@@ -35,6 +35,8 @@
 // ============================================================
 
 #include "core/Application.h"
+#include "material/MaterialGraph.h"   // P4：活动材质图桥接需要完整类型
+#include <cstdint>
 #include "animation/AnimatorSystem.h"
 #include "character/ViewRig.h"      // m_playEyeDamp / m_playViewBlend（成员需要完整类型）
 // 四态 locomotion（P4）：编辑器 Play 与运行时共用同一份实现
@@ -50,6 +52,12 @@
 #include "scene/LevelStreamer.h"
 // C8 导航：`nav::NavSystem m_nav;` 按值成员 → 需要完整类型。
 #include "nav/NavSystem.h"
+// P0-2 行为树桥层 + 面板（按值成员 / unique_ptr 成员 → 需要完整类型）。
+#include "scene/AiRuntime.h"
+#include "scene/RealtimeRuntime.h"   // P0-3 冷却 / 秒级状态 / 判定框
+#include "scene/InteractionRuntime.h" // P0-4 交互（占用差分 / 规则 / tween）
+#include "editor/BehaviorTreePanel.h"
+#include "editor/InteractionPanel.h"
 // P2：`scene::GameplayRuntime m_gameplay;` 同上（按值成员）。
 // ⚠ 这个头会把 `gameplay/Stats.h` / `TurnQueue.h` 带进来 —— 它们只依赖
 //   `<string>` / `<vector>`，所以编辑器这边没有额外的编译代价。
@@ -70,6 +78,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // 物理世界（R7-1）。只前向声明 —— 完整类型只在本类的 .cpp 里需要，头文件
@@ -157,6 +166,13 @@ class EditorApp : public core::Application, public EditorHost {
 public:
     EditorApp();
     ~EditorApp() override;
+
+    // P4 材质图：把当前编辑器图编译并上传为 GPU 活动程序。
+    // core::Application::renderer() 是 protected，AgentCommands / 面板
+    // 拿不到，所以在这里开一个最小 public 桥（返回 program 槽，0=失败）。
+    std::uint32_t applyActiveMaterialGraph(
+        const materialgraph::MaterialGraph& graph, std::uint32_t mask = 0);
+    void clearActiveMaterialGraph();
 
     // ---------------------------------------------------------- EditorHost
     void applyWorkspace(int index) override;
@@ -799,6 +815,37 @@ private:
     //   毫秒，按钮/命令触发，不在每帧路径上）。
     nav::NavSystem m_nav;
     std::unique_ptr<NavPanel> m_navPanel;
+    // ---- P0-2 行为树（2026-12-14）----
+    // ⚠ 只在 **Play** 里 tick：编辑态推进行为树会改编辑场景的 Transform
+    //   并进 undo 栈（与 `m_nav` 同一条理由）。
+    scene::AiRuntime m_ai;
+    std::unique_ptr<BehaviorTreePanel> m_aiPanel;
+    uint64_t m_aiFrame = 0;   // 编辑器没有渲染帧号，AI 自己数一个（只给脚本的 `frame`）
+    void preloadBehaviorTrees();
+    void tickAi(float dt);
+    std::string behaviorTreeIo(bool save, const std::string& rel, ai::BtTree& tree);
+    std::string attachBehaviorTree(scene::Scene& sc, ecs::Entity e, const std::string& rel);
+    static void panelDrawBehaviorTree(EditorApp& a);
+    // ---- P1-2 交互清单（2026-12-14）----
+    // ⚠ 面板**不持有** `m_ia`（与 BehaviorTreePanel 同一条边界）：数据通过
+    //   回调注入，按钮与 `interaction.*` 命令因此走**同一个**函数。
+    std::unique_ptr<InteractionPanel> m_iaPanel;
+    static void panelDrawInteraction(EditorApp& a);
+    // 断链查询（Inspector 与清单面板**共用同一个**回调 —— 两边红得不一样
+    // 才是最难查的那种错）。
+    std::vector<interaction::LinkIssue> linkIssuesOf(ecs::Entity e);
+    std::vector<editor::InteractionPanel::Wire> interactionWires();
+    // 编辑态的只读接线（`tickInteraction` 只在 Play 里跑 —— 见 .cpp）。
+    void ensureInteractionAttached();
+    scene::Scene* m_iaLinkScene = nullptr;   // 名字表是为哪个场景建的
+    // ---- P0-3 实时玩法（2026-12-14）----
+    // ⚠ 同样只在 **Play** 里 tick（编辑态推进会改血量并进 undo 栈）。
+    scene::RealtimeRuntime m_rt;
+    void tickRealtime(float dt);
+    // ---- P0-4 交互（2026-12-14）----
+    // ⚠ 同样只在 **Play** 里 tick（编辑态推进会改状态 / 变换并进 undo 栈）。
+    scene::InteractionRuntime m_ia;
+    void tickInteraction(float dt);
     // 烘一张网格并装进 `sys`。返回一行 `NAV-BAKE …`（面板状态栏与命令回显共用）。
     std::string bakeNav(const nav::NavGridDesc& d, nav::NavSystem& sys);
     // 网格资产存/取（`assets/<rel>`）。返回一行 `NAV-GRID …`。
@@ -964,6 +1011,13 @@ private:
     void stepPhysics(float dt);
     // 丢掉物理世界（Stop / 退出 Play 时）。
     void destroyPhysicsWorld();
+    // P0-5：脚本 / 交互 tween 改了实体变换 → 同一帧把刚体摆过去。
+    // 返回 false = 这个实体没有刚体（不是错误）。
+    bool syncBodyFromScene(ecs::Entity e);
+    // `PHYS-BODY-SYNC` / `PHYS-STATIC-MOVED` 的去重集合（每实体只打一行；
+    // tween 每帧都同步，不去重会刷屏）。建 / 毁物理世界时清空。
+    std::unordered_set<ecs::EntityId> m_bodySynced;
+    std::unordered_set<ecs::EntityId> m_bodyStaticWarned;
 
     // ---- 骨骼动画（角色链 A0-3）----
     // 推进 `SkinnedMeshComponent::time` 并重算关节矩阵。

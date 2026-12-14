@@ -194,6 +194,40 @@ void BindlessTextures::writeSlot(uint32_t index, VkImageView view,
     }
 }
 
+void BindlessTextures::setMaterialGraph(const assets::Material* mat,
+                                        uint32_t slot, uint32_t count,
+                                        uint32_t mask) {
+    if (!mat) return;
+    if (slot == 0 || count == 0) {
+        m_graphOf.erase(mat);
+        return;
+    }
+    m_graphOf[mat] = GraphBinding{slot, count, mask};
+}
+
+void BindlessTextures::setDefaultMaterialGraph(uint32_t slot, uint32_t count,
+                                               uint32_t mask) {
+    m_defaultGraph = GraphBinding{slot, count, mask};
+}
+
+void BindlessTextures::defaultMaterialGraphInfo(uint32_t* slot, uint32_t* count,
+                                                 uint32_t* mask) const {
+    if (slot)  *slot  = m_defaultGraph.slot;
+    if (count) *count = m_defaultGraph.count;
+    if (mask)  *mask  = m_defaultGraph.mask;
+}
+
+bool BindlessTextures::materialGraphInfo(const assets::Material* mat,
+                                         uint32_t* slot, uint32_t* count,
+                                         uint32_t* mask) const {
+    const auto it = m_graphOf.find(mat);
+    if (it == m_graphOf.end()) return false;
+    if (slot) *slot = it->second.slot;
+    if (count) *count = it->second.count;
+    if (mask) *mask = it->second.mask;
+    return true;
+}
+
 uint32_t BindlessTextures::materialPage(const assets::Material& mat) {
     if (!m_ready) return 0;
 
@@ -283,6 +317,14 @@ uint32_t BindlessTextures::materialPage(const assets::Material& mat) {
     //   cotangentFrame）。
     rec.spare2 = glm::vec4(mat.eyeStrength, mat.eyeIrisDepth,
                            mat.eyeCatchlight, 0.0f);
+    // graph（P3/P4）：材质图程序在 SSBO 里的槽位。没绑定 → 全 0 →
+    // pbr.frag 的 execMaterialGraph 在 count==0 时立刻返回（关 = 基线）。
+    const auto git = m_graphOf.find(&mat);
+    const GraphBinding& gb = (git != m_graphOf.end()) ? git->second
+                                                      : m_defaultGraph;
+    rec.graph = glm::vec4(static_cast<float>(gb.slot),
+                          static_cast<float>(gb.count),
+                          static_cast<float>(gb.mask), 0.0f);
     m_pageMapped[m_frame][page] = rec;
 
     m_pageOf.emplace(&mat, page);

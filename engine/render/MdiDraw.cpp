@@ -246,7 +246,20 @@ bool MdiDraw::beginFrame(uint32_t frameIndex,
     if (n == 0 || n != objBatch.size() || commands.empty()) return false;
     // 容量是构造时一次分到底的固定上限，超了只能退回旧路径（不是扩容，
     // 而是本帧不启用 MDI —— 换 buffer 会牵动 set 0 的 binding 15）。
-    if (n > kMaxObjects || commands.size() > kMaxBatches) return false;
+    //
+    // ⚠ 正常情况下走不到这里：`Renderer::buildMdiFrameData()` 用**同一组
+    // 常量**先拦了一道（那里才是真正的失效点，也在那里打 WARN）。这道是
+    // 防御 —— 万一以后有人绕过 buildMdiFrameData 直接喂数据，这里至少
+    // 不会静默写越界。
+    if (n > kMaxObjects || commands.size() > kMaxBatches) {
+        VK_LOG_WARN("MDI: beginFrame 容量超限（objects=%u/%u）—— "
+                    "调用方没有先拦，怀疑有绕过 buildMdiFrameData 的路径。",
+                    n, kMaxObjects);
+        m_stats.candidates = 0;
+        m_stats.batches = 0;
+        m_stats.submissions = 0;
+        return false;
+    }
     if (!m_ready) return false;
 
     auto& f = m_frames[frameIndex % m_frames.size()];

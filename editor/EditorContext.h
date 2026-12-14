@@ -78,6 +78,10 @@
 #include "SelectionModes.h" // 选择方式（Tab 径向菜单：点选 / 框选 / 套索 / 刷选）
 #include "Workspace.h"      // WorkspaceManager / ViewportLayout
 
+#include "material/MaterialGraph.h"  // P4：活动材质图回调需要完整类型
+#include <cstdint>
+#include <functional>
+#include <utility>
 #include "core/InputMap.h"
 // P1：structuralEdit() 是模板，GCC 的 -Wtemplate-body 要求在**模板定义处**
 // 就能看到 VK_LOG_* 的声明；以前靠 AssetManager.h 的传递包含偶然成立，
@@ -673,6 +677,21 @@ public:
     void setSelectionMode(SelectionMode m);
     SelectionMode& selectionModeRef() { return m_selectionMode; }
 
+    // ---------------------------------------------------------- 框选遮挡（2026-11-25）
+    //
+    // 用户原话：「在框选物体的时候，选择方式那里，框选那里加一个功能，
+    // 可以设置，是否包含空间中被遮挡的其他物体」。
+    //
+    // 默认 true = **保持引入本功能之前的旧行为**：框选只看世界 AABB 的屏幕
+    // 投影矩形与框是否相交，不看深度，于是墙后面的物体照样会被框进来
+    // （相当于 Blender 的 X-Ray 开着）。关掉之后才启用 BVH 射线遮挡过滤。
+    //
+    // 与四种"手感"状态不同，这是**设置项**：要落盘（prefsTable 里的
+    // `select.includeOccluded`），重启后仍然生效；四个选择方式入口共用它。
+    bool boxIncludeOccluded() const { return m_boxIncludeOccluded; }
+    bool& boxIncludeOccludedRef() { return m_boxIncludeOccluded; }
+    void setBoxIncludeOccluded(bool v);
+
     // ---------------------------------------------------------- 吸附
     // 平移 / 旋转 / 缩放**各有一套独立的开关 + 步长** —— 这就是 UE5
     // 视口工具条上的模型（勾选框 + 数值 + 下拉预设，三种变换互不影响）。
@@ -1021,6 +1040,29 @@ public:
         return true;
     }
 
+    // ---- P4：材质图 → GPU 活动程序 ----------------------------------
+    // EditorContext 刻意不认识 Renderer（见文件头「依赖方向保持单向」）。
+    // 面板只发图，EditorApp 在构造时注入真正的上传回调。
+    // 返回 program 槽号，0 = 未接线 / 编译上传失败。
+    using MaterialGraphApplyFn =
+        std::function<std::uint32_t(const materialgraph::MaterialGraph&)>;
+    void setMaterialGraphApplyHook(MaterialGraphApplyFn fn) {
+        m_matGraphApply = std::move(fn);
+    }
+    void setMaterialGraphClearHook(std::function<void()> fn) {
+        m_matGraphClear = std::move(fn);
+    }
+    std::uint32_t applyMaterialGraph(
+        const materialgraph::MaterialGraph& g) const {
+        return m_matGraphApply ? m_matGraphApply(g) : 0u;
+    }
+    void clearMaterialGraph() const {
+        if (m_matGraphClear) m_matGraphClear();
+    }
+    bool materialGraphApplyAvailable() const {
+        return static_cast<bool>(m_matGraphApply);
+    }
+
     // ---------------------------------------------------------- 反射探针（R5-1）
     // Inspector 的 "Capture" 按钮请求**立刻重捕一次**全部探针。
     // 与角色窗口同一个套路：本类不认识 Renderer（那要拖进整条渲染头
@@ -1183,6 +1225,11 @@ private:
     // 所以"从没按过 Tab"的会话与上一版逐帧一致。
     SelectionMode m_selectionMode = SelectionMode::Pick;
 
+    // 框选是否把被遮挡物体一起框进来。默认 true = 旧行为（AABB 投影相交，
+    // 不看深度）。⚠ 若要改这里，**必须同步** prefsTable() 里
+    // `select.includeOccluded` 的 `def` —— Reset All 会把人送回那个值。
+    bool m_boxIncludeOccluded = true;
+
     // 吸附：三套独立（平移 / 旋转 / 缩放）。
     //
     // ⚠ 2026-10-17 按用户要求改成**默认全开**（原来是跟 UE5 一样默认关）。
@@ -1270,6 +1317,9 @@ private:
     // 待打开材质节点图的 .vmat 路径（见 requestMaterialGraph）
     bool m_matGraphRequest = false;
     std::string m_matGraphPath;
+    // P4：GPU 上传回调（EditorApp 注入，本类不拥有 Renderer）
+    MaterialGraphApplyFn m_matGraphApply;
+    std::function<void()> m_matGraphClear;
 
     // R5-1：待处理的"立刻重捕反射探针"请求（Inspector 的 Capture 按钮）
     bool m_probeCaptureRequest = false;

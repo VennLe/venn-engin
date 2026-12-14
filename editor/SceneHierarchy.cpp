@@ -8,10 +8,15 @@
 #include "core/Logger.h"
 #include "EditorDragDrop.h"
 #include "EditorIcons.h"
+#include "assets/AssetManager.h"
+#include "assets/Material.h"
+#include "assets/Mesh.h"
 #include "ecs/Components.h"
 #include "scene/Camera.h"
 #include "scene/Prefab.h"
 #include "scene/Scene.h"
+
+#include <glm/glm.hpp>
 
 #include <imgui.h>
 
@@ -71,6 +76,10 @@ ecs::Entity duplicateEntity(scene::Scene& scene, ecs::Entity src,
         w.add<ecs::MeshComponent>(dst, *sm);
     if (const auto* sm = w.get<ecs::MaterialComponent>(src))
         w.add<ecs::MaterialComponent>(dst, *sm);
+    // 2026-12-04：碰撞体是"内容"组件，复制必须带上 —— 否则自动挂载 /
+    // 右键加的碰撞体在 Ctrl+D 之后凭空消失，副本又会穿过场景。
+    if (const auto* sc = w.get<ecs::CollisionComponent>(src))
+        w.add<ecs::CollisionComponent>(dst, *sc);
     if (const auto* sv = w.get<ecs::VisibilityComponent>(src)) {
         if (auto* dv = w.get<ecs::VisibilityComponent>(dst)) *dv = *sv;
     }
@@ -1595,6 +1604,203 @@ void SceneHierarchy::duplicateSelection() {
                          : TR("Duplicated ") + onlyName);
         VK_LOG_INFO("HIER-DUP n=%zu", dups.size());
     }
+}
+
+// ---------------------------------------------------------------- Ctrl+J Join
+//
+// Blender 的 Join：把多选的若干网格物体合成**一个物体**。不是打组，也不是
+// 把网格塞进一个文件夹 —— 结果只有一个实体、一份网格；材质则按索引区间
+// 分段保留各自的那一份（见 MaterialComponent::slots）。
+//
+// 三条语义（与 Blender 对齐，也是最容易写错的地方）：
+//   ① 结果继承**主选中项**的世界变换：其余源的顶点要乘
+//      inverse(M_active) * M_src 烘焙进 active 的局部空间，法线走逆转置。
+//      直接把世界坐标塞进顶点会等于"合并完整个物体飘到两倍远"。
+//   ② 合并只拼几何、**不合并材质**：每个来源在索引缓冲里占一段连续区间，
+//      槽表记下 {区间, 该来源的材质}，渲染层展开成多次绘制逐段推材质。
+//      相邻同材质段会合成一段，避免同材质物体退化成 N 次 draw。
+//   ③ 整批一次 structuralEdit，Ctrl+Z 一次全部回滚（槽表随场景快照恢复）。
+//
+// 明确不做的：带子节点的物体（Join 只吃几何，留着子节点会变成孤儿）、
+// 蒙皮网格（joint 下标是各自骨架内的，跨骨架拼接必然错位）。这两种情况
+// 直接拒绝并说明，比"看起来合上了、一动就散架"强。
+void SceneHierarchy::joinSelection() {
+    if (!m_ctx.isEditing()) return;
+    scene::Scene& sc = m_ctx.editorScene();
+    ecs::World& w = sc.world();
+
+    // ① 摊平选择集：只认活着、有网格的实体。
+    std::vector<ecs::Entity> srcs;
+    for (ecs::Entity e : m_ctx.selectionSet()) {
+        if (!e.valid() || !w.alive(e)) continue;
+        const auto* mc = w.get<ecs::MeshComponent>(e);
+        if (!mc || !mc->mesh || mc->mesh->vertices().empty()) continue;
+        srcs.push_back(e);
+    }
+    if (srcs.size() < 2) {
+        m_ctx.notify(TR("Select at least two mesh objects to join"));
+        VK_LOG_INFO("HIER-JOIN skip reason=need-two n=%zu", srcs.size());
+        return;
+    }
+
+    // 主选中项 = 结果物体。selectMany 保证它还在集合里；万一不在（比如
+    // 刚删过），退回第一个源。
+    ecs::Entity active = m_ctx.selection();
+    if (std::find(srcs.begin(), srcs.end(), active) == srcs.end())
+        active = srcs.front();
+
+    for (ecs::Entity e : srcs) {
+        if (const auto* h = w.get<ecs::HierarchyComponent>(e)) {
+            if (!h->children.empty()) {
+                m_ctx.notify(TR("Joining objects with children is not supported"));
+                VK_LOG_INFO("HIER-JOIN skip reason=has-children");
+                return;
+            }
+        }
+    }
+
+    // ② 拼顶点 / 索引。active 自己也在 srcs 里，它的 rel 是单位阵 ——
+    //    走同一条路径，省一处特例，也保证结果里它的几何逐位不变。
+    const glm::mat4 invActive = glm::inverse(sc.worldMatrix(active));
+    std::vector<assets::Vertex> verts;
+    std::vector<uint32_t> idx;
+    std::size_t matDiff = 0;
+    // 材质槽：几何拼成一份，但每个来源的面继续用自己原来的材质。
+    // 槽表按索引区间记录，渲染层据此把整块 mesh 展开成多次绘制。
+    std::vector<ecs::MaterialSlot> slots;
+    const auto* activeMatC = w.get<ecs::MaterialComponent>(active);
+    assets::Material* activeMat =
+        activeMatC ? activeMatC->material : nullptr;
+
+    for (ecs::Entity e : srcs) {
+        const auto* mc = w.get<ecs::MeshComponent>(e);
+        const auto& vv = mc->mesh->vertices();
+        const auto& ii = mc->mesh->indices();
+        const auto* mm = w.get<ecs::MaterialComponent>(e);
+        if ((mm ? mm->material : nullptr) != activeMat) ++matDiff;
+
+        for (const assets::Vertex& v : vv) {
+            // 蒙皮顶点不属于静态网格合并的语义范围，整批拒绝。
+            const float wsum = v.weights.x + v.weights.y + v.weights.z +
+                               v.weights.w;
+            if (wsum > 1.0e-4f) {
+                m_ctx.notify(TR("Skinned meshes cannot be joined"));
+                VK_LOG_INFO("HIER-JOIN skip reason=skinned");
+                return;
+            }
+        }
+
+        const glm::mat4 rel = invActive * sc.worldMatrix(e);
+        const glm::mat3 nrm = glm::transpose(glm::inverse(glm::mat3(rel)));
+        const uint32_t base = static_cast<uint32_t>(verts.size());
+        const uint32_t firstIndex = static_cast<uint32_t>(idx.size());
+        for (const assets::Vertex& v : vv) {
+            assets::Vertex o = v;
+            o.pos = glm::vec3(rel * glm::vec4(v.pos, 1.0f));
+            const glm::vec3 n = nrm * v.normal;
+            if (glm::dot(n, n) > 1.0e-12f) o.normal = glm::normalize(n);
+            verts.push_back(o);
+        }
+        if (ii.empty()) {
+            // 非索引网格：补一份顺序索引，保持"每个源一段连续顶点"的口径。
+            for (uint32_t k = 0; k < vv.size(); ++k) idx.push_back(base + k);
+        } else {
+            for (uint32_t k : ii) idx.push_back(base + k);
+        }
+
+        // 每个来源在索引缓冲里正好占一段连续区间。相邻两个来源若材质
+        // 相同就合成一段 —— 合并一堆同材质物体时不该退化成 N 次 draw。
+        const uint32_t indexCount =
+            static_cast<uint32_t>(idx.size()) - firstIndex;
+        if (indexCount > 0) {
+            assets::Material* segMat = mm ? mm->material : nullptr;
+            // 前向路径会跳过空材质的绘制项：没有材质的来源回退到主材质，
+            // 否则合并后那一段几何会凭空消失。
+            if (!segMat) segMat = activeMat;
+            if (!slots.empty() && slots.back().material == segMat &&
+                slots.back().firstIndex + slots.back().indexCount ==
+                    firstIndex) {
+                slots.back().indexCount += indexCount;
+            } else {
+                slots.push_back(
+                    ecs::MaterialSlot{segMat, firstIndex, indexCount});
+            }
+        }
+    }
+    if (verts.empty() || idx.empty()) {
+        VK_LOG_INFO("HIER-JOIN skip reason=empty-geometry");
+        return;
+    }
+
+    // ③ 注册成会话内资产。registerMesh 对同名键是"直接复用"，所以键里
+    //    带递增 rev —— 连续两次 Ctrl+J 必须拿到两份不同的网格。
+    static int s_joinRev = 0;
+    char key[96];
+    // i18n-keep：这是 AssetManager 的缓存键（纯 ID），翻成中文会破坏键名。
+    std::snprintf(key, sizeof(key), "editor/join/%u/%d",  // i18n-keep
+                  static_cast<unsigned>(active.id), ++s_joinRev);
+    const std::size_t vcount = verts.size();
+    const std::size_t icount = idx.size();
+    assets::Mesh* joined =
+        m_ctx.assets().registerMesh(key, std::move(verts), std::move(idx));
+    if (!joined) {
+        VK_LOG_ERROR("HIER-JOIN registerMesh failed key=%s", key);
+        return;
+    }
+    // 让场景快照能把它读回来（Ctrl+Z 之后不是空实体）。见
+    // SceneSerializer.cpp 的 runtime 分支。
+    assets::MeshSource ms;
+    ms.kind = assets::MeshSource::Kind::Runtime;
+    ms.name = key;
+    joined->setSource(ms);
+
+    const std::string label = "Join " + std::to_string(srcs.size()) + " objects";
+    m_ctx.structuralEdit(label, [&] {
+        if (auto* mc = w.get<ecs::MeshComponent>(active)) {
+            mc->mesh = joined;
+            mc->params = ecs::MeshPrimitiveParams{};  // 不再是内置图元
+        }
+        // 材质槽写进结果实体：几何只有一份，但各段沿用各自材质。
+        // 主材质 material 保持不动（缺省 / 兼容入口），slots 非空时
+        // 渲染层按槽展开，逐段推自己的材质参数与材质页号。
+        if (!slots.empty()) {
+            if (auto* matc = w.get<ecs::MaterialComponent>(active)) {
+                matc->slots = slots;
+            } else {
+                ecs::MaterialComponent fresh;
+                fresh.slots = slots;
+                w.add<ecs::MaterialComponent>(active, fresh);
+            }
+        }
+        for (ecs::Entity victim : srcs) {
+            if (victim.id == active.id) continue;
+            // 与 deleteSelection 同一套摘链：不留下 parent 指向死 id 的孤儿。
+            if (auto* h = w.get<ecs::HierarchyComponent>(victim)) {
+                if (h->parent != ecs::kInvalidEntity) {
+                    const ecs::Entity parent = w.handle(h->parent);
+                    if (auto* ph = w.get<ecs::HierarchyComponent>(parent)) {
+                        auto& kids = ph->children;
+                        kids.erase(std::remove(kids.begin(), kids.end(),
+                                               victim.id),
+                                   kids.end());
+                    }
+                }
+            }
+            w.destroy(victim);
+        }
+    });
+
+    m_ctx.select(active);
+    m_ctx.validateSelection();
+    m_ctx.dirty() = true;
+    m_ctx.setStatus(label);
+    m_ctx.notify(slots.size() > 1
+                     ? TR("Joined objects: each part keeps its own material")
+                     : TR("Joined ") + std::to_string(srcs.size()) +
+                           TR(" objects"));
+    // 旧字段顺序与前缀逐位不动，slots 追加在末尾，既有脚本继续可解析。
+    VK_LOG_INFO("HIER-JOIN n=%zu verts=%zu idx=%zu matdiff=%zu key=%s slots=%zu",
+                srcs.size(), vcount, icount, matDiff, key, slots.size());
 }
 
 void SceneHierarchy::deleteSelection() {

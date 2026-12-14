@@ -162,6 +162,25 @@ struct ScriptWorldActions {
     std::function<void(ecs::Entity, glm::vec3)> impulse;  // 质量已含在刚体里
     std::function<bool(ecs::Entity)> grounded;
 
+    // ---- 变换 → 刚体（P0-5，2026-12-14）----
+    //
+    // `setPos` / `setRot` 写完 `TransformComponent` 之后**同一帧**调它，
+    // 由宿主把刚体摆到"这个实体现在的世界位姿"上。返回 false = 没有刚体
+    // （**不是错误**：没有碰撞体的实体本来就没有刚体）。
+    //
+    // ⚠ 为什么只传实体、不传 (pos, rot)：刚体的位姿是**碰撞体**的世界矩阵
+    //   （`scene.worldMatrix(e) * CollisionComponent::localMatrix()`，见
+    //   `physics/ScenePhysics.cpp` 的 sync / writeBack 两处），不是实体的。
+    //   让脚本层去算这个偏移就是把 physics 的概念漏进 script —— 分层不允许，
+    //   而且两处各算一次必然漂移。
+    //
+    // ⚠ 为什么必须同一帧：只写 Transform 的话，下一次物理步进会用刚体自己的
+    //   位置把变换"改回去"（动态体经 `writeBackToScene` 写回），症状是
+    //   "设了位置又弹回原处"，而日志一行都没有。**静态体 / 纯触发体更糟**：
+    //   没有任何东西会把它们从场景同步回去 —— 门板转开了，看不见的墙还在。
+    //   宿主对静态体要打一条 `PHYS-STATIC-MOVED`（门这类应该是运动学体）。
+    std::function<bool(ecs::Entity)> syncBodyFromScene;
+
     // 输入（S3）。动作名走 InputMap，不是键码。
     std::function<bool(const std::string&)> pressed, held, released;
     std::function<float(const std::string&)> axis;
@@ -268,7 +287,7 @@ struct ScriptWorldActions {
     //   `castCard(idx)` → 打出手牌第 idx 张并**结算**，返回实际造成的伤害
     //   `drawCards(n)`  → 抽 n 张，返回实际抽到几张
     //
-    // 目标由宿主解析（"第一个别人"，见 `GameplayRuntime::firstOtherGameplayEntity`），
+    // 目标由宿主解析（"第一个敌方"，见 `GameplayRuntime::firstEnemyOf`），
     // 因为脚本层没有"选中"这个概念 —— 让脚本传实体参数会逼作者手写运行时
     // 序号，换一次加载就失效。
     //
@@ -350,6 +369,79 @@ struct ScriptWorldActions {
     //   好感度就是 0"是正确语义，不是笔误）。
     std::function<bool(const std::string&, double)> setFlag;
     std::function<double(const std::string&)> getFlag;
+
+    // ---- 阵营（P0-1，2026-12-14）----
+    //
+    // 语义见 `gameplay/Team.h` 与 `GameplayRuntime::enemiesOf` / `relationOf`：
+    //   · `getTeam(e)`    → team 值（没有玩法组件 → 0）
+    //   · `setTeam(e, n)` → 改 team。**没有玩法组件时返回 false 且什么都不做**
+    //     —— 阵营是玩法组件的一部分，给一个纯装饰实体设 team 没有意义，
+    //     而凭空 `add<GameplayComponent>` 会造出一个不完整的玩法单位
+    //     （没有属性、没有状态），比不设更糟。
+    //   · `isEnemy(a, b)` → b 是不是 a 的敌人（自己永远不是自己的敌人）
+    //   · `enemyCount(e)` → 敌方数量
+    //   · `enemiesOf(e)`  → 敌方实体列表（不含自己）
+    //
+    // ⚠ 与 `getAttr` / `gameplayHasAttr` 同一条纪律：**没装回调时脚本调用要
+    //   报错**，不能静默返回 0 —— "阵营永远是 0"和"宿主没接"必须能分开。
+    std::function<int(ecs::Entity)> getTeam;
+    std::function<bool(ecs::Entity, int)> setTeam;
+    std::function<bool(ecs::Entity, ecs::Entity)> isEnemy;
+    std::function<int(ecs::Entity)> enemyCount;
+    std::function<std::vector<ecs::Entity>(ecs::Entity)> enemiesOf;
+
+    // ---- 实时（P0-3，2026-12-14）----
+    //
+    // 五件，全部作用于 **self**（与 `getAttr` / `navGoto` 同一条纪律：脚本没有
+    // "选中"这个概念）。
+    //   `cooldownStart(id, seconds)` → 1 = 真的改了（`seconds <= 0` 是"重置冷却"）
+    //   `cooldownReady(id)`         → 1 = 能用（⚠ 没登记过的 id 也是 1 ——
+    //                                   "没冷却就可用"；要区分先看 `cooldownLeft`）
+    //   `cooldownLeft(id)`          → 剩余秒（没登记 → 0）
+    //   `hitStart(id)` / `hitStop(id)` → 1 = 找到这个判定框了
+    //
+    // ⚠ 与 `getAttr` / `getTeam` 同一条纪律：**没装回调时脚本调用要报错**，
+    //   不能静默返回 0 —— "冷却永远是 0（技能随便放）"和"宿主没接实时层"
+    //   必须能分开。
+    std::function<bool(ecs::Entity, const std::string&, float)> cooldownStart;
+    std::function<bool(ecs::Entity, const std::string&)> cooldownReady;
+    std::function<float(ecs::Entity, const std::string&)> cooldownLeft;
+    // 总时长（读条用）。⚠ 见 `Builtin::CooldownTotal` 的注释 —— 它存在的理由
+    // 是验"读档后读条不变 1/1"，`cooldownLeft` 验不出那条。
+    std::function<float(ecs::Entity, const std::string&)> cooldownTotal;
+    std::function<bool(ecs::Entity, const std::string&)> hitStart;
+    std::function<bool(ecs::Entity, const std::string&)> hitStop;
+
+    // ---- 交互（P0-4，2026-12-14）----
+    //
+    // 四件。交互的主路径是**声明式规则**（Inspector 里配），这四件是逃生舱：
+    //   `interactState()`        → self 当前状态名（字符串）
+    //   `setInteractState(name)` → 1 = 真的改了
+    //   `emitEvent(name)`        → 往事件总线丢一个具名事件（全局，不限 self）
+    //   `setInteractable(on)`    → 开关交互体（关掉后不产出任何事件）
+    //
+    // ⚠ 与上面同一条纪律：**没装回调时脚本调用要报错**。静默返回 0 的症状是
+    //   "我脚本写了状态，怎么门还是关着"，而真正的原因是宿主没接交互层。
+    std::function<std::string(ecs::Entity)> interactState;
+    std::function<bool(ecs::Entity, const std::string&)> setInteractState;
+    std::function<bool(const std::string&)> emitEvent;
+    std::function<bool(ecs::Entity, bool)> setInteractable;
+
+    // ---- 内建 tween（P1-1，2026-12-14）----
+    //
+    // 脚本侧的 `tweenPos / tweenRot / tweenScale(e, target, sec[, ease])` 与
+    // `tweenStop(e)` 落到这里。**不要求实体是交互体** —— 抽屉 / 升降台 /
+    // 相机推拉都用它。
+    //
+    // ⚠ `channel` / `ease` 传的是**名字**（"pos" / "rot" / "scale"、
+    //   "outCubic" / "linear" …）：脚本层不认识 `interaction` 的枚举，
+    //   认不认得由宿主判（返回 false → 脚本层报错）。`ease` 空 = 默认缓动。
+    // ⚠ 位置 / 缩放是**局部**绝对值，旋转是**度**（与 `setPos` / `setRot` 同一口径）。
+    // ⚠ 与交互四件同一条纪律：没装回调时脚本调用必须**报错**，不静默不动。
+    std::function<bool(ecs::Entity, const std::string&, glm::vec3, float, const std::string&)>
+        tweenEntity;
+    // 停掉该实体上所有补间，**停在当前值**（不跳到终值）。返回是否停了东西。
+    std::function<bool(ecs::Entity)> stopTweens;
 
     // 关节（J5-4）。全部未安装时，脚本调用会**报错**而不是静默无操作
     // —— 与 `setVel` 缺失时 `noBody()` 报错同一条纪律。
@@ -587,6 +679,13 @@ class ScriptCoroutine;
 bool resumeCoroutine(ScriptCoroutine& coro);
 bool stepCoroutine(ScriptCoroutine& coro);
 
+// ★ S0-a：造一个空协程。**为什么要是自由函数**：`VksBackend` 适配层要建
+// 协程，但它不持有 `ScriptEngine`（后端只管"编译 + 建实例"，资产与热重载
+// 是宿主的事）。而协程的布局只在 `ScriptEngine.cpp` 里完整，所以开一个
+// 自由函数，`ScriptEngine::makeCoroutine()` 转调它 —— 两条路造出来的东西
+// **必须是同一个**（否则适配层与直连路径的协程会悄悄分叉）。
+std::shared_ptr<ScriptCoroutine> makeScriptCoroutine();
+
 // ---------------------------------------------------------------- 钩子（S3）
 
 // `on <hook> [(param)] { ... }` —— 脚本"响应"的入口。
@@ -602,7 +701,18 @@ enum class HookKind : uint8_t {
     Update,   // 每帧
     Collide,  // 碰上了（非触发体）
     Trigger,  // 进了触发体积
-    Exit      // 离开了
+    Exit,     // 离开了
+    // ★ P0-2（2026-12-14）：**具名钩子** `on call <name> { ... }`。
+    //
+    // 为什么不是函数：`.vks` 刻意不做函数定义（见本节开头）—— 函数要处理
+    // "谁调用、参数从哪来、返回值给谁"，而这条路线的目标是"能写玩法"。
+    // 行为树的动作叶子需要的只是"引擎在这一刻跑这段"，**具名钩子正好是
+    // 这个形状**，不必把整个语言推向"真语言"。
+    //
+    // 与其它钩子的区别：它**不由帧相位触发**，只由外部按名字显式调
+    // （`ScriptProgram::callNamed`）。`runFrame` 永远不会跑它 —— 漏了这一条
+    // 的话，行为树的叶子每帧都会被顺带执行一遍，症状是"敌人每帧都在攻击"。
+    Call,
 };
 
 const char* hookName(HookKind k);
@@ -619,6 +729,11 @@ struct HookBlock {
     uint32_t id = 0;
     // `on collide(other)` 的参数名。空 = 这个钩子不收参数。
     std::string param;
+    // ★ P0-2：`on call <name>` 的名字。其它钩子恒为空。
+    // ⚠ 同一个脚本里**同名 `on call` 只允许一个**（编译期报错）—— 两个同名
+    //   钩子的话"按名调用"到底调哪个就成了未定义行为，而症状是"改了一处
+    //   另一处也跑"。
+    std::string callName;
     int line = 1;
     std::vector<StmtPtr> body;
 };
@@ -693,6 +808,31 @@ public:
     const std::vector<std::unique_ptr<HookBlock>>& hooks() const {
         return m_hooks;
     }
+
+    // ★ P0-2：这个脚本里有没有叫 `name` 的 `on call` 钩子。
+    // 行为树在**加载期**用它判断"叶子指向的函数存在吗"，而不是等运行时
+    // 才发现打错字 —— 加载期就能把整棵树标红。
+    bool hasCallHook(const std::string& name) const;
+
+    // ★ P0-2：按名字跑一个 `on call` 钩子（行为树动作叶子的落点）。
+    //
+    // 返回值：
+    //   true  = 跑完了（钩子体全部执行，或在 wait 里挂起）
+    //   false = 没这个名字 / 出错（`err` 里有原因）
+    //
+    // ⚠ 具名钩子**不在帧相位里**（`runFrame` 不碰它），只由这里显式触发。
+    //
+    // ⚠ 挂起语义：钩子体里写了 `wait(...)` 会挂起在**它自己的协程**上，
+    //   下次调 `callNamed` 时继续。这与 `runFrame` 的协程是**两份** ——
+    //   共享一份的话，行为树叶子里的 wait 会和 `on update` 的帧栈互相踩，
+    //   症状是"敌人卡在 wait 里再也不更新"。所以调用方要传一个属于
+    //   "具名钩子通道"的 `ScriptCoroutine`。
+    //
+    // ⚠ 指令预算：`ctx.steps` 与 `runFrame` **共用同一个计数器**（每帧每
+    //   实例一份）—— 行为树叶子里的死循环必须和 `on update` 里的一样被
+    //   熔断，否则一个叶子就能冻住全场。
+    bool callNamed(const ScriptHost& host, ScriptRunContext& ctx, ScriptCoroutine& coro,
+                   const std::string& name, ScriptError& err);
 
     // 脚本里 print(...) 的输出（**只有老 run() 会写这里**；新接口写到
     // ctx.prints 指向的 vector。保留它是为了不破坏自检的写法）

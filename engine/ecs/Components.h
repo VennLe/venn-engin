@@ -54,6 +54,10 @@
 // P3-3 牌堆。`CardZones` 只再依赖 `GameRandom`（PCG32），仍然不反向依赖
 // ECS —— 与上面同一条分层纪律。
 #include "gameplay/CardZones.h"
+// P0-3 实时时间单位 + 判定框（`CooldownState` / `HitSpec` / `HitRuntime`）。
+// 同样只依赖 `gameplay/Stats.h` + glm，不反向依赖 ECS。
+#include "gameplay/Realtime.h"
+#include "interaction/Interaction.h"   // P0-4 交互（InteractableComponent）
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -62,6 +66,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <cstdint>
 
 namespace assets {
 class Mesh;
@@ -149,8 +154,24 @@ struct MeshComponent {
     MeshPrimitiveParams params;  // 只有内置图元才有意义
 };
 
+// 材质槽（2026-11-25）：Ctrl+J 把多个物体拼成一份几何后，每个来源的面
+// 还要继续用自己原来的材质。槽表描述「索引缓冲的哪一段用哪个材质」，
+// 渲染层据此把一个 mesh 展开成多次绘制（见 Renderer::buildDrawLists）。
+//
+// 刻意挂在 MaterialComponent 而不是 Mesh 上：Mesh 是共享资产（同一份几何
+// 可被多个实体引用），槽表是**实体级**的材质绑定；而且合并出来的网格是
+// 会话内 Runtime 资产，挂上去会在跨进程重开时跟着一起丢。
+struct MaterialSlot {
+    assets::Material* material = nullptr;  // 可空 → 走缺省材质
+    std::uint32_t firstIndex = 0;          // 索引起点（uint32 索引缓冲）
+    std::uint32_t indexCount = 0;          // 本段索引数
+};
+
 struct MaterialComponent {
-    assets::Material* material = nullptr;
+    assets::Material* material = nullptr;  // 主材质 / 缺省（单材质实体只用它）
+    // 非空时覆盖主材质：渲染按段展开，每段用槽里的材质。
+    // 空 = 老行为（整块 mesh 用主材质），所有既有场景逐位不受影响。
+    std::vector<MaterialSlot> slots;
 };
 
 // ---------------- 蒙皮网格（骨骼网格体）----------------
@@ -2368,7 +2389,11 @@ struct GameplayComponent {
     float speed = 100.0f;
     // 行动条当前值。运行时由 `GameplayRuntime::rebuildQueue/advance` 维护。
     float gauge = 0.0f;
-    // 队伍（0 = 己方，1 = 敌方）。只用于显示分组，不影响数值。
+    // 阵营（P0-1，2026-12-14）：team **不同即敌对**、相同即友方。
+    // ⚠ 全场景 team 都相同时**没有阵营区分** → "除自己以外的都是敌人"
+    //   （旧行为，保证既有场景逐字节不变）。语义与查询见 `gameplay/Team.h`
+    //   与 `GameplayRuntime::enemiesOf` / `alliesOf` / `firstEnemyOf`。
+    //   2026-12-14 之前这条注释写的是"只用于显示分组，不影响数值"。
     int team = 0;
     // 是否参与回合调度（陷阱/道具这种不行动的单位挂组件但设 false）。
     bool inTurnQueue = true;
@@ -2406,5 +2431,167 @@ struct HairFurComponent {
     fur::HairFurSettings settings;
 };
 
+// ---------------------------------------------------------------- 行为树（P0-2，2026-12-14）
+//
+// 挂在一个实体上 = "这个单位的决策由这份行为树驱动"。
+//
+// 落点为什么是**组件**而不是塞进 `NavSystem`：`NavSystem.h` 的头注释写着
+// 「它**不**做决策：打谁、什么时候去、去哪，全部由脚本 / 行为树 / 关卡作者
+// 设的 `goal` 决定。把决策塞进来的那一刻，这套东西就变成引擎里的一个 AI，
+// 而引擎应该有 AI 的**组件**，不是 AI」。
+//
+// ⚠ 序列化字段与运行态**分开**（与 `NavAgentComponent` 同一条纪律）：
+//   · 资产路径 / 参数 / 黑板（"记忆"）→ 存盘；
+//   · `ai::BtState` / 感知时钟 / 探针缓存 → 不存盘（"跑到哪了"不是内容）。
+//
+// ⚠ **黑板要存盘**。AI 的"记忆"（上次在哪看见玩家）丢了的话，读档后敌人
+//   立刻失忆 —— 而行为树的搜索节点会走回一个早已无关的位置。
+struct BehaviorTreeComponent {
+    // ---- 资产（序列化）----
+    // 行为树资产路径（相对 assets/，`ai/guard.vbt`）。空 = 没挂。
+    std::string treePath;
+
+    // ---- 感知参数（序列化）----
+    // 与 `ai::PerceptionParams` 逐字段对应。摊平在组件里而不是放一份
+    // `PerceptionParams` 值成员：组件头不 include `ai/`，保持 ecs 是叶子层。
+    float viewDistance = 12.0f;
+    float viewHalfAngle = 60.0f;
+    float memorySeconds = 3.0f;
+    float proximity = 1.5f;
+    float verticalTolerance = 3.0f;
+    // 感知每隔多少秒跑一次（0 = 每帧）。视锥判定要遍历候选 + 打射线，
+    // 是本轮最贵的一件事 —— 不需要每帧都重算。
+    float senseInterval = 0.1f;
+
+    // ---- 开关（序列化）----
+    bool enabled = true;
+
+    // ---- 黑板（序列化 —— AI 的记忆必须能存档）----
+    // 用 `std::map` 而不是 `std::unordered_map`：遍历/存档顺序要稳定，
+    // 否则场景文件每次存盘 diff 全是噪音（与 `ai::Blackboard` 同一条理由）。
+    // 桥层每帧把它拷进 `ai::Blackboard` 再拷回来 —— 组件层不引入 ai 依赖。
+    std::map<std::string, float> bbNumbers;
+    std::map<std::string, bool> bbBools;
+    std::map<std::string, glm::vec3> bbVec3s;
+    // 实体引用（槽位 + 代际）。代际必须一起存，否则实体被销毁复用后
+    // 黑板会静默指向别人。
+    struct BbEntity {
+        uint32_t id = 0xFFFFFFFFu;
+        uint32_t generation = 0;
+    };
+    std::map<std::string, BbEntity> bbEntities;
+
+    // ---- 运行态（**不序列化**）----
+    // 由 `scene::AiRuntime` 持有，这里只放桥层要跨帧用的最小量。
+    float senseTimer = 0.0f;    // 距离上次感知过了多久
+    float senseClock = 0.0f;    // 感知时钟（记忆衰减用）
+    bool treeLoaded = false;    // 资产加载成功了吗（失败要报错不静默）
+    std::string lastError;      // 加载 / tick 的最近一次错误（面板显示）
+    // 遥测：这一帧根节点返回了什么（面板 / 自动化判据）。
+    int lastStatus = 1;         // 0=success 1=failure 2=running（ai::BtStatus）
+    uint64_t ticks = 0;
+};
+
+// ---------------------------------------------------------------- 实时玩法（P0-3，2026-12-14）
+//
+// 挂在一个实体上 = "这个单位参与实时玩法"：它有技能冷却，也可能带攻击判定框。
+//
+// 为什么与 `GameplayComponent` 分开而不是塞进去：数值（属性 / 状态）与
+// **时间与空间**（冷却 / 判定框）是两套正交的东西。塞进 `GameplayComponent`
+// 会让回合制单位也背上冷却数组（永远为空但要存盘），而场景文件是按组件
+// 块写的 —— 混在一起意味着既有 18 个场景的 `gameplay` 块要加字段。
+// 分开的代价是"一个单位要挂两个组件"，而这正是编辑器里两个勾选框的事。
+//
+// ⚠ 序列化字段与运行态**分开**（与 `BehaviorTreeComponent` 同一条纪律）：
+//   · 冷却剩余 / 判定框规格 → 存盘（"这一刀还没转好"是这一局的进度）；
+//   · `HitRuntime`（激活时刻 / 已命中列表）→ **不存盘**：读档后这一刀本来
+//     就重来，存了反而会出现"读档后判定框半开着"这种没有意义的状态。
+struct RealtimeComponent {
+    // ---- 冷却（序列化）----
+    // ⚠ 顺序 = 插入顺序，不是字典序（`CooldownSet` 是 vector）。存盘按这个
+    //   顺序写，于是同一份进度两次存盘逐字节相同。
+    std::vector<gameplay::CooldownState> cooldowns;
+
+    // ---- 攻击判定框（序列化 —— 规格是内容）----
+    std::vector<gameplay::HitSpec> hitboxes;
+
+    // ---- 开关（序列化）----
+    bool enabled = true;
+
+    // ---- 运行态（**不序列化**）----
+    // 与 `hitboxes` **下标对齐**。⚠ 不能用 `id` 查（两个判定框可能同名，
+    // 而同名时"激活哪一个"是歧义的）——桥层保证两边下标一致。
+    std::vector<gameplay::HitRuntime> hitRuntime;
+};
+
+// 受击体。挂在**被打的那个**实体上。
+//
+// ⚠ 它与 `RealtimeComponent` 是两个组件，因为攻击者与受击者通常是不同
+//   实体；而"自己打自己"（自爆 / 反伤）要求同一个实体两个组件都能挂。
+//
+// ⚠ 受击体实体**必须有 `GameplayComponent`** 才能真的掉血：伤害结算走
+//   `GameplayRuntime::damage()`。没有玩法组件的受击体照样会被判定框命中，
+//   但伤害无处可去 —— 桥层会**计数并打日志**（`RT-HIT-NOGAMEPLAY`），
+//   不静默。症状"打了没反应"必须能一眼看出是"缺玩法组件"而不是"判定框没碰到"。
+struct HurtboxComponent {
+    gameplay::HitShape shape = gameplay::HitShape::Sphere;
+    float radius = 0.5f;
+    // 胶囊沿本地 Z 的半高（球忽略）。
+    float halfHeight = 0.0f;
+    // 相对实体的本地偏移（世界 = 实体世界矩阵 × offset）。
+    glm::vec3 offset{0.0f, 0.0f, 0.0f};
+
+    // 只接受带这个标签的攻击（与 `HitSpec::tag` 相等）。空 = 任何攻击都吃。
+    // ⚠ 拼错不会报错，只会"打头不掉血" —— 面板要同时显示两侧的标签。
+    std::string acceptTag;
+
+    bool enabled = true;
+};
+
+// ---------------------------------------------------------------- 交互（P0-4，2026-12-14）
+//
+// 挂在一个实体上 = "这个东西可以被靠近 / 被交互"：门、拉杆、宝箱、拾取物、
+// 传送点、对话点都是它。
+//
+// ⚠ 为什么**不**复用 `TriggerComponent`：那个组件的事件只在物理世界里产出，
+//   而编辑器 Play 根本没有 `ContactTracker`（全仓只在 runtime/），于是
+//   `on trigger` 在编辑器里永远不触发 —— "在编辑器里做游戏"这条回路就没了。
+//   本组件的检测是**纯几何**（`interaction::VolumeSpec`），编辑器与运行时
+//   逐位一致，且不要求物理世界存在。
+//
+// ⚠ 序列化字段与运行态**分开**（与 `BehaviorTreeComponent` /
+//   `RealtimeComponent` 同一条纪律）：
+//   · 体积 / 提示 / 规则 / **当前状态** → 存盘（"这扇门开着"是这一局的进度）；
+//   · 占用表 / tween 运行态 / 冷却剩余 → 不存盘（"门开到一半"不是内容）。
+struct InteractableComponent {
+    // ---- 体积（序列化）----
+    interaction::VolumeSpec volume;
+
+    // ---- 提示与输入（序列化）----
+    // i18n 键（`ui.prompt.door`）。空 = 不显示提示。
+    std::string promptKey;
+    // 走 InputMap 的**动作名**，不是键码（与脚本 `pressed("Interact")` 同一口径）。
+    std::string inputAction = "Interact";
+    // true = 走进去就触发（拾取物 / 传送点）；false = 要按键（门 / 拉杆）。
+    bool autoTrigger = false;
+    // 两次触发之间的最小间隔（秒）。0 = 无冷却。
+    float cooldown = 0.0f;
+
+    // ---- 状态与规则（序列化）----
+    // 当前状态名（"closed" / "open" / "locked"）。空 = 未设状态（`from` 非空的
+    // 规则因此不会命中 —— 这是有意的：没写状态的交互体不该被状态机接管）。
+    std::string state;
+    std::vector<interaction::Rule> rules;
+
+    // ---- 运行态（**不序列化**）----
+    // 上一帧在体积里的角色 id。⚠ 必须**升序 + 去重**（`normalizeIds`），
+    //   否则"站在门里"会被误判成一进一出，门反复开关。
+    std::vector<std::uint32_t> inside;
+    // 正在跑的补间（与规则里的 tween 动作对应）。
+    std::vector<interaction::TweenRuntime> tweens;
+    float stateTime = 0.0f;     // 进当前状态多久了
+    float cooldownLeft = 0.0f;  // 冷却剩余
+    std::uint64_t triggers = 0; // 累计命中规则次数（面板 / 判据）
+};
 
 } // namespace ecs

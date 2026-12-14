@@ -17,6 +17,7 @@
   assets/data/tutorial_house/materials/*.vmat  （刻意避开 assets/materials 的 14 项钉死断言）
   assets/scenes/tutorial_house/stage*.json
   assets/scenes/tutorial_house/house_demo*.json
+  assets/scenes/tutorial_house/first_person_start.json  （第一人称模板起始场景）
 
 用法：
   python tools/gen_material_editor_house_demo.py
@@ -312,6 +313,40 @@ def light_entity(name, pos, color, intensity, light_range) -> dict:
     }
 
 
+def first_person_game_start():
+    """模板起始场景的出生点：站在门内侧，面朝桌子与屋顶灯。
+
+    ⚠ 位置 (0, -1.85, 0) 是"门洞里往里两步"：门在 y=-2.94、桌子在原点，
+      站在 -1.85 不会插进桌腿，也不会被门框挡住。yaw=π/2 才是 +Y，
+      与 `scene()["camera"].yaw` 同一口径（0 = +X）。
+    ⚠ `mode` 必须是 "first"：不写会被解析成第三人称，新建的第一人称
+      工程一按 Play 就变成背后跟相机（gen_templates.py 也踩过）。
+    """
+    return {
+        "name": "GameStart",
+        "transform": {
+            "position": [0.0, -1.85, 0.0],
+            "rotation": [0.0, 0.0, math.pi / 2.0],
+            "scale": [1.0, 1.0, 1.0],
+        },
+        "parent": -1,
+        "visible": True,
+        "castShadow": False,
+        "locked": True,
+        "gameStart": {
+            "yaw": 0.0,
+            "enabled": True,
+            "mode": "first",
+            "spawnOnRun": True,
+            "fovFirst": 55.0,
+            "hideBodyInFirstPerson": True,
+        },
+        # 模板自带脚本仍挂在出生点上：新建工程的 main.vks 会照常编译 / 热重载。
+        "script": {"path": "scripts/main.vks", "enabled": True,
+                   "timeScale": 1.0},
+    }
+
+
 def front_wall_entities():
     """正面墙：左右柱 + 门楣；门洞留给黄褐色木门。"""
     y_out, y_in = -3.05, -2.86
@@ -524,9 +559,20 @@ def main() -> int:
                scene(final_ents, generator="tutorial house: natural lamp seen from inside",
                      view="lamp_inside"))
 
+    # 第一人称模板起始场景：同一套封闭小屋，多一个 GameStart + 地面物理。
+    # `gen_templates.py` 会把它原样拷进 templates/first_person/assets/，
+    # 所以这里必须保留相对 assets/ 根的材质 / 贴图路径，不能写绝对路径。
+    starter = scene(final_ents,
+                    generator="tutorial house: first-person starter (GameStart at door)",
+                    view="closed_interior")
+    ordered = {k: v for k, v in starter.items() if k != "entities"}
+    ordered["physics"] = {"enabled": True, "groundPlane": True}
+    ordered["entities"] = starter["entities"] + [first_person_game_start()]
+    write_json(SCENE_DIR / "first_person_start.json", ordered)
+
     print("textures:", len(list(TEX_DIR.glob("*.png"))))
     print("materials:", len(materials))
-    print("scenes:", len(stages) + 6)
+    print("scenes:", len(stages) + 7)
     print("root:", ROOT)
     return 0
 

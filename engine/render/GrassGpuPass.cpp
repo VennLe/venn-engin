@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace render {
@@ -17,7 +18,11 @@ namespace render {
 namespace {
 
 constexpr std::uint32_t kBladeVerts = (grassfield::kBladeSegments + 1) * 2;
-constexpr std::uint32_t kBladeIndices = grassfield::kBladeSegments * 6;
+// 索引缓冲总长：三段之和（满细节 4 段 + 中 2 段 + 远 1 段），每段 6 个索引。
+constexpr std::uint32_t kBladeIndices =
+    static_cast<std::uint32_t>(grassfield::kBladeLodSegments[0] +
+                               grassfield::kBladeLodSegments[1] +
+                               grassfield::kBladeLodSegments[2]) * 6u;
 
 struct BladeVertex {
     glm::vec4 posHeight;  // x = ±半宽(归一化), y = h, w = h
@@ -120,15 +125,22 @@ bool GrassGpuPass::init(const InitInfo& info) {
         return false;
     }
     if (!createGeometry() || !createPipeline()) return false;
+    // 阴影管线是**可选**的：没给 set 布局 / 阴影 render pass 时不建，
+    // recordShadow 直接返回。不让它的缺失把整个草通道拖下水。
+    const bool shadowOk = createShadowPipeline();
     m_initialized = true;
-    VK_LOG_INFO("GRASS-INIT ready bladeVerts=%u bladeIndices=%u samples=%u",
+    VK_LOG_INFO("GRASS-INIT ready bladeVerts=%u bladeIndices=%u samples=%u "
+                "lodTris=%u/%u/%u shadow=%d",
                 kBladeVerts, kBladeIndices,
-                static_cast<unsigned>(info.samples));
+                static_cast<unsigned>(info.samples),
+                m_lodCount[0] / 3u, m_lodCount[1] / 3u, m_lodCount[2] / 3u,
+                shadowOk ? 1 : 0);
     return true;
 }
 
 void GrassGpuPass::shutdown() {
     m_pipeline.reset();
+    m_shadowPipeline.reset();
     m_bladeVerts.reset();
     m_bladeIndices.reset();
     m_instanceBufs.clear();
@@ -149,14 +161,25 @@ bool GrassGpuPass::createGeometry() {
         verts.push_back(BladeVertex{glm::vec4(-half, h, 0.0f, h)});
         verts.push_back(BladeVertex{glm::vec4(half, h, 0.0f, h)});
     }
+
+    // 索引缓冲里按"满细节 → 中 → 远"放三段，**共用上面那一份顶点缓冲**。
+    // 每段按 step 层取一层（step = kBladeSegments / 段数），所以三段画出来
+    // 是同一片叶子的三种密度，而不是三种形状。
+    //   满细节 step=1 → 8 三角形   中 step=2 → 4 三角形   远 step=4 → 2 三角形
     std::vector<std::uint32_t> idx;
     idx.reserve(kBladeIndices);
-    for (int i = 0; i < grassfield::kBladeSegments; ++i) {
-        const std::uint32_t b = static_cast<std::uint32_t>(i * 2);
-        idx.push_back(b);     idx.push_back(b + 1); idx.push_back(b + 2);
-        idx.push_back(b + 1); idx.push_back(b + 3); idx.push_back(b + 2);
+    for (int lv = 0; lv < grassfield::kBladeLodCount; ++lv) {
+        const int segs = grassfield::kBladeLodSegments[lv];
+        const int step = grassfield::kBladeSegments / segs;
+        m_lodFirst[lv] = static_cast<std::uint32_t>(idx.size());
+        for (int i = 0; i < grassfield::kBladeSegments; i += step) {
+            const std::uint32_t b = static_cast<std::uint32_t>(i * 2);
+            const std::uint32_t t = b + static_cast<std::uint32_t>(step * 2);
+            idx.push_back(b);     idx.push_back(b + 1); idx.push_back(t);
+            idx.push_back(b + 1); idx.push_back(t + 1); idx.push_back(t);
+        }
+        m_lodCount[lv] = static_cast<std::uint32_t>(idx.size()) - m_lodFirst[lv];
     }
-    m_indexCount = static_cast<std::uint32_t>(idx.size());
 
     const VkMemoryPropertyFlags hostMem =
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
@@ -219,6 +242,73 @@ bool GrassGpuPass::createPipeline() {
 
     m_pipeline = std::make_unique<rhi::Pipeline>(*m_device, d);
     return m_pipeline->get() != VK_NULL_HANDLE;
+}
+
+bool GrassGpuPass::createShadowPipeline() {
+    if (m_info.frameSetLayout == VK_NULL_HANDLE ||
+        m_info.shadowRenderPass == VK_NULL_HANDLE) {
+        VK_LOG_INFO("GRASS-SHADOW-INIT skipped (no frameSetLayout / "
+                    "shadowRenderPass)");
+        return false;
+    }
+    rhi::PipelineDesc d;
+    d.vertSpv = vkutil::readFile(resolveShaderPath("grass.shadow.vert.spv"));
+    d.fragSpv = vkutil::readFile(resolveShaderPath("shadow.frag.spv"));
+    if (d.vertSpv.empty() || d.fragSpv.empty()) {
+        VK_LOG_WARN("GRASS-SHADOW-SHADER-MISSING vert=%zu frag=%zu",
+                    d.vertSpv.size(), d.fragSpv.size());
+        return false;
+    }
+
+    // 顶点输入与前向那条**完全一致**（binding 0 逐顶点、binding 1 逐实例），
+    // 只是少喂 location 4（阴影不读颜色）—— 与 grass.shadow.vert 的声明
+    // 一一对应。
+    VkVertexInputBindingDescription vb{};
+    vb.binding = 0;
+    vb.stride = sizeof(BladeVertex);
+    vb.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    d.vertexBindings.push_back(vb);
+    vb.binding = 1;
+    vb.stride = sizeof(grassfield::GrassInstance);
+    vb.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
+    d.vertexBindings.push_back(vb);
+
+    VkVertexInputAttributeDescription va{};
+    va.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    va.location = 0; va.binding = 0; va.offset = 0;
+    d.vertexAttributes.push_back(va);
+    va.location = 2; va.binding = 1; va.offset = 0;
+    d.vertexAttributes.push_back(va);
+    va.location = 3; va.binding = 1; va.offset = 16;
+    d.vertexAttributes.push_back(va);
+
+    // ⚠ 这里**不能**借用前向的 sharedLayout：阴影 render pass 里 set 0 是
+    //   由本管线自己绑的，绑定与绘制必须用同一个 layout 对象。借前向那份
+    //   的话，"绑 set 0 用的 layout" ≠ "绘制用的 layout" → VUID-...-08600。
+    d.setLayouts = {m_info.frameSetLayout};
+    d.pushConstant.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    d.pushConstant.offset = 0;
+    // 与 GrassWind 同宽（128B）：级联号借 reserved[0][0] 传，见
+    // grass.shadow.vert 的说明。
+    d.pushConstant.size = static_cast<std::uint32_t>(
+        sizeof(grassfield::GrassWind));
+    d.renderPass = m_info.shadowRenderPass;
+    d.colorAttachmentCount = 0;  // depth-only
+    d.depthTest = true;
+    d.depthWrite = true;
+    // 草叶是薄片：两面都要投影（单面剔除会让一半草叶在阴影图里消失）。
+    d.cullMode = VK_CULL_MODE_NONE;
+    d.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    // 与 ShadowPass 的网格管线同一套深度偏移（1.6 / 2.2）。草叶立在地面上，
+    // 不推的话草根处会刷满自阴影条纹。
+    d.depthBiasEnable = true;
+    d.depthBiasConstant = 1.6f;
+    d.depthBiasSlope = 2.2f;
+
+    m_shadowPipeline = std::make_unique<rhi::Pipeline>(*m_device, d);
+    const bool ok = m_shadowPipeline->get() != VK_NULL_HANDLE;
+    if (!ok) m_shadowPipeline.reset();
+    return ok;
 }
 
 bool GrassGpuPass::ensureInstanceBuffers(std::uint32_t needed) {
@@ -302,6 +392,13 @@ void GrassGpuPass::rebuild(const std::vector<GrassFieldSpec>& specs) {
             for (const auto& p : samples) sum += p.position;
             r.center = sum / static_cast<float>(samples.size());
         }
+        // 包围半径：最远实例根部到 center 的距离 + 那根草的长度。阴影通道
+        // 拿它做"这一级级联根本罩不住整片草地"的整片剔除。
+        for (const auto& inst : field) {
+            const float d = glm::length(glm::vec3(inst.posLength) - r.center) +
+                            std::max(inst.posLength.w, 0.0f);
+            r.radius = std::max(r.radius, d);
+        }
         m_instances.insert(m_instances.end(), field.begin(), field.end());
         m_ranges.push_back(r);
     }
@@ -328,11 +425,26 @@ void GrassGpuPass::sync(const std::vector<GrassFieldSpec>& specs,
     rebuild(specs);
 }
 
-void GrassGpuPass::record(VkCommandBuffer cmd, std::uint32_t frameIndex,
-                          float dt) {
+void GrassGpuPass::advanceTime(float dt) {
+    if (m_timeFrozen) return;
+    m_time += dt;
+}
+
+void GrassGpuPass::setFrozenTime(float t) {
+    if (t < 0.0f) {
+        m_timeFrozen = false;
+        return;
+    }
+    m_timeFrozen = true;
+    m_time = t;
+}
+
+void GrassGpuPass::record(VkCommandBuffer cmd, std::uint32_t frameIndex) {
     if (!m_initialized || !m_pipeline || m_instances.empty() ||
         m_instanceBufs.empty()) return;
-    m_time += dt;
+    // ⚠ 时间**不在这里推进**（2026-12-13）：阴影通道录在前向通道之前，
+    //   两个通道必须用同一个 m_time。推进挪到 Renderer::recordFrame 的
+    //   最前面（advanceTime），否则草影会比草叶慢一帧。
 
     const std::size_t slot = frameIndex % m_instanceBufs.size();
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->get());
@@ -344,12 +456,21 @@ void GrassGpuPass::record(VkCommandBuffer cmd, std::uint32_t frameIndex,
     const VkPipelineLayout layout = m_pipeline->layout();
     std::uint32_t drawn = 0;
     std::uint32_t calls = 0;
+    std::uint32_t tris = 0;
+    // 每片草地实际用的索引段（0 = 满细节 8 三角形，2 = 2 三角形）。
+    // 验证脚本靠它把"减实例数"和"减面数"分开判 —— tris/drawn 就是
+    // 每根草叶的三角形数。
+    std::string lods;
     for (const Range& r : m_ranges) {
         const float dist = glm::length(r.center - m_camPos);
         std::uint32_t visible = static_cast<std::uint32_t>(
             fur::visibleCountAt(r.settings, dist));
         visible = std::min(visible, r.count);
         if (visible == 0) continue;
+        // 距离 LOD 的第二档：按距离选草叶的索引段（满细节 8 三角形 →
+        // 4 → 2）。与 instanceCount 用的是同一条 displayNear/Far 归一化，
+        // 所以"减实例数"与"减面数"不会互相打架。
+        const int lod = grassfield::bladeLodAt(r.settings, dist);
         const grassfield::GrassWind w =
             grassfield::makeWind(r.settings, m_time);
         // 借用前向 sharedLayout，其 push range 的 stageFlags 是
@@ -359,12 +480,85 @@ void GrassGpuPass::record(VkCommandBuffer cmd, std::uint32_t frameIndex,
                            VK_SHADER_STAGE_VERTEX_BIT |
                                VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, static_cast<std::uint32_t>(sizeof(w)), &w);
-        vkCmdDrawIndexed(cmd, m_indexCount, visible, 0, 0, r.first);
+        // ⚠ 一片草地**只发一次 draw call**（verify_grass_gpu 断言
+        // drawCalls == 1），减面靠 firstIndex/indexCount 而不是拆成多次绘制。
+        vkCmdDrawIndexed(cmd, m_lodCount[lod], visible, m_lodFirst[lod], 0,
+                         r.first);
         drawn += visible;
+        // ⚠ `m_lodCount` 是**索引数**，三角形数要除 3（不是 6）—— 每段
+        //   草叶是"每层两个三角形"拼的，6 个索引 = 2 个三角形。写错的话
+        //   遥测报的是"四边形数"，近处 8 三角形会被报成 4，判据全部失真。
+        tris += visible * (m_lodCount[lod] / 3u);
+        if (!lods.empty()) lods += "/";
+        lods += std::to_string(lod);
         ++calls;
     }
-    VK_LOG_INFO("GRASS-GPU fields=%u drawn=%u drawCalls=%u time=%.3f",
-                static_cast<unsigned>(m_ranges.size()), drawn, calls, m_time);
+    VK_LOG_INFO("GRASS-GPU fields=%u drawn=%u drawCalls=%u time=%.3f tris=%u "
+                "lods=%s",
+                static_cast<unsigned>(m_ranges.size()), drawn, calls, m_time,
+                tris, lods.empty() ? "-" : lods.c_str());
+}
+
+void GrassGpuPass::recordShadow(VkCommandBuffer cmd,
+                                std::uint32_t frameIndex,
+                                std::uint32_t cascade, float split,
+                                VkDescriptorSet frameSet) {
+    // 三个"什么都不做"的出口合在一起：没开这个特性 / 管线没建成 / 没有草。
+    // 任何一条成立时阴影通道与老行为逐字节一致（连日志都不打）。
+    if (!m_castShadow || !m_shadowPipeline || !m_initialized ||
+        m_instances.empty() || m_instanceBufs.empty()) return;
+
+    const std::size_t slot = frameIndex % m_instanceBufs.size();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      m_shadowPipeline->get());
+    VkBuffer vbs[2] = {m_bladeVerts->get(), m_instanceBufs[slot]->get()};
+    VkDeviceSize offsets[2] = {0, 0};
+    vkCmdBindVertexBuffers(cmd, 0, 2, vbs, offsets);
+    vkCmdBindIndexBuffer(cmd, m_bladeIndices->get(), 0, VK_INDEX_TYPE_UINT32);
+
+    const VkPipelineLayout layout = m_shadowPipeline->layout();
+    // 本管线用的是**自己的** layout，set 0 必须用它重绑一次（ShadowPass
+    // 之前是用它自己那条管线的 layout 绑的）。
+    if (frameSet != VK_NULL_HANDLE) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                                0, 1, &frameSet, 0, nullptr);
+    }
+
+    std::uint32_t drawn = 0;
+    std::uint32_t calls = 0;
+    std::uint32_t tris = 0;
+    std::uint32_t skipped = 0;
+    for (const Range& r : m_ranges) {
+        const float dist = glm::length(r.center - m_camPos);
+        // 整片草地都在这一级级联之外 → 整片跳过。
+        // 判据用"草地中心距离 − 包围半径 > 该级远端"，宁可多画一点，
+        // 也不能把压在级联边缘上的草影切掉（那会变成一条直线状的缺口）。
+        if (dist - r.radius > split) {
+            ++skipped;
+            continue;
+        }
+        std::uint32_t visible = static_cast<std::uint32_t>(
+            fur::visibleCountAt(r.settings, dist));
+        visible = std::min(visible, r.count);
+        if (visible == 0) continue;
+        const int lod = grassfield::bladeLodAt(r.settings, dist);
+        grassfield::GrassWind w = grassfield::makeWind(r.settings, m_time);
+        // 级联号借 reserved[0][0]（前向那条路径这个 mat4 是占位）。
+        // ⚠ 必须是**同一个 m_time** —— 影子与草叶差一帧相位在快速摆动时
+        //   看得出来（见 advanceTime 的说明）。
+        w.reserved[0][0] = static_cast<float>(cascade);
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                           static_cast<std::uint32_t>(sizeof(w)), &w);
+        vkCmdDrawIndexed(cmd, m_lodCount[lod], visible, m_lodFirst[lod], 0,
+                         r.first);
+        drawn += visible;
+        tris += visible * (m_lodCount[lod] / 3u);
+        ++calls;
+    }
+    VK_LOG_INFO("GRASS-SHADOW cascade=%u fields=%u skipped=%u drawn=%u "
+                "drawCalls=%u tris=%u time=%.3f",
+                cascade, static_cast<unsigned>(m_ranges.size()), skipped,
+                drawn, calls, tris, m_time);
 }
 
 } // namespace render

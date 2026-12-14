@@ -74,7 +74,8 @@ void applyKeywordState(KeywordMask m, KeywordMask stateMask,
     // （比 discard 的硬边好看，且不需要 TAA）。采样数为 1 时 MUST 关 ——
     // Vulkan 规定 alphaToCoverageEnable 只在 rasterizationSamples != 1 时可用，
     // 否则 vkCreateGraphicsPipelines 直接报错。
-    desc.alphaToCoverage = hasKeyword(bits, kKeywordAlphaMask) &&
+    desc.alphaToCoverage = (hasKeyword(bits, kKeywordAlphaMask) ||
+                            hasKeyword(bits, kKeywordLeafMask)) &&
                            desc.samples != VK_SAMPLE_COUNT_1_BIT;
     // NORMAL_MAP 不参与固定状态：它只改代码（少一次采样与 TBN）。
 }

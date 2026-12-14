@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <type_traits>
 #include <utility>
+#include <unordered_set>
 
 namespace render {
 
@@ -108,7 +109,7 @@ bool envFloat(const char* name, float& out) {
 }
 
 // 25 = 25 个 binding（0..24）；§15 追加 25/26/27 三块 morph SSBO → 28。
-constexpr uint32_t kGlobalSetBindings = 28;
+constexpr uint32_t kGlobalSetBindings = 32;
 
 // "当前没有绑定任何前向变体管线"的哨兵。
 // ⚠ 不能用 0：0 是**合法掩码**（三个关键字全关，也是最常见的材质）。
@@ -234,6 +235,58 @@ void Renderer::bindFeatureParams() {
                       ParamKind::Float);
     render::bindParam("vfog.phaseG", &m_screenSpace.vfogPhaseG,
                       ParamKind::Float);
+
+    // ---- GI-P0 间接光探针体 ----
+    // ---- 天空：大气散射 + 昼夜循环（2026-12-11）----
+    render::bindParam("sky.atmosphere", &m_skyAtmosphere, ParamKind::Float);
+    render::bindParam("sky.mie", &m_skyMie, ParamKind::Float);
+    render::bindParam("sky.rayleigh", &m_skyRayleigh, ParamKind::Float);
+    render::bindParam("sky.atmoIntensity", &m_skyAtmoIntensity,
+                      ParamKind::Float);
+    render::bindParam("sky.timeOfDay", &m_timeOfDay, ParamKind::Float);
+    render::bindParam("sky.dayLength", &m_dayLength, ParamKind::Float);
+    render::bindParam("sky.autoCycle", &m_skyAutoCycle, ParamKind::Bool);
+
+    // MYVK_GI_BAKE：启动后第一帧自动烘一次（测试钩子；面板上的按钮走
+    // requestGiBake()）。刻意不进注册表 —— 它不是"设置"，是一次动作。
+    m_giBakePending = std::getenv("MYVK_GI_BAKE") != nullptr;
+    render::bindParam("gi.enabled", &m_giEnabled, ParamKind::Bool);
+    render::bindParam("gi.intensity", &m_giSettings.intensity,
+                      ParamKind::Float);
+    render::bindParam("gi.cellSize", &m_giSettings.cellSize, ParamKind::Float);
+    render::bindParam("gi.rays", &m_giRays, ParamKind::Float);
+    render::bindParam("gi.bounces", &m_giBounces, ParamKind::Float);
+    render::bindParam("gi.normalBias", &m_giNormalBias, ParamKind::Float);
+    render::bindParam("gi.specOcclusion", &m_giSpecOcc, ParamKind::Float);
+
+    // ---- 植被风场（2026-12-11）----
+    // 风向用 Vec3（xyz 三个分量都接 env；w 是每帧写的时间位）。
+    render::bindParam("foliage.wind.enabled", &m_foliageWindEnabled,
+                      ParamKind::Bool);
+    render::bindParam("foliage.wind.strength", &m_foliageWindStrength,
+                      ParamKind::Float);
+    render::bindParam("foliage.wind.brownian", &m_foliageWindBrownian,
+                      ParamKind::Float);
+    render::bindParam("foliage.wind.damping", &m_foliageWindDamping,
+                      ParamKind::Float);
+    render::bindParam("foliage.wind.dir", &m_foliageWindDir.x, ParamKind::Vec3);
+    // 草投影（P2，2026-12-13）：默认关，见 Renderer.h 的说明。
+    render::bindParam("foliage.grass.castShadow", &m_grassCastShadow,
+                      ParamKind::Bool);
+
+    // MYVK_FOLIAGE_WIND_TIME：把风场时钟钉死（验证钩子，理由见
+    // Renderer.h 的 m_foliageWindTimeFrozen）。与 MYVK_GI_BAKE 同理不进
+    // 注册表 —— 它不是"设置"，是一次性的对照手段。
+    if (const char* s = std::getenv("MYVK_FOLIAGE_WIND_TIME")) {
+        m_foliageWindTime = static_cast<float>(std::atof(s));
+        m_foliageWindTimeFrozen = true;
+    }
+    // MYVK_GRASS_TIME：草通道那套风场的同一个钩子（两个时钟是分开的，
+    // 见 Renderer.h 的 m_foliageWindTime 注释）。草做 A/B 时必须两个都冻。
+    m_grassTimeOverride = -1.0f;
+    if (const char* s = std::getenv("MYVK_GRASS_TIME")) {
+        m_grassTimeOverride = static_cast<float>(std::atof(s));
+    }
 
     render::bindParam("ssgi.enabled", &m_screenSpace.ssgi, ParamKind::Bool);
     render::bindParam("ssgi.strength", &m_screenSpace.ssgiStrength,
@@ -580,6 +633,7 @@ Renderer::~Renderer() {
         m_localShadowPass.reset();
         // 环境图被 set 0 的描述符引用 → 必须早于 m_descriptors 释放
         m_environment.reset();
+        m_gi.reset();
         m_lightGizmoMesh.reset();
         m_gizmoCubeMesh.reset();
         m_defaultFlatNormal.reset();
@@ -661,6 +715,14 @@ void Renderer::init() {
 
     // 4) 缺省贴图（材质槽为空时绑定，保证描述符始终有效）
     createDefaultTextures();
+
+    // 4.1) 间接光探针体（GI-P0）。**无条件建** —— 它的构造只分配三张
+    //      1×1×1 的缺省 3D 图，让 binding 29/30/31 永远有有效视图可绑
+    //      （否则未烘焙时 writeGlobalSet 只能留一个未写的 binding，
+    //      验证层会报"描述符未初始化"）。真正的烘焙由 requestGiBake()
+    //      或 MYVK_GI_BAKE 触发，烘完才换成真图。
+    m_gi = std::make_unique<render::IrradianceVolume>(*m_device,
+                                                      *m_commandPool);
 
     // 4.5) Bindless（R2-3）：材质不再各占 set 1..6。
     //      必须在 createPipelines **之前**建好 —— 前向变体的 setLayouts
@@ -784,6 +846,13 @@ void Renderer::init() {
     //      writeGlobalDescriptors —— 它要往 set 0 的 binding 23/24 写
     //      （未就绪时写的是系统自带的缺省 cube array）。
     createReflectionProbes();
+
+    // 9.6.5) P3/P4 材质图程序 SSBO（set 0 binding 28）。常驻一份，
+    //    必须在 writeGlobalDescriptors 之前建好 —— 那里要把 buffer 写进
+    //    binding 28；即便一个材质图都没有也要绑有效缓冲（否则验证层
+    //    layout-07988）。128 KB host-visible，启动开销可忽略。
+    m_graphPrograms = std::make_unique<render::GraphProgramStore>();
+    if (!m_graphPrograms->init(*m_device)) m_graphPrograms.reset();
 
     // 9.7) GPU 粒子（R6-1）。与探针同一条约定：只建 CPU 侧对象 + 读装机
     //      参数（容量 / 发射器上限 / 模拟频率），GPU 资源懒建（默认关 →
@@ -1109,6 +1178,31 @@ void Renderer::createDescriptorLayouts() {    // set 0：binding 0 = FrameUBO，
             bindings[mb.b].descriptorCount = 1;
             bindings[mb.b].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
         }
+    }
+
+    // 28：材质图指令流 SSBO（P3/P4，见 GraphProgramStore.h）。
+    // 常驻一份，所有变体共用；没有图的材质 graph.y=0 → 解释器跳过。
+    // 布局里永远存在，否则带材质图 hook 的 pbr.frag 变体创建时验证层
+    // 会报 layout-07988（与 24/25 同一待遇）。
+    bindings[28].binding = 28;
+    bindings[28].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[28].descriptorCount = 1;
+    bindings[28].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    // 29/30/31：间接光探针体的三张 SH L1 3D 图（GI-P0，见
+    // render/IrradianceVolume.h）。R/G/B 各一张，每张 texel 存
+    // vec4(L1.xyz, L0)。
+    //
+    // 布局上**永远存在**（与 7..10 / 14 / 16 / 19 / 20..22 同一待遇）：
+    // 否则建任何读它们的 pbr.frag 变体时验证层会报 layout-07988。
+    // 未烘焙时绑的是构造期建的 1×1×1 缺省图，giParams.x == 0 让着色器
+    // 整段跳过 —— "关 = 基线逐像素不变"。
+    for (uint32_t b = 29; b <= 31; ++b) {
+        bindings[b].binding = b;
+        bindings[b].descriptorType =
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[b].descriptorCount = 1;
+        bindings[b].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     }
 
     m_globalSetLayout = rhi::makeSetLayout(
@@ -2675,8 +2769,17 @@ void Renderer::collectGrassFields(scene::Scene& scene,
         gi.renderPass = m_hdrTarget->renderPass();
         gi.samples = m_hdrTarget->samples();
         gi.framesInFlight = m_hdrTarget->framesInFlight();
+        // 阴影那条管线要自己的 set 布局 + ShadowPass 的 depth-only render
+        // pass（见 GrassGpuPass.h 的 InitInfo 注释）。ShadowPass 还没建
+        // （或被关掉）时留空 —— 阴影管线不建，recordShadow 直接返回。
+        gi.frameSetLayout = m_globalSetLayout;
+        gi.shadowRenderPass =
+            m_shadowPass ? m_shadowPass->renderPass() : VK_NULL_HANDLE;
         if (!m_grass->init(gi)) return;
     }
+    // 开关与冻结时钟每帧都同步一次（参数可以在运行时被改）。
+    m_grass->setCastShadow(m_grassCastShadow);
+    m_grass->setFrozenTime(m_grassTimeOverride);
 
     std::vector<GrassFieldSpec> specs;
     scene.world().each<ecs::HairFurComponent>(
@@ -2785,6 +2888,34 @@ void Renderer::uploadSceneState(scene::Scene& scene, VkExtent2D extent,
                 m_charLightIntensity,
             m_charLightAmbient);
     }
+
+    // ---- GI-P0 间接光探针体 ----
+    // 关着 / 还没烘 → giParams.x = 0，pbr.frag 整段跳过（基线逐像素不变）。
+    {
+        const bool giOn = m_giEnabled && m_gi && m_gi->valid();
+        ubo.giParams = glm::vec4(giOn ? 1.0f : 0.0f,
+                                 m_giSettings.intensity, m_giNormalBias,
+                                 m_giSpecOcc);
+        if (giOn) {
+            const render::GiStats& gs = m_gi->stats();
+            const glm::vec3 cell =
+                gs.gridSize / glm::vec3(glm::max(gs.dims - 1u, glm::uvec3(1u)));
+            // 折好半纹素偏移（见 RenderTypes.h 的说明）：着色器直接
+            // uvw = (p - min) * inv 就能让探针 i 落在第 i 个纹素中心。
+            ubo.giGridMin = glm::vec4(gs.gridMin - 0.5f * cell, 0.0f);
+            ubo.giGridInv = glm::vec4(
+                1.0f / (cell * glm::vec3(gs.dims)), 0.0f);
+        } else {
+            ubo.giGridMin = glm::vec4(0.0f);
+            ubo.giGridInv = glm::vec4(0.0f);
+        }
+    }
+
+    // ---- 天空大气散射（背景 pass 从这里读，见 RenderTypes.h 的 skyAtmo）----
+    // 面板 / env 的三个倍率在这里合成；散射混合度为 0 时 sky.frag 整段
+    // 跳过，老场景逐像素不变。
+    ubo.skyAtmo = glm::vec4(m_skyAtmosphere, m_skyMie, m_skyRayleigh,
+                            m_skyAtmoIntensity);
 
     // 近远平面**必须从相机读**，不能写死常量：级联分割点、切片角点的
     // NDC 换算、以及分簇的对数切片都假设"这里的 near/far"与
@@ -3103,6 +3234,18 @@ void Renderer::uploadSceneState(scene::Scene& scene, VkExtent2D extent,
         // 只推进**本槽**的相位（理由见 Renderer.h 里 m_taaPhase 的注释）
         m_taaPhase[slot] = (m_taaPhase[slot] + 1u) % 8u;
     }
+
+    // ---- 植被风场（2026-12-11，见 assets/shaders/venn_foliage_wind.glsl）----
+    // 关着时 w = 0，着色器第一行就 return vec3(0) —— 与"没有这个特性"
+    // 逐像素相同。方向在这里不归一化（着色器现算，并挡住全 0 的 NaN）。
+    //
+    // ⚠ 离屏目标（角色预览 / 额外视角）也**照写**：风是时间的函数，
+    //   预览窗里的那棵树必须和主视口里同一棵摆同一个相位，否则同一帧里
+    //   会出现两个不同的树形。
+    ubo.foliageWindDir = glm::vec4(m_foliageWindDir, m_foliageWindTime);
+    ubo.foliageWindParams =
+        glm::vec4(m_foliageWindStrength, m_foliageWindBrownian,
+                  m_foliageWindDamping, m_foliageWindEnabled ? 1.0f : 0.0f);
 
     std::memcpy(uboDst, &ubo, sizeof(FrameUBO));
 
@@ -3698,8 +3841,16 @@ void Renderer::buildDrawLists(scene::Scene& scene, const glm::vec3& camPos,
                 const int cur =
                     sit == m_lodSelected.end() ? -1 : static_cast<int>(sit->second);
                 lv = chain->selectLevel(ratio, m_lodBias, cur);
-                if (isMain && std::getenv("MYVK_LOD_DBG") &&
-                    cur != static_cast<int>(lv)) {
+                // ⚠ `std::getenv` **每实体每帧**调用过 —— 2026-12-11 规模
+                //   压测时量到：5000 个带 LOD 链的实体让 `sync` 段从 1 ms
+                //   涨到 40+ ms，而强制层级（跳过这一整段）立刻回到 1 ms。
+                //   getenv 要线性扫整个 environ，单次微秒级，乘上实体数就是
+                //   几十毫秒。**LOD 开着比关掉还慢**，全耗在这里。
+                //   同函数上面的 `s_dbgNoLod` 已经是对的写法（static 缓存），
+                //   这处漏了。必须缓存。
+                static const bool s_lodDbg =
+                    std::getenv("MYVK_LOD_DBG") != nullptr;
+                if (isMain && s_lodDbg && cur != static_cast<int>(lv)) {
                     const std::string* nm = w.name(e);
                     VK_LOG_INFO("LOD-SWITCH '%s' %d->%d ratio=%.4f dist=%.2f",
                                 nm ? nm->c_str() : "?",
@@ -3810,54 +3961,114 @@ void Renderer::buildDrawLists(scene::Scene& scene, const glm::vec3& camPos,
             writeMorphSlot(it.morphSlot, it.morph);
         }
 
-        // ---- Shader 变体：材质特性 → 关键字掩码 ----
-        // 掩码在这里算一次，深度预通道与前向两条路径共用（见 DrawItem::keywords）。
-        // 空材质（只有深度预通道会画）保持"全关"。
-        const assets::Material* mat = it.material;
-        it.keywords = mat ? effectiveKeywords(*mat) : kKeywordNone;
-        // 渲染顺序：与 keywords 一起在这里定一次（见 DrawItem 的注释）。
-        // 不在这里判空 —— 用材质结构体自己的默认值，空材质正好走 2000/0。
-        if (mat) {
-            it.renderQueue = mat->renderQueue;
-            it.sortOrder = mat->sortOrder;
-        }
-        // 覆盖带判定**刻意读材质本身**，不读 it.keywords。
-        // 理由：it.keywords 走的是 effectiveKeywords()，而它会被
-        // MYVK_SHADER_FORCE_MASK 整个替换掉。那个开关的语义是"强制某个
-        // 着色器分支"，不该顺手把绘制顺序也改了 —— 否则
-        // verify_shader_variants.py 的 FORCE_MASK=0 vs 4 逐像素对照，
-        // 一旦场景里有 overlay 材质，比的就不是同一个绘制顺序了。
-        const bool overlay = mat && mat->isOverlay();
-
-        // ---- R4-1：Mask 不参与深度预通道 ----
-        // 预通道的 depth_only.frag 不采样材质，无法知道哪里该镂空；让 Mask
-        // 进去会把"该透光"的深度写死。掩码是唯一判据（与队列分类同一规则）。
-        // OVERLAY 同理：覆盖带的意义就是"不被深度裁决"，让预通道把它的
-        // 深度写进去，前向那条 depthTest=false 的管线倒是无所谓，但
-        // **后面的透明物体**会拿这个深度去做 early-Z → 睫毛/眉毛在
-        // 预通道里被当成实体几何，把身后的东西剔掉。
-        it.skipDepthPrepass = hasKeyword(it.keywords, kKeywordAlphaMask) ||
-                              overlay;
-
+        // ---- 材质派生字段（关键字 / 队列 / 预通道）----
+        // 抽成 lambda 是为了让材质槽的每一段都能独立重算一遍：不同段的
+        // 材质特性（法线图 / 视差 / Mask / 混合）可能不同，掩码与渲染顺序
+        // 必须逐段算，不能沿用主材质把大家统一掉。
+        auto applyMaterial = [this](DrawItem& d) -> bool {
+            const assets::Material* m = d.material;
+            // 掩码在这里算一次，深度预通道与前向两条路径共用（见
+            // DrawItem::keywords）。空材质（只有深度预通道会画）保持"全关"。
+            d.keywords = m ? effectiveKeywords(*m) : kKeywordNone;
+            // 渲染顺序：与 keywords 一起在这里定一次（见 DrawItem 的注释）。
+            // 不判空 —— 用材质结构体自己的默认值，空材质正好走 2000/0。
+            if (m) {
+                d.renderQueue = m->renderQueue;
+                d.sortOrder = m->sortOrder;
+            }
+            // 覆盖带判定**刻意读材质本身**，不读 d.keywords。
+            // 理由：d.keywords 走的是 effectiveKeywords()，而它会被
+            // MYVK_SHADER_FORCE_MASK 整个替换掉。那个开关的语义是"强制某个
+            // 着色器分支"，不该顺手把绘制顺序也改了 —— 否则
+            // verify_shader_variants.py 的 FORCE_MASK=0 vs 4 逐像素对照，
+            // 一旦场景里有 overlay 材质，比的就不是同一个绘制顺序了。
+            const bool overlay = m && m->isOverlay();
+            // ---- R4-1：Mask 不参与深度预通道 ----
+            // 预通道的 depth_only.frag 不采样材质，无法知道哪里该镂空；让
+            // Mask 进去会把"该透光"的深度写死。掩码是唯一判据（与队列分类
+            // 同一规则）。OVERLAY 同理：覆盖带的意义就是"不被深度裁决"，
+            // 让预通道把它的深度写进去，前向那条 depthTest=false 的管线倒
+            // 是无所谓，但**后面的透明物体**会拿这个深度去做 early-Z →
+            // 睫毛 / 眉毛在预通道里被当成实体几何，把身后的东西剔掉。
+            d.skipDepthPrepass =
+                hasKeyword(d.keywords, kKeywordAlphaMask) ||
+                hasKeyword(d.keywords, kKeywordLeafMask) || overlay;
+            return overlay;
+        };
         // ---- 队列分类也由掩码推导 ----
         // 原来是再判一次 mat->alphaMode —— 那样"什么算半透明"就有两处
         // 定义（掩码里一处、这里一处），改关键字时必然漏掉一处。
-        // 现在 ALPHA_BLEND 位是唯一判据。
-        //
-        // OVERLAY 也进这个队列（P0-2/B）：它需要的是"按语义顺序绘制"，
-        // 而 opaque 队列排的是"按掩码/材质分组"（为了 instancing 合批）——
-        // 那个顺序由掩码数值决定，正好是**不能控**的那种。一支笔一支笔地
-        // 画脸，顺序必须由美术说了算。
-        // ⚠ 队列名还叫 transparent，语义已经是"需要排序的绘制项"，
-        //   改名会动 6 处引用，先留着。
-        if (hasKeyword(it.keywords, kKeywordAlphaBlend) || overlay) {
-            const glm::vec3 d = glm::vec3(model[3]) - camPos;
-            it.viewDepthSq = glm::dot(d, d);
-            m_transparentDraws.push_back(it);
+        // 现在 ALPHA_BLEND 位是唯一判据。OVERLAY 也进这个队列（P0-2/B）：
+        // 它需要"按语义顺序绘制"，而 opaque 队列排的是按掩码/材质分组
+        // （为了 instancing 合批），那个顺序由掩码数值决定、不可控。
+        // ⚠ 队列名还叫 transparent，语义已经是"需要排序的绘制项"。
+        auto route = [&](DrawItem d, bool overlay) {
+            if (hasKeyword(d.keywords, kKeywordAlphaBlend) || overlay) {
+                const glm::vec3 dd = glm::vec3(model[3]) - camPos;
+                d.viewDepthSq = glm::dot(dd, dd);
+                m_transparentDraws.push_back(std::move(d));
+            } else {
+                // 注意：材质为空也算不透明（深度预通道一直允许空材质）。
+                // 前向不透明路径会再跳过空材质的项。
+                m_opaqueDraws.push_back(std::move(d));
+            }
+        };
+
+        // 槽表是实体级元数据，可能来自旧存档 / 换过 LOD 的网格。越界的
+        // firstIndex 在 Vulkan 下是未定义行为（验证层不一定拦得住），所以
+        // 先整表校验一次；不合法就退化成"整块用主材质画"。
+        bool slotsValid = matc && !matc->slots.empty();
+        if (slotsValid) {
+            const std::size_t total = mesh->indices().size();
+            for (const auto& sl : matc->slots) {
+                if (sl.indexCount == 0 ||
+                    static_cast<std::size_t>(sl.firstIndex) + sl.indexCount >
+                        total) {
+                    slotsValid = false;
+                    break;
+                }
+            }
+        }
+        if (slotsValid) {
+            // ---- 材质槽（2026-11-25）：一个实体展开成多条 DrawItem ----
+            // 几何仍是同一份，每条只画索引缓冲的一段、用该段的材质。
+            // 相邻同材质段已在 joinSelection 里合并，段数通常很少。
+            const auto& mslots = matc->slots;
+            // 自动化锚点：每个带槽实体只在首次建表时打一行，用来证明
+            // 「序列化读端把槽表还原了」+「渲染层真的按段展开」这两件
+            // 静态契约盯不到的事。每帧都打会刷爆日志，所以进程内去重。
+            static std::unordered_set<std::uint32_t> s_matslotLogged;
+            if (s_matslotLogged.insert(it.entityId).second) {
+                VK_LOG_INFO("MATSLOT entity=%u segments=%u indices=%u "
+                            "s0=(%u,%u) s1=(%u,%u)",
+                            it.entityId,
+                            static_cast<unsigned>(mslots.size()),
+                            static_cast<unsigned>(mesh->indices().size()),
+                            mslots[0].firstIndex, mslots[0].indexCount,
+                            mslots.size() > 1 ? mslots[1].firstIndex : 0u,
+                            mslots.size() > 1 ? mslots[1].indexCount : 0u);
+            }
+            // 深度预通道按整块几何写深度：任一段是 Mask / OVERLAY 时整块
+            // 都不能进预通道，否则镂空处被先写死，其它段也跟着错。
+            bool anySkip = false;
+            for (const auto& sl : mslots) {
+                if (!sl.material) continue;
+                const KeywordMask kw = effectiveKeywords(*sl.material);
+                anySkip = anySkip || hasKeyword(kw, kKeywordAlphaMask) ||
+                          sl.material->isOverlay();
+            }
+            for (const auto& sl : mslots) {
+                DrawItem seg = it;
+                seg.material = sl.material;
+                seg.firstIndex = sl.firstIndex;
+                seg.indexCount = sl.indexCount;
+                const bool overlay = applyMaterial(seg);
+                seg.skipDepthPrepass = anySkip;
+                route(std::move(seg), overlay);
+            }
         } else {
-            // 注意：材质为空也算不透明（深度预通道一直允许空材质）。
-            // 前向不透明路径会再跳过空材质的项。
-            m_opaqueDraws.push_back(it);
+            const bool overlay = applyMaterial(it);
+            route(it, overlay);
         }
     }
 
@@ -3943,20 +4154,42 @@ void Renderer::buildDrawLists(scene::Scene& scene, const glm::vec3& camPos,
         // MDI 打开时不透明几何的"提交"是**每组一次**间接绘制，所以 opaque
         // 部分的口径换成 mdiSubmissions —— 否则这里仍会报出候选数，
         // 把 R2-2 的收益（O(物体数) → O(材质数)）整个掩盖掉。
+        //
+        // ⚠ 合批（instancing）同理，2026-12-11 规模压测时补：合批路径下
+        //   真实提交是**每批一次** `vkCmdDrawIndexedInstance`，而这里原先
+        //   只看 `mdiReady` —— 于是"开 MDI 但容量超限退回旧路径"的配置
+        //   （合批仍被 MDI 强制打开）报出 10263 个 draw call，而真实提交
+        //   只有批次数。规模层的结论会被这个口径直接带偏：20000 实体那行
+        //   "drawCalls 10263→10263 (+0.0%)" 看着像 MDI 毫无作用，实际是
+        //   统计根本没跟着路径走。三条路径各按各的真实提交数算。
         uint64_t tris = 0;
         uint64_t trisNoLod = 0;
         uint32_t calls = 0;
         for (const DrawItem& it : m_opaqueDraws) {
             if (!it.material) continue;
-            if (!mdiReady) ++calls;
-            tris += it.mesh->indices().size() / 3;
-            trisNoLod += it.baseTriangles;
+            if (!mdiReady && !m_instancingEnabled) ++calls;
+            // 材质槽分段：只统计本段索引，否则一个多段实体会把整块网格
+            // 的三角形数重复累加 N 次（画面没错，但统计与自检会虚高）。
+            const uint64_t segTris =
+                (it.indexCount > 0 ? uint64_t(it.indexCount)
+                                   : it.mesh->indices().size()) / 3;
+            tris += segTris;
+            trisNoLod += it.indexCount > 0 ? segTris : it.baseTriangles;
         }
-        if (mdiReady) calls += m_stats.mdiSubmissions;
+        if (mdiReady) {
+            calls += m_stats.mdiSubmissions;
+        } else if (m_instancingEnabled) {
+            for (const DrawBatch& b : m_opaqueBatches) {
+                if (b.material) ++calls;   // 空材质批次前向会 continue
+            }
+        }
         for (const DrawItem& it : m_transparentDraws) {
             ++calls;
-            tris += it.mesh->indices().size() / 3;
-            trisNoLod += it.baseTriangles;
+            const uint64_t segTris =
+                (it.indexCount > 0 ? uint64_t(it.indexCount)
+                                   : it.mesh->indices().size()) / 3;
+            tris += segTris;
+            trisNoLod += it.indexCount > 0 ? segTris : it.baseTriangles;
         }
         m_stats.drawCalls = calls;
         m_stats.triangles =
@@ -4081,7 +4314,10 @@ void Renderer::buildOpaqueBatches() {
     m_opaqueBatches.clear();
     if (!m_instancingEnabled) return;  // 基线路径：逐项提交，不动 SSBO
 
-    // ---- 排序：同 (掩码, 材质, 网格, jointBase) 挨在一起 ----
+    // ---- 排序：同 (掩码, 材质, 网格, 区间, jointBase) 挨在一起 ----
+    // firstIndex 必须进排序键：一条间接命令只有一个 firstIndex，同一网格
+    // 的不同材质槽段不能混进同一批。无槽表的项 firstIndex 全为 0，
+    // 排序结果与改动前**完全相同**。
     // stable_sort 保住视锥查询的原顺序：同一场景逐帧的批划分一致，
     // 调试时"第 N 批是谁"不会跳。不透明的绘制顺序本来就不影响最终
     // 像素（深度测试裁决），排序只改变提交分组，不改画面。
@@ -4097,6 +4333,8 @@ void Renderer::buildOpaqueBatches() {
                          if (a.material != b.material)
                              return a.material < b.material;
                          if (a.mesh != b.mesh) return a.mesh < b.mesh;
+                         if (a.firstIndex != b.firstIndex)
+                             return a.firstIndex < b.firstIndex;
                          return a.jointBase < b.jointBase;
                      });
 
@@ -4131,6 +4369,8 @@ void Renderer::buildOpaqueBatches() {
                m_opaqueDraws[j + 1].keywords == m_opaqueDraws[i].keywords &&
                m_opaqueDraws[j + 1].material == m_opaqueDraws[i].material &&
                m_opaqueDraws[j + 1].mesh == m_opaqueDraws[i].mesh &&
+               m_opaqueDraws[j + 1].firstIndex ==
+                   m_opaqueDraws[i].firstIndex &&
                m_opaqueDraws[j + 1].jointBase ==
                    m_opaqueDraws[i].jointBase &&
                // 选中态也进聚合键（2026-11-05）：深度预通道每批只能推一次
@@ -4147,6 +4387,8 @@ void Renderer::buildOpaqueBatches() {
         batch.selected = m_opaqueDraws[i].selected;
         batch.firstInstance = m_instanceOffset;
         batch.count = static_cast<uint32_t>(j - i + 1);
+        batch.firstIndex = m_opaqueDraws[i].firstIndex;
+        batch.indexCount = m_opaqueDraws[i].indexCount;
         for (size_t k = i; k <= j; ++k) {
             dst[k - i].model = m_opaqueDraws[k].model;
             // morph 的槽位在这里才定得下来（= 实例槽，批内连续）。
@@ -4177,6 +4419,26 @@ bool Renderer::buildMdiFrameData() {
     if (n == 0 || m_opaqueBatches.empty()) return false;
     if (n > render::MdiDraw::kMaxObjects ||
         m_opaqueBatches.size() > render::MdiDraw::kMaxBatches) {
+        // ⚠⚠ 2026-12-10：这条 return **原来是纯静默的**，而规模层压测正是
+        // 被它咬到的 —— 1.6 万实体的场景 `items=8198` 刚好越过
+        // kMaxObjects(8192)，于是 MDI 全程退回旧路径：`drawCalls` 停在
+        // 10263 不降，`MDI-STATS` 全 0，**日志里一个字都不说**。
+        // 开了 MYVK_MDI=1 的人会以为它生效了。
+        //
+        // 这就是"为规模而做的架构从没在规模上验证过"的具体代价：失效发生在
+        // 阈值另一侧，而阈值那侧没有任何可观测性。所以这里必须**响**。
+        //
+        // 不能每帧响（超限场景会刷爆日志）：首次必报，之后每 600 帧复述一次。
+        static uint32_t overflowTick = 0;
+        if ((overflowTick++ % 600u) == 0u) {
+            VK_LOG_WARN(
+                "MDI: 容量超限，本帧退回旧路径（objects=%llu/%u batches=%llu/%u）"
+                " —— MDI 未生效，draw call 不会下降。"
+                " kMaxObjects 与 HiZOcclusion::kMaxObjects 必须同时调大。",
+                static_cast<unsigned long long>(n), render::MdiDraw::kMaxObjects,
+                static_cast<unsigned long long>(m_opaqueBatches.size()),
+                render::MdiDraw::kMaxBatches);
+        }
         return false;
     }
 
@@ -4233,9 +4495,13 @@ bool Renderer::buildMdiFrameData() {
     for (size_t i = 0; i < m_opaqueBatches.size(); ++i) {
         const DrawBatch& b = m_opaqueBatches[i];
         render::MdiDrawCommand c;
-        c.indexCount = static_cast<uint32_t>(b.mesh->indices().size());
+        c.indexCount = b.indexCount > 0
+                           ? b.indexCount
+                           : static_cast<uint32_t>(b.mesh->indices().size());
         c.instanceCount = 0;   // GPU 累加
-        c.firstIndex = 0;      // 网格总是整条索引缓冲（Mesh::drawInstanced 同款）
+        // 材质槽分段：只画本批那一段；无槽表的批 firstIndex 恒 0，
+        // 与改造前"网格总是整条索引缓冲"逐位一致。
+        c.firstIndex = b.firstIndex;
         c.vertexOffset = 0;
         c.firstInstance = b.firstInstance;
         m_mdiCmdScratch[i] = c;
@@ -4274,17 +4540,67 @@ bool Renderer::buildMdiFrameData() {
 // 把 scene 的几何录制进指定的 HdrTarget（阴影 pass + 深度预通道 +
 // 分簇 compute + 前向）。注意：阴影贴图 / 分簇 / UBO 这些全局缓冲已经在
 // uploadSceneState 里针对**这个场景**上传过了，这里只负责录制几何。
+// ============================================================
+// maybeBakeGi —— 间接光探针体的按需烘焙（GI-P0）
+//
+// 触发源：requestGiBake()（面板按钮）/ MYVK_GI_BAKE（启动后第一帧）。
+// 烘焙是**同步**的：CPU 射线 + 一次 3D 图上传，典型几百毫秒到几秒。
+// 静态场景烘一次就够；改了布局要再点一次 —— 这是刻意的取舍：
+// 自动"场景一变就重烘"需要一个可靠的场景版本号，而引擎今天没有。
+// ============================================================
+void Renderer::maybeBakeGi(scene::Scene& scene) {
+    if (!m_gi) return;
+    if (!m_giBakeRequested && !m_giBakePending) return;
+
+    m_giSettings.raysPerProbe = static_cast<uint32_t>(std::max(m_giRays, 8.0f));
+    m_giSettings.bounces = static_cast<uint32_t>(std::max(m_giBounces, 0.0f));
+    // ⚠ 必须用 effectiveSkyParams()：探针里的天光来自 skyRadianceCpu，
+    //   它读的是 SkyParams 里的散射字段。只开散射不开昼夜时，
+    //   m_skyParams 那几项根本没被同步过（见 effectiveSkyParams 的说明）。
+    if (m_gi->bake(scene, m_giSettings, effectiveSkyParams())) {
+        m_giBaked = true;
+    }
+    m_giBakeRequested = false;
+    m_giBakePending = false;
+}
+
+// ============================================================
+// effectiveSkyParams —— 天空参数的"生效副本"
+//
+// 散射四项是注册表参数（m_skyAtmosphere 等），不经过 setSkyParams()，
+// 而烘焙链读的是 SkyParams 里的同名字段。两条路径必须由**同一处**合成，
+// 否则就是"背景变了、反射没变"这类不报错的不一致。
+//
+// 背景 pass 不走这里：它读 FrameUBO 的 skyAtmo（每帧从成员直接写），
+// 推常量里也只有前 128 字节（不含第 9 个 vec4）。
+// ============================================================
+render::SkyParams Renderer::effectiveSkyParams() const {
+    render::SkyParams p = m_skyParams;
+    p.atmosphere = m_skyAtmosphere;
+    p.mieScale = m_skyMie;
+    p.rayleighScale = m_skyRayleigh;
+    p.atmosphereIntensity = m_skyAtmoIntensity;
+    return p;
+}
+
 void Renderer::recordSceneInto(VkCommandBuffer cmd, scene::Scene& scene,
                                class HdrTarget& hdr, bool isPreview,
                                VkDescriptorSet globalSet) {
     auto& frame = m_frames[m_currentFrame];
     (void)frame;  // set 0 由调用方传入（主链 / 某离屏目标的相机 UBO）
 
+    // ---- GI-P0：按需烘焙间接光探针体 ----
+    // 只在主场景烘（预览场景是另一份世界，烘它等于把主场景的数据覆盖掉）。
+    maybeBakeGi(scene);
+
     // Pass 1：级联阴影贴图（每个级联一次 depth-only pass）。
     // 预览场景**跳过**：阴影图是全局一张，主场景的采样命令已经录制在先，
     // 预览再写入就是无同步的写/写竞争。预览光照极简（一盏方向光），
     // 没有阴影完全可接受。
     if (!isPreview) {
+        // 每帧只收集一次投影体（世界矩阵 + jointBase）并建/拟合 BVH；
+        // 4 级级联与后面的局部阴影层全部复用这一份。
+        m_shadowCasters.beginFrame(scene, ++m_shadowCasterStamp);
         recordShadowPasses(cmd, scene, globalSet);
         // 局部光源阴影（点光 / 聚光灯）与级联并列，同样只在主场景渲染。
         // 它排在级联之后：两者互不依赖，但"全部阴影图先写、前向再采样"
@@ -4400,7 +4716,8 @@ void Renderer::recordSceneInto(VkCommandBuffer cmd, scene::Scene& scene,
         for (const DrawItem& it : m_opaqueDraws) {
             if (!it.material) continue;  // 空材质只有深度预通道会画
             drawMesh(cmd, m_forwardPipelines.layout(), it.model, *it.material,
-                     *it.mesh, 1, it.morphSlot, it.jointBase);
+                     *it.mesh, 1, it.morphSlot, it.jointBase,
+                     it.firstIndex, it.indexCount);
         }
     } else {
         for (const DrawItem& it : m_opaqueDraws) {
@@ -4408,7 +4725,8 @@ void Renderer::recordSceneInto(VkCommandBuffer cmd, scene::Scene& scene,
             bindForwardVariant(cmd, it.keywords, boundMask,
                                m_stats.variantSwitches);
             drawMesh(cmd, m_forwardPipelines.layout(), it.model, *it.material,
-                     *it.mesh, 1, it.morphSlot, it.jointBase);
+                     *it.mesh, 1, it.morphSlot, it.jointBase,
+                     it.firstIndex, it.indexCount);
         }
     }
 
@@ -4478,14 +4796,16 @@ void Renderer::recordSceneInto(VkCommandBuffer cmd, scene::Scene& scene,
                           dbgPipe->get());
         for (const DrawItem& it : m_transparentDraws) {
             drawMesh(cmd, m_forwardPipelines.layout(), it.model, *it.material,
-                     *it.mesh, 1, it.morphSlot, it.jointBase);
+                     *it.mesh, 1, it.morphSlot, it.jointBase,
+                     it.firstIndex, it.indexCount);
         }
     } else {
         for (const DrawItem& it : m_transparentDraws) {
             bindForwardVariant(cmd, it.keywords, boundMask,
                                m_stats.variantSwitches);
             drawMesh(cmd, m_forwardPipelines.layout(), it.model, *it.material,
-                     *it.mesh, 1, it.morphSlot, it.jointBase);
+                     *it.mesh, 1, it.morphSlot, it.jointBase,
+                     it.firstIndex, it.indexCount);
         }
     }
     vkCmdEndRenderPass(cmd);
@@ -4912,6 +5232,11 @@ void Renderer::createPipelines() {
         desc.pushConstant.stageFlags =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         desc.pushConstant.offset = 0;
+        // ⚠ 2026-12-11 踩过的坑：天空参数加到 144 字节后，验证层把
+        // 前向 pass 绑好的 set 0 判成"被 disturb"（VUID-vkCmdDraw-None-08600
+        // / "set 0 ... disturbed by a previous call"）—— 天空管线与主前向
+        // 的 push 范围不一致时，绑定状态直接失效。范围必须**逐字节相同**。
+        // 所以大气散射那四个数改走 FrameUBO（见 RenderTypes.h 的 skyAtmo）。
         desc.pushConstant.size = sizeof(PushConstants);  // 128，与主管线一致
         desc.renderPass = m_hdrTarget->renderPass();
         desc.samples = m_hdrTarget->samples();
@@ -5039,6 +5364,56 @@ void Renderer::createFrameResources() {
     }
 }
 
+uint32_t Renderer::uploadGraphProgram(
+    const std::vector<render::GpuGraphInstr>& instr, const char* sign) {
+    if (!m_graphPrograms) return 0;
+    return m_graphPrograms->upload(instr, sign);
+}
+
+uint32_t Renderer::bindGraphToMaterial(
+    const assets::Material* mat,
+    const materialgraph::MaterialGraph& graph, uint32_t mask) {
+    if (!mat || !m_graphPrograms || !m_bindless) return 0;
+    materialgraph::MGProgram prog;
+    if (!materialgraph::compileGraphToProgram(graph, prog, nullptr)) return 0;
+    if (prog.instr.empty()) return 0;
+
+    // MGInstr 与 GpuGraphInstr 逐字节同构（GraphProgramStore.h 的 static_assert）。
+    std::vector<render::GpuGraphInstr> gpu(prog.instr.size());
+    std::memcpy(gpu.data(), prog.instr.data(),
+                prog.instr.size() * sizeof(render::GpuGraphInstr));
+    const std::string sign = materialgraph::graphDigestHex(graph);
+    const uint32_t slot = m_graphPrograms->upload(gpu, sign.c_str());
+    if (slot == 0) return 0;
+    // upload 返回起始下标+1；页表 graph.x 要的是下标（0-based）。
+    m_bindless->setMaterialGraph(mat, slot - 1,
+                                 static_cast<uint32_t>(prog.instr.size()), mask);
+    return slot;
+}
+
+uint32_t Renderer::setActiveGraphProgram(
+    const materialgraph::MaterialGraph& graph, uint32_t mask) {
+    if (!m_graphPrograms || !m_bindless) return 0;
+    if (graph.nodes.empty()) { clearActiveGraphProgram(); return 0; }
+    materialgraph::MGProgram prog;
+    if (!materialgraph::compileGraphToProgram(graph, prog, nullptr) ||
+        prog.instr.empty()) return 0;
+
+    std::vector<render::GpuGraphInstr> gpu(prog.instr.size());
+    std::memcpy(gpu.data(), prog.instr.data(),
+                prog.instr.size() * sizeof(render::GpuGraphInstr));
+    const std::string sign = materialgraph::graphDigestHex(graph);
+    const uint32_t slot = m_graphPrograms->upload(gpu, sign.c_str());
+    if (slot == 0) return 0;
+    m_bindless->setDefaultMaterialGraph(
+        slot - 1, static_cast<uint32_t>(prog.instr.size()), mask);
+    return slot;
+}
+
+void Renderer::clearActiveGraphProgram() {
+    if (m_bindless) m_bindless->setDefaultMaterialGraph(0, 0, 0);
+}
+
 void Renderer::writeGlobalDescriptors() {
     for (uint32_t i = 0; i < m_frames.size(); ++i) {
         auto& f = m_frames[i];
@@ -5142,6 +5517,16 @@ void Renderer::writeGlobalSet(VkDescriptorSet set, uint32_t frameIndex,
     m_descriptors->writeBuffer(set, 27, f.morphSlots->get(),
                                f.morphSlots->size(),
                                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+
+    // binding 29/30/31：间接光探针体的三张 SH L1 3D 图（GI-P0）。
+    // 未建 / 未烘时 view() 返回的是构造期建的 1×1×1 缺省图（永远有效），
+    // 着色器那边由 giParams.x == 0 整段跳过。
+    if (m_gi) {
+        for (int c = 0; c < 3; ++c) {
+            m_descriptors->writeTexture(set, 29 + c, m_gi->sampler(),
+                                        m_gi->view(c));
+        }
+    }
 
     // binding 14：SSAO 遮蔽图。开关关着 / SSAO 未就绪时绑缺省
     // 白图 → 采样恒 1.0，pbr.frag 的环境光乘法逐位回到基线。
@@ -5247,6 +5632,19 @@ void Renderer::writeGlobalSet(VkDescriptorSet set, uint32_t frameIndex,
                                         m_defaultBlack->view());
         }
         m_descriptors->writeBuffer(set, 24, f.instanceModels->get(),
+                                   f.instanceModels->size(),
+                                   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    }
+
+    // binding 28：材质图指令流 SSBO（P3/P4）。常驻、所有 set 0 共用同一份。
+    // 系统没建起来时兜底绑实例表缓冲（graph.y=0 时 shader 不读它，
+    // 与 binding 24 的兜底同一套路 —— 只求描述符有效）。
+    if (m_graphPrograms && m_graphPrograms->buffer() != VK_NULL_HANDLE) {
+        m_descriptors->writeBuffer(set, 28, m_graphPrograms->buffer(),
+                                   m_graphPrograms->bufferBytes(),
+                                   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    } else {
+        m_descriptors->writeBuffer(set, 28, f.instanceModels->get(),
                                    f.instanceModels->size(),
                                    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
     }
@@ -5431,6 +5829,9 @@ void Renderer::watchShaderFiles() {
     // #472 草：改动触发 createPipelines() → m_grass.reset() → 下一帧重建。
     m_shaderReload.watch("grass.vert.spv");
     m_shaderReload.watch("grass.frag.spv");
+    // 草的阴影管线（P2）：同一个重建入口。漏听的话改了 grass.shadow.vert
+    // 之后草影仍是旧公式 —— 与"树摆而影子不摆"同一类静默故障。
+    m_shaderReload.watch("grass.shadow.vert.spv");
     m_shaderReload.watch("fullscreen.vert.spv");
     m_shaderReload.watch("bloom_bright.frag.spv");
     m_shaderReload.watch("bloom_blur.frag.spv");
@@ -5609,11 +6010,14 @@ void Renderer::recordSkyBackground(VkCommandBuffer cmd) {
     //   "stageFlags must include VK_SHADER_STAGE_VERTEX_BIT"。
     //   sky.vert 自己不读这个块，多推一份给顶点阶段没有任何副作用。
     {
+        // 只推前 128 字节（8 个 vec4）：天空管线的 push 范围与主前向
+        // 逐字节相同，第 9 个 vec4（大气散射）在 FrameUBO 里。
         const render::SkyParams::Gpu push = m_skyParams.toGpu();
         vkCmdPushConstants(cmd, m_pipelineSky->layout(),
                            VK_SHADER_STAGE_VERTEX_BIT |
                                VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, static_cast<uint32_t>(sizeof(push)), &push);
+                           0, static_cast<uint32_t>(sizeof(PushConstants)),
+                           &push);
     }
 
     // 顶点由 gl_VertexIndex 现算（一个覆盖全屏的大三角形），无顶点缓冲
@@ -5651,40 +6055,187 @@ void Renderer::setSkyParams(const render::SkyParams& p) {
     if (m_skyRebuildWait <= 0) m_skyRebuildWait = kSkyRebuildCooldownFrames;
 }
 
+// ============================================================
+// tickTimeOfDay —— 昼夜循环（2026-12-11）
+//
+// 做什么：按"几点钟"生成一整套 SkyParams，写进 m_skyParams，并把场景
+// 的方向光（太阳/月亮）对到同一个方向上。
+//
+// 时间推进用**墙钟**而不是帧 dt：Renderer 不持有 dt（它只负责录命令），
+// 而昼夜是分钟量级的变化，用 steady_clock 足够准，也不需要谁把 dt 传进来。
+//
+// ⚠ 三条必须一起动的链：
+//   1. m_skyParams（背景 + IBL 的输入）
+//   2. scene.light()（CSM 与直接光的方向/颜色/强度）
+//   3. m_skyDirty = true → tickSkyRebuild() 节流重烘 IBL
+//   漏掉任何一条，画面就会"太阳动了但影子没动"或"背景变了反射没变"。
+//
+// 夜间太阳在地平线下：方向光改由**月亮**接管（方向取 sunDirection，
+// 强度按夜间预设压低），否则屋里一片死黑。
+// ============================================================
+void Renderer::tickTimeOfDay(scene::Scene& scene) {
+    if (!m_skyAutoCycle) return;
+
+    const auto now = std::chrono::steady_clock::now();
+    double dt = m_lastTodStamp.time_since_epoch().count() == 0
+                    ? 0.0
+                    : std::chrono::duration<double>(now - m_lastTodStamp).count();
+    m_lastTodStamp = now;
+    // 切窗口 / 断点回来会攒出一个巨大的 dt，夹住免得"一帧跳了 12 小时"。
+    dt = std::min(dt, 0.5);
+
+    if (m_dayLength > 0.0f) {
+        m_timeOfDay += static_cast<float>(dt) * 24.0f / m_dayLength;
+        if (m_timeOfDay >= 24.0f) m_timeOfDay -= 24.0f;
+        if (m_timeOfDay < 0.0f) m_timeOfDay += 24.0f;
+    }
+
+    const render::SkyParams p = render::SkyParams::fromTimeOfDay(m_timeOfDay);
+    // 散射四项**不在这里**写进 m_skyParams —— 它们由 effectiveSkyParams()
+    // 统一合成（背景读 FrameUBO、烘焙链读这份副本，两条路径共用一处）。
+    // 在这里写一份只会造出"两个真值"，将来必然漂移。
+    //
+    // ⚠ 只在参数真的变了时置脏：`m_dayLength == 0`（停在某个时刻）时
+    // 每帧算出来的 p 都一样，无条件置脏会让 IBL 每 6 帧白重烘一次。
+    if (std::memcmp(&p, &m_skyParams, sizeof(render::SkyParams)) != 0) {
+        m_skyParams = p;
+        m_skyDirty = true;
+    }
+
+    // ---- 方向光：白天是太阳，夜里是月亮 ----
+    scene::Light& sun = scene.light();
+    const glm::vec3 sd = m_skyParams.sunDirection;
+    // ⚠ 判"白天"必须看**时刻**，不能看方向高不高：夜里 sunDirection
+    // 指的是月亮，月亮也在地平线以上（午夜 50°），按方向判会把月光
+    // 当成太阳光给 2.6 的强度 —— 夜里一片惨白。
+    const bool day = m_timeOfDay >= 6.0f && m_timeOfDay <= 18.0f;
+    // 传播方向 = -(指向光源的方向)。白天指向太阳，夜里指向月亮。
+    sun.direction = -sd;
+    if (day) {
+        // 太阳高度角越低，直射越弱越红 —— 与天空散射的日落色调一致。
+        const float k = std::clamp(sd.z / 0.35f, 0.0f, 1.0f);
+        sun.color = glm::mix(glm::vec3(1.0f, 0.55f, 0.30f),
+                             glm::vec3(1.0f, 0.96f, 0.88f), k);
+        sun.intensity = 0.15f + 2.6f * k * m_skyParams.sunIntensity;
+    } else {
+        sun.color = glm::vec3(0.55f, 0.65f, 0.95f);
+        sun.intensity = 0.25f * m_skyParams.sunIntensity;
+    }
+
+    // ---- 遥测：验证脚本靠这行判断"时刻有没有真的驱动天空" ----
+    // 每 120 帧一条（昼夜是慢变量，不需要每帧刷屏）。
+    // atmo 打的是**生效值** m_skyAtmosphere，不是 m_skyParams.atmosphere ——
+    // 后者在开了昼夜之后就不再被写入了（见上面 effectiveSkyParams 的说明）。
+    if ((m_todLogTick++ % 120) == 0) {
+        float az = 0.0f, el = 0.0f;
+        render::SkyParams::anglesFromDirection(m_skyParams.sunDirection, az, el);
+        VK_LOG_INFO("SKY-TOD hour=%.2f sunElev=%.1f sunAz=%.1f sunI=%.2f "
+                    "zenith=(%.3f,%.3f,%.3f) horizon=(%.3f,%.3f,%.3f) "
+                    "atmo=%.2f dirLight=%.2f",
+                    static_cast<double>(m_timeOfDay),
+                    static_cast<double>(el), static_cast<double>(az),
+                    static_cast<double>(m_skyParams.sunIntensity),
+                    static_cast<double>(m_skyParams.zenith.r),
+                    static_cast<double>(m_skyParams.zenith.g),
+                    static_cast<double>(m_skyParams.zenith.b),
+                    static_cast<double>(m_skyParams.horizon.r),
+                    static_cast<double>(m_skyParams.horizon.g),
+                    static_cast<double>(m_skyParams.horizon.b),
+                    static_cast<double>(m_skyAtmosphere),
+                    static_cast<double>(sun.intensity));
+    }
+
+    // 天空一直在变 → GI 探针体要跟着重烘，否则屋里的间接光会停在
+    // 烘焙那一刻的太阳下。节流到 1 秒一次（烘焙本身是几十毫秒到秒级）。
+    m_giAutoRebakeTimer -= static_cast<float>(dt);
+    if (m_giAutoRebakeTimer <= 0.0f && m_giEnabled) {
+        m_giBakeRequested = true;
+        m_giAutoRebakeTimer = 1.0f;
+    }
+}
+
 void Renderer::tickSkyRebuild() {
-    if (!m_skyDirty) return;
     if (!m_environment || !m_environment->valid()) return;
+
+    // ---- 散射参数改动检测 ----
+    // 散射四项不走 setSkyParams()，改动时 m_skyDirty 不会自动置位。
+    // 不在这里比一下的话，拖散射滑条时背景立刻变、IBL 永不重烘 ——
+    // 正是"背景变了反射没变"那类不报错的不一致。
+    const glm::vec4 atmo(m_skyAtmosphere, m_skyMie, m_skyRayleigh,
+                         m_skyAtmoIntensity);
+    if (atmo != m_bakedAtmo) {
+        m_bakedAtmo = atmo;
+        m_skyDirty = true;
+    }
+
+    if (!m_skyDirty) return;
 
     if (m_skyRebuildWait > 0) {
         --m_skyRebuildWait;
         return;
     }
 
-    m_environment->setSky(m_skyParams);
+    const render::SkyParams eff = effectiveSkyParams();
+    m_environment->setSky(eff);
     m_environment->rebuild();
     m_skyDirty = false;
 
     // 打完这条日志就能在截图里判断"这次画面用的是哪套参数" ——
     // 验证脚本靠它区分"参数没生效"和"参数生效了但看不出差别"。
+    // atmo 也打出来：它同时决定背景与烘焙链，是"两边一致"的可核对证据。
     VK_LOG_INFO("SKY-REBUILD zenith=(%.3f,%.3f,%.3f) horizon=(%.3f,%.3f,%.3f) "
-                "cloud=%.3f scale=%.2f thick=%.2f star=%.3f sun=%.2f",
-                static_cast<double>(m_skyParams.zenith.x),
-                static_cast<double>(m_skyParams.zenith.y),
-                static_cast<double>(m_skyParams.zenith.z),
-                static_cast<double>(m_skyParams.horizon.x),
-                static_cast<double>(m_skyParams.horizon.y),
-                static_cast<double>(m_skyParams.horizon.z),
-                static_cast<double>(m_skyParams.cloudCoverage),
-                static_cast<double>(m_skyParams.cloudScale),
-                static_cast<double>(m_skyParams.cloudThickness),
-                static_cast<double>(m_skyParams.starAmount),
-                static_cast<double>(m_skyParams.sunIntensity));
+                "cloud=%.3f scale=%.2f thick=%.2f star=%.3f sun=%.2f "
+                "atmo=%.2f mie=%.2f rayleigh=%.2f atmoI=%.1f",
+                static_cast<double>(eff.zenith.x),
+                static_cast<double>(eff.zenith.y),
+                static_cast<double>(eff.zenith.z),
+                static_cast<double>(eff.horizon.x),
+                static_cast<double>(eff.horizon.y),
+                static_cast<double>(eff.horizon.z),
+                static_cast<double>(eff.cloudCoverage),
+                static_cast<double>(eff.cloudScale),
+                static_cast<double>(eff.cloudThickness),
+                static_cast<double>(eff.starAmount),
+                static_cast<double>(eff.sunIntensity),
+                static_cast<double>(eff.atmosphere),
+                static_cast<double>(eff.mieScale),
+                static_cast<double>(eff.rayleighScale),
+                static_cast<double>(eff.atmosphereIntensity));
+
+    // ---- 重烘后的天空立方体回读 ----
+    //
+    // ⚠ 为什么另开一个 tag（`SKY-BAKED`）而不复用 `ENV-READBACK`：
+    //   `ENV-READBACK` 只在**启动期**打一次（createEnvironment），而
+    //   verify_ibl 取的是"最后一条"。在这里再打一条同 tag 的会让那条
+    //   老用例读到重烘后的值 —— 它那组断言（天顶 > 水平 > 地面、
+    //   BRDF 角点 ≈ (1,0)）本身仍然成立，但语义已经悄悄变了。
+    //   独立 tag 让两条遥测各自可查、互不干扰。
+    //
+    // 这条是"背景与烘焙链一致"的**唯一硬证据**：`Environment::rebuild()`
+    // 会更新 probe，但不发日志；散射最初只同步到背景时，这条回读会与
+    // 背景对不上，而画面只是"看着有点灰"，量不出来。
+    if (std::getenv("MYVK_ENV_DBG")) {
+        const render::Environment::Probe& pr = m_environment->probe();
+        VK_LOG_INFO("SKY-BAKED up=(%.4f,%.4f,%.4f) side=(%.4f,%.4f,%.4f) "
+                    "down=(%.4f,%.4f,%.4f)",
+                    static_cast<double>(pr.face[4].x),
+                    static_cast<double>(pr.face[4].y),
+                    static_cast<double>(pr.face[4].z),
+                    static_cast<double>(pr.face[2].x),
+                    static_cast<double>(pr.face[2].y),
+                    static_cast<double>(pr.face[2].z),
+                    static_cast<double>(pr.face[5].x),
+                    static_cast<double>(pr.face[5].y),
+                    static_cast<double>(pr.face[5].z));
+    }
 }
 
 void Renderer::rebuildSkyNow() {
     if (!m_environment || !m_environment->valid()) return;
-    m_environment->setSky(m_skyParams);
+    m_environment->setSky(effectiveSkyParams());
     m_environment->rebuild();
+    m_bakedAtmo = glm::vec4(m_skyAtmosphere, m_skyMie, m_skyRayleigh,
+                            m_skyAtmoIntensity);
     m_skyDirty = false;
     m_skyRebuildWait = 0;
 }
@@ -5699,16 +6250,30 @@ void Renderer::recordShadowPasses(VkCommandBuffer cmd, scene::Scene& scene,
     // 这里刻意不提供"完全不渲染"的分支：那会让 shadowMap 停留在
     // UNDEFINED 布局而被采样（验证层会报）。
     const uint32_t n = m_shadowPass->cascadeCount();
+    uint32_t bvhVisits = 0, bvhTests = 0;
+    // 草的阴影（P2）：在每级的 depth-only pass 内、网格投影体之后追加录制。
+    // 草不在 ShadowCasterSet 里（GPU 实例化缓冲，不是一实体一网格），所以
+    // 走 extra 回调而不是 BVH。回调里用同一个 frameSet 重新绑 set 0 ——
+    // 草那条阴影管线用的是自己的 layout（见 GrassGpuPass.h）。
+    const render::ShadowPass::ExtraRecordFn grassShadow =
+        [this, frameSet](VkCommandBuffer c, uint32_t cascade) {
+            if (!m_grass || !m_grass->ready()) return;
+            m_grass->recordShadow(c, m_currentFrame, cascade,
+                                  m_shadowPass->split(cascade), frameSet);
+        };
     for (uint32_t c = 0; c < n; ++c) {
-        // jointBase 不再以"mesh → 下标"的映射传进去：pass 自己按实体沿
-        // 父链取 `SkinnedMeshComponent::jointBase`（逐实体，多实例正确）。
+        // jointBase 取自快照（每帧沿父链查一次，多实例正确）。
         // morph 槽位由本类现场分配（§15）：阴影与前向用同一个 MorphRig
         // 求值结果，所以"脸在笑、影子还是平的"这类不一致不可能发生。
         m_shadowPass->render(
-            cmd, scene, frameSet, m_currentFrame, c,
+            cmd, scene, m_shadowCasters, frameSet, m_currentFrame, c,
             [this](scene::Scene& sc, ecs::Entity e, const assets::Mesh& m) {
                 return morphSlotForShadow(sc, e, m);
-            });
+            },
+            grassShadow);
+        // 剪枝遥测逐级累加（Bvh 的计数器每次 query 都会清零）。
+        bvhVisits += m_shadowCasters.lastNodeVisits();
+        bvhTests += m_shadowCasters.lastLeafTests();
     }
 
     // 自检（MYVK_SHADOW_DBG=1）：每级"考虑了多少 / 实际提交了多少"。
@@ -5723,13 +6288,17 @@ void Renderer::recordShadowPasses(VkCommandBuffer cmd, scene::Scene& scene,
             con += m_shadowPass->considered(c);
         }
         VK_LOG_INFO("SHADOW-STATS cascades=%u submitted=%u considered=%u "
-                    "c%d=%u/%u c%d=%u/%u c%d=%u/%u c%d=%u/%u",
+                    "c%d=%u/%u c%d=%u/%u c%d=%u/%u c%d=%u/%u "
+                    "bvh=%d bvhNodes=%llu bvhVisits=%u bvhLeafTests=%u",
                     n, sub, con, 0u, m_shadowPass->submitted(0),
                     m_shadowPass->considered(0), 1u,
                     m_shadowPass->submitted(1), m_shadowPass->considered(1),
                     2u, m_shadowPass->submitted(2),
                     m_shadowPass->considered(2), 3u,
-                    m_shadowPass->submitted(3), m_shadowPass->considered(3));
+                    m_shadowPass->submitted(3), m_shadowPass->considered(3),
+                    m_shadowCasters.bvhEnabled() ? 1 : 0,
+                    static_cast<unsigned long long>(m_shadowCasters.nodeCount()),
+                    bvhVisits, bvhTests);
     }
 }
 
@@ -5872,6 +6441,8 @@ void Renderer::recordLocalShadowPasses(VkCommandBuffer cmd,
                                        scene::Scene& scene,
                                        VkDescriptorSet frameSet) {
     if (!m_localShadowPass) return;
+    // 与级联阴影共用本帧的投影体快照（stamp 相同 → beginFrame 直接返回）。
+    m_shadowCasters.beginFrame(scene, m_shadowCasterStamp);
 
     const uint32_t total = render::kMaxLocalShadowLayers;
     for (uint32_t layer = 0; layer < total; ++layer) {
@@ -5879,7 +6450,7 @@ void Renderer::recordLocalShadowPasses(VkCommandBuffer cmd,
         // used == false 时传 nullptr：pass 内部只清深度（保证整张 array
         // 始终处于可采样的 READ_ONLY 布局）。**不能跳过这一步**。
         m_localShadowPass->render(
-            cmd, scene, frameSet, m_currentFrame, layer,
+            cmd, scene, m_shadowCasters, frameSet, m_currentFrame, layer,
             used ? &m_localShadowMatrices[layer] : nullptr,
             [this](scene::Scene& sc, ecs::Entity e, const assets::Mesh& m) {
                 return morphSlotForShadow(sc, e, m);
@@ -5933,7 +6504,10 @@ void Renderer::bindForwardVariant(VkCommandBuffer cmd, render::KeywordMask kw,
 //
 // `MYVK_CUTOFF_DBG=1` 时打印每材质一行的真值（节流 —— 只每 60 次打一行）。
 float Renderer::alphaCutoffLane(const assets::Material& mat) {
-    if (mat.alphaMode != assets::Material::AlphaMode::Mask) return 0.5f;
+    // 叶卡裁切（P2）隐含 alpha 裁切：alphaMode 不是 Mask 也要推真阈值，
+    // 否则它拿到的是"什么都没写"的 +0.5 默认值。
+    if (mat.alphaMode != assets::Material::AlphaMode::Mask && !mat.leafMask)
+        return 0.5f;
     const float c = glm::clamp(mat.alphaCutoff, 0.0f, 1.0f);
     const float lane = mat.ditherAlpha ? -glm::max(c, 1.0f / 256.0f) : c;
     if (std::getenv("MYVK_CUTOFF_DBG")) {
@@ -5960,7 +6534,8 @@ float Renderer::pomHeightLane(const assets::Material& mat) {
 void Renderer::drawMesh(VkCommandBuffer cmd, VkPipelineLayout layout,
                         const glm::mat4& model, const assets::Material& mat,
                         const assets::Mesh& mesh, uint32_t instanceCount,
-                        uint32_t firstInstance, int jointBase) {
+                        uint32_t firstInstance, int jointBase,
+                        uint32_t firstIndex, uint32_t indexCount) {
     PushConstants push{};
     // instancing 合批时 VS 从实例 SSBO 按 gl_InstanceIndex 取 model，
     // 这里的 push.model 闲置（仍照推 —— push 布局必须恒定，见
@@ -5988,7 +6563,17 @@ void Renderer::drawMesh(VkCommandBuffer cmd, VkPipelineLayout layout,
 
     bindMaterialTextures(cmd, layout, mat);
 
-    mesh.drawInstanced(cmd, instanceCount, firstInstance);
+    // 材质槽分段（2026-11-25）：只画索引缓冲的一段。bindGeometry 绑好
+    // VB/IB 后，vkCmdDrawIndexed 的 firstIndex 以 uint32 索引为单位。
+    // indexCount == 0 = 整块绘制，走原路径 —— 所有既有逐项/合批绘制
+    // 与引入材质槽之前逐位一致。
+    if (indexCount > 0) {
+        mesh.bindGeometry(cmd);
+        vkCmdDrawIndexed(cmd, indexCount, instanceCount, firstIndex, 0,
+                         firstInstance);
+    } else {
+        mesh.drawInstanced(cmd, instanceCount, firstInstance);
+    }
 }
 
 void Renderer::bindMaterialTextures(VkCommandBuffer cmd,
@@ -6180,7 +6765,9 @@ void Renderer::recordOpaqueDepthGeometry(VkCommandBuffer cmd) {
     // 判据直接用掩码里的 ALPHA_MASK 位 —— 批是按掩码切的，所以"批级"
     // 与"项级"判据必然一致，不需要在 DrawBatch 上再存一个冗余标志。
     const auto skipped = [](KeywordMask kw) {
-        return hasKeyword(kw, kKeywordAlphaMask);
+        // 叶卡裁切（P2）同理：预通道不采样材质，镂空处会把深度写死。
+        return hasKeyword(kw, kKeywordAlphaMask) ||
+               hasKeyword(kw, kKeywordLeafMask);
     };
 
     if (m_instancingEnabled) {
@@ -6189,6 +6776,9 @@ void Renderer::recordOpaqueDepthGeometry(VkCommandBuffer cmd) {
         // 允许空材质，前向才跳过它们）。
         for (const DrawBatch& b : m_opaqueBatches) {
             if (skipped(b.keywords)) continue;
+            // 材质槽：与逐项路径同一口径 —— 整块几何只需由
+            // firstIndex == 0 的批写一次深度，其余段跳过。
+            if (b.indexCount > 0 && b.firstIndex > 0) continue;
             const KeywordMask kw = b.keywords;
             if (kw != boundMask) {
                 boundMask = kw;
@@ -6216,6 +6806,10 @@ void Renderer::recordOpaqueDepthGeometry(VkCommandBuffer cmd) {
 
     for (const DrawItem& it : m_opaqueDraws) {
         if (it.skipDepthPrepass) continue;
+        // 材质槽展开出的多条 DrawItem 共享同一份几何，整块深度只需写一次：
+        // 由 firstIndex == 0 的那条代表（下面 drawInstanced 画整块），其余
+        // 段跳过。判据只看区间本身，与合批排序后的先后无关。
+        if (it.indexCount > 0 && it.firstIndex > 0) continue;
         const KeywordMask kw = it.keywords;
         if (kw != boundMask) {
             boundMask = kw;
@@ -6328,26 +6922,39 @@ void Renderer::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex,
             m_gpuTimer->end(cmd, m_currentFrame, s);
     };
 
+    // GI-P0：主链的烘焙触发点（预览那条路在 recordSceneInto 里也有一份，
+    // 但预览场景不是同一份世界，所以两处都要按 isPreview 区分）。
+    maybeBakeGi(scene);
+
     // ================= Pass 1：级联阴影贴图（depth-only × N 级）=========
     // 必须排在主 Pass 之前：主 Pass 要采样它产出的深度图。
     // 每级一次独立的 render pass，framebuffer 挂的是该级的单独一层。
-    tsBegin(render::GpuTimer::kShadows);
-    recordShadowPasses(cmd, scene, frame.globalUBOSet);
-    tsEnd(render::GpuTimer::kShadows);
+    {
+        // ⚠ 草的风相位在这里推进（每帧一次），**早于**阴影通道与前向通道：
+        // 两者读的是同一个时钟，晚推一帧就会让草影比草叶慢一帧。
+        if (m_grass) m_grass->advanceTime(m_frameDt);
+        VK_CPU_SCOPE(core::CpuProfiler::kRecShadow);
+        tsBegin(render::GpuTimer::kShadows);
+        recordShadowPasses(cmd, scene, frame.globalUBOSet);
+        tsEnd(render::GpuTimer::kShadows);
 
-    // ========= Pass 1.5：局部光源阴影贴图（depth-only × 12 层）=========
-    // 未使用的层只清深度（见 renderLocalShadowPasses）。同样必须先于
-    // 主 Pass —— 前向的片元要采样它。
-    tsBegin(render::GpuTimer::kLocalShadows);
-    recordLocalShadowPasses(cmd, scene, frame.globalUBOSet);
-    tsEnd(render::GpuTimer::kLocalShadows);
+        // ========= Pass 1.5：局部光源阴影贴图（depth-only × 12 层）=========
+        // 未使用的层只清深度（见 renderLocalShadowPasses）。同样必须先于
+        // 主 Pass —— 前向的片元要采样它。
+        tsBegin(render::GpuTimer::kLocalShadows);
+        recordLocalShadowPasses(cmd, scene, frame.globalUBOSet);
+        tsEnd(render::GpuTimer::kLocalShadows);
+    }
 
     // ================= Pass 2：深度预通道（depth-only，MSAA）=========
     // 不透明几何先铺一遍深度，主 Pass 靠它做 early-Z。
     // 分簇的 compute 不能出现在 RenderPass 内部，所以这里必须收尾。
-    tsBegin(render::GpuTimer::kDepthPre);
-    recordDepthPrePass(cmd, scene);
-    tsEnd(render::GpuTimer::kDepthPre);
+    {
+        VK_CPU_SCOPE(core::CpuProfiler::kRecDepthPre);
+        tsBegin(render::GpuTimer::kDepthPre);
+        recordDepthPrePass(cmd, scene);
+        tsEnd(render::GpuTimer::kDepthPre);
+    }
 
     // ========= Pass 2.6：延迟贴花 DBuffer（R4-4）===================
     // 位置：深度预通道之后、前向之前。三个理由，缺一不可：
@@ -6440,8 +7047,10 @@ void Renderer::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex,
     rp.clearValueCount = 2;
     rp.pClearValues = clears;
 
-    tsBegin(render::GpuTimer::kForward);
-    vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    {
+        VK_CPU_SCOPE(core::CpuProfiler::kRecForward);
+        tsBegin(render::GpuTimer::kForward);
+        vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
 
     // 动态视口 / 剪刀
     VkViewport viewport{};
@@ -6539,13 +7148,14 @@ void Renderer::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex,
                 if (!b.material) continue;
                 drawMesh(cmd, m_forwardPipelines.layout(), glm::mat4{1.0f},
                          *b.material, *b.mesh, b.count, b.firstInstance,
-                     b.jointBase);
+                         b.jointBase, b.firstIndex, b.indexCount);
             }
         } else {
             for (const DrawItem& it : m_opaqueDraws) {
                 if (!it.material) continue;
                 drawMesh(cmd, m_forwardPipelines.layout(), it.model,
-                         *it.material, *it.mesh, 1, it.morphSlot, it.jointBase);
+                         *it.material, *it.mesh, 1, it.morphSlot, it.jointBase,
+                         it.firstIndex, it.indexCount);
             }
         }
     } else if (useMdi) {
@@ -6559,7 +7169,7 @@ void Renderer::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex,
                                m_stats.variantSwitches);
             drawMesh(cmd, m_forwardPipelines.layout(), glm::mat4{1.0f},
                      *b.material, *b.mesh, b.count, b.firstInstance,
-                     b.jointBase);
+                     b.jointBase, b.firstIndex, b.indexCount);
         }
     } else {
         for (const DrawItem& it : m_opaqueDraws) {
@@ -6567,7 +7177,8 @@ void Renderer::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex,
             bindForwardVariant(cmd, it.keywords, boundMask,
                                m_stats.variantSwitches);
             drawMesh(cmd, m_forwardPipelines.layout(), it.model, *it.material,
-                     *it.mesh, 1, it.morphSlot, it.jointBase);
+                     *it.mesh, 1, it.morphSlot, it.jointBase,
+                     it.firstIndex, it.indexCount);
         }
     }
 
@@ -6732,7 +7343,7 @@ void Renderer::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex,
     // 没有启用的 HairFurComponent 时 instanceCount()==0，一条命令都不录，
     // 老场景逐像素不变。
     if (m_grass && m_grass->ready() && m_grass->instanceCount() > 0) {
-        m_grass->record(cmd, m_currentFrame, m_frameDt);
+        m_grass->record(cmd, m_currentFrame);
         boundMask = kBindsNothing;
     }
 
@@ -6748,20 +7359,29 @@ void Renderer::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex,
                               dbgPipe->get());
             for (const DrawItem& it : m_transparentDraws) {
                 drawMesh(cmd, m_forwardPipelines.layout(), it.model,
-                         *it.material, *it.mesh, 1, it.morphSlot, it.jointBase);
+                         *it.material, *it.mesh, 1, it.morphSlot, it.jointBase,
+                         it.firstIndex, it.indexCount);
             }
         } else {
             for (const DrawItem& it : m_transparentDraws) {
                 bindForwardVariant(cmd, it.keywords, boundMask,
                                    m_stats.variantSwitches);
                 drawMesh(cmd, m_forwardPipelines.layout(), it.model,
-                         *it.material, *it.mesh, 1, it.morphSlot, it.jointBase);
+                         *it.material, *it.mesh, 1, it.morphSlot, it.jointBase,
+                         it.firstIndex, it.indexCount);
             }
         }
     }
 
     vkCmdEndRenderPass(cmd);
     tsEnd(render::GpuTimer::kForward);
+    }   // kRecForward 结束（后处理从下一行起算 kRecPost）
+
+    // 从这里到 vkEndCommandBuffer 全部算"后处理与收尾"：水面 / 粒子 /
+    // FrameGraph / offscreen / 后处理链。规模层压测关心的是"CPU 录制时间
+    // 花在哪"，这一段与几何数量基本无关（它跟的是屏幕像素与效果开关），
+    // 所以把它单独切出来，才能证明"规模上去之后多出来的时间不在这里"。
+    VK_CPU_SCOPE(core::CpuProfiler::kRecPost);
 
     // ================= Pass 4.1：水面（2026-10-21）====================
     // 位置：前向之后、粒子与 FrameGraph 之前。三条理由：
@@ -7175,6 +7795,12 @@ void Renderer::drawFrame(scene::Scene& scene) {
             m_frameDt = std::min(std::max(d, 0.001f), 0.25f);
         }
         m_lastFrameTime = now;
+        // 风场时钟与 m_waterTime 同一口径（累加而不是读系统时间）：暂停 /
+        // 逐帧调试时树跟着停，重放同一段录像也是同一个相位。
+        // ⚠ 放在**这里**而不是 uploadSceneState 里：后者每帧可能被离屏目标
+        //   调多次（角色预览 / 额外视角），在那里累加会把时间跑得比真实
+        //   时间快 N 倍 —— 症状是"预览窗里的树摆得比主视口快"。
+        if (!m_foliageWindTimeFrozen) m_foliageWindTime += m_frameDt;
     }
 
     // ---- 相机效果：叠加后处理体积的覆盖，得到本帧生效值 ----
@@ -7189,6 +7815,9 @@ void Renderer::drawFrame(scene::Scene& scene) {
     // 必须排在下面所有录制之前：rebuild() 内部要提交一次性命令缓冲并
     // vkQueueWaitIdle，正在录制的东西会被打断。
     // 节流逻辑见 setSkyParams / tickSkyRebuild 的说明：背景实时、IBL 6 帧。
+    // 昼夜循环必须排在 tickSkyRebuild 之前：它会改 m_skyParams 并置
+    // m_skyDirty，rebuild 要读到最新的那一份。
+    tickTimeOfDay(scene);
     tickSkyRebuild();
 
     // ---- 选中轮廓高光：告诉后处理这一帧跑不跑检测 ----
@@ -7316,6 +7945,52 @@ void Renderer::drawFrame(scene::Scene& scene) {
 
     // 栅栏已过 → GPU 不再访问本帧的统计缓冲，可以安全回读
     m_lighting->beginFrame(m_currentFrame);
+
+    // ---- 分簇遥测（MYVK_CLUSTER_DBG=1）----
+    //
+    // 为什么需要这一行：`ClusteredLighting::stats()` 一直在回读
+    // maxLightsInCluster / overflowClusters / totalAssignments / emptyClusters，
+    // 但**从来没有任何出口**把它们打出来 —— 于是"分簇在规模下还成立吗"
+    // 这个问题在磁盘上无法回答（2026-12-10 规模层压测时发现的缺口）。
+    //
+    // 与 CULL-STATS / MDI-STATS / BINDLESS-STATS 同一条约定：
+    //   · 只在真的打开诊断时打，关闭时日志里连一行痕迹都不该有；
+    //   · 每 30 帧一条，否则日志被刷爆。
+    //
+    // 读法（`docs/scale_evidence_2026-12-10.md` 用它下结论）：
+    //   · `overflow>0` = 有簇被 maxLightsPerCluster 截断 → **正在漏光**，
+    //     不是"性能问题"而是**画面错误**；
+    //   · `max` 贴近 `cap` 就是在溢出边缘，调 cap 或减灯；
+    //   · `avg` 是片元着色器循环次数的期望值 —— 它随灯数线性涨，
+    //     是"分簇本身几乎免费"这句话在规模下成立与否的判据；
+    //   · `lights` vs `uploaded`（2026-12-11 加）：前者是**场景里的灯数**，
+    //     后者是**真正写进 SSBO 的灯数**。`ClusteredLighting::kMaxLights`
+    //     是 512，超过就截断 —— 只打 `lights` 会让"1024 盏灯全参与了"
+    //     和"1024 盏灯被砍掉一半"在数据里长得一模一样。两者不等就是
+    //     **有一半灯根本没进画面**，必须能一眼看出来。
+    {
+        static const bool clusterDbg = std::getenv("MYVK_CLUSTER_DBG") != nullptr;
+        static uint32_t clusterTick = 0;
+        if (clusterDbg && m_lighting && (clusterTick++ % 30) == 1) {
+            const render::ClusterStats& cs = m_lighting->stats();
+            VK_LOG_INFO(
+                // ⚠ 不用 `%zu`：这套 MinGW 工具链的格式检查器不认 `z`
+                //   （运行期 UCRT 是支持的，历史数据也对得上），但它会把
+                //   整条格式串判成"未知转换符"并级联报出一串假告警，
+                //   把真正的告警淹掉。按本仓库既有约定显式转 unsigned long long。
+                "CLUSTER-STATS lights=%llu uploaded=%u grid=%ux%ux%u clusters=%u "
+                "max=%u cap=%u overflow=%u assignments=%u empty=%u avg=%.2f "
+                "cull=%d slices=%u",
+                static_cast<unsigned long long>(m_lightScratch.size()),
+                m_lighting->uploadedLightCount(),
+                cs.clusterX, cs.clusterY, cs.clusterZ,
+                cs.clusterCount, cs.maxLightsInCluster,
+                m_lighting->config().maxLightsPerCluster, cs.overflowClusters,
+                cs.totalAssignments, cs.emptyClusters,
+                static_cast<double>(cs.avgLightsPerCluster()),
+                m_clusterCullingEnabled ? 1 : 0, m_lighting->config().depthSlices);
+        }
+    }
 
     // ---- 材质页表复位（R2-3）----
     // 同样必须在 in-flight 栅栏之后：页表按帧槽分离，本槽上一轮的使用者
@@ -7614,7 +8289,13 @@ void Renderer::drawFrame(scene::Scene& scene) {
                 "lod=%u/%u/%u/%u lodEnts=%u noLod=%u lodSw=%u "
                 "occl=%u occlOn=%d hizMips=%u "
                 "mdi=%d mdiSub=%u mdiBatches=%u mdiInst=%u "
-                "bl=%d blTex=%u blPages=%u pom=%u decal=%u",
+                "bl=%d blTex=%u blPages=%u pom=%u decal=%u "
+                // ⚠ 新字段**只往行尾追加**，绝不插在中间：`verify_mdi.py` /
+                //   `verify_bindless.py` / `verify_hiz.py` 都用**位置敏感的
+                //   分组下标**解析这一行（`hizMips=(\d+) mdi=(\d+)` 这种
+                //   连续匹配），中间插一个字段会让这三条正则**整条失配**。
+                //   行尾追加对它们无影响（都没锚定 `$`）。
+                "batches=%u inst=%d",
                 m_stats.renderables, m_stats.culledFrustum,
                 m_stats.drawnOpaque, m_stats.drawnTransparent,
                 m_stats.gizmosCulled, m_stats.drawCalls, m_stats.triangles,
@@ -7636,7 +8317,9 @@ void Renderer::drawFrame(scene::Scene& scene) {
                 m_stats.mdiInstances,
                 (m_bindless && m_bindlessEnabled) ? 1 : 0,
                 m_stats.bindlessTextures, m_stats.bindlessPages,
-                m_stats.parallaxDraws, m_stats.decalDraws);
+                m_stats.parallaxDraws, m_stats.decalDraws,
+                // 行尾追加的两个字段（顺序必须与格式串一致）
+                m_stats.opaqueBatches, m_instancingEnabled ? 1 : 0);
         }
     }
 

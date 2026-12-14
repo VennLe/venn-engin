@@ -1,0 +1,9 @@
+[0/2] Re-checking globbed directories...
+[1/9] Copying scripts to binary dir
+[2/9] Copying data tables to binary dir
+[3/9] Copying locale overrides to binary dir
+[4/9] Copying scenes to binary dir
+[5/9] Installing VennAbi.h next to the executables
+[6/9] Copying templates to binary dir
+[7/9] Copying readonly assets to binary dir
+[8/9] Copying shaders to binary dir

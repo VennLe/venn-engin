@@ -26,7 +26,9 @@
 #include "gameplay/DamageNumbers.h"   // O 组（P3-4 伤害数字层）
 #include "gameplay/GameRandom.h"
 #include "gameplay/GameplayTypes.h"
+#include "gameplay/Realtime.h"        // R/S/T 组（P0-3 实时时间单位 + 判定框）
 #include "gameplay/Stats.h"
+#include "gameplay/Team.h"
 #include "gameplay/TurnQueue.h"
 
 #include <algorithm>
@@ -1481,6 +1483,77 @@ void groupCardFx() {
     }
 }
 
+// ------------------------------------------------------------ Q 组：阵营
+//
+// P0-1（2026-12-14）。这一组全是**纯函数**（`gameplay/Team.h`），不碰 ECS ——
+// 与运行时那侧（`GameplayRuntime::enemiesOf` / `relationOf`）分开，才能在
+// 没有任何场景时秒级定位"是关系判错了"还是"是实体遍历错了"。
+//
+// ⚠ 最容易错的是"没有阵营区分"那一格：全仓既有场景**一个 `team` 字段都
+//   没写**（全部缺省 0），`teamsAreDistinguished` 必须返回 false，否则
+//   `enemiesOf` 会退化成"没有敌人" → 卡牌模板的 `target=enemy` 一夜之间
+//   打不出伤害（`missed=1`，而牌正常进弃牌堆，看不出是阵营问题）。
+void groupTeam() {
+    // Q1 / Q2：基本关系。
+    reportFlag("Q1.same-team-is-ally",
+               teamRelation(0, 0) == TeamRelation::Ally, "0-0");
+    reportFlag("Q2.different-team-is-enemy",
+               teamRelation(0, 1) == TeamRelation::Enemy, "0-1");
+
+    // Q3：对称 —— a→b 与 b→a 必须同结果。不对称的实现（查表只查一半）会让
+    //     "A 打 B 是敌人、B 打 A 是友军"这种鬼故事成立。
+    {
+        bool sym = true;
+        const int samples[][2] = {{0, 0}, {0, 1}, {1, 0}, {2, 3}, {-1, 1}, {7, 7}};
+        for (const auto& s : samples) {
+            if (teamRelation(s[0], s[1]) != teamRelation(s[1], s[0])) sym = false;
+        }
+        reportFlag("Q3.relation-is-symmetric", sym, "6pairs");
+    }
+
+    // Q4：负 team **不特判** —— 它只是一个"不同的值"。给"中立阵营"留特判很
+    //     诱人，但会在无区分场景里悄悄改变旧行为。
+    reportFlag("Q4.negative-team-is-just-different",
+               teamRelation(-1, 0) == TeamRelation::Enemy &&
+                   teamRelation(-1, -1) == TeamRelation::Ally,
+               "minus1");
+
+    // Q5~Q10：区分判定。空 / 单个 / 全相同 → 无区分；有两个不同值 → 有区分。
+    reportFlag("Q5.empty-has-no-distinction", !teamsAreDistinguished({}),
+               "0teams");
+    reportFlag("Q6.single-has-no-distinction", !teamsAreDistinguished({0}),
+               "1team");
+    reportFlag("Q7.all-same-has-no-distinction",
+               !teamsAreDistinguished({0, 0, 0, 0}), "4same");
+    reportFlag("Q8.two-values-has-distinction",
+               teamsAreDistinguished({0, 0, 1}), "0-0-1");
+    reportFlag("Q9.three-factions-has-distinction",
+               teamsAreDistinguished({0, 1, 2}), "3factions");
+    // 只有**最后一个**不同 —— 遍历必须走完整个列表，不能只看前两个。
+    reportFlag("Q10.last-element-differs",
+               teamsAreDistinguished({0, 0, 0, 0, 5}), "lastdiffers");
+
+    // Q11：便捷谓词与 `teamRelation` 一致。两个都判错同一个方向时这条不会
+    //      红，所以它只防"谓词写反"。
+    {
+        bool consistent = true;
+        for (int a = -1; a <= 3; ++a) {
+            for (int b = -1; b <= 3; ++b) {
+                const bool hostile = teamRelation(a, b) == TeamRelation::Enemy;
+                if (teamsHostile(a, b) != hostile) consistent = false;
+                if (teamsFriendly(a, b) == hostile) consistent = false;
+            }
+        }
+        reportFlag("Q11.predicates-match-relation", consistent, "25pairs");
+    }
+
+    // Q12：名字（遥测 / 日志用）。
+    reportFlag("Q12.names",
+               std::string(teamRelationName(TeamRelation::Ally)) == "ally" &&
+                   std::string(teamRelationName(TeamRelation::Enemy)) == "enemy",
+               "ally-enemy");
+}
+
 int runGameplaySelfTest() {
     g_pass = 0;
     g_fail = 0;
@@ -1496,6 +1569,14 @@ int runGameplaySelfTest() {
     groupCards();
     groupDamageNumbers();   // P3-4：O 组
     groupCardFx();          // P3-4：P 组
+    groupTeam();            // P0-1：Q 组（阵营关系，纯函数）
+    // R/S/T 组住在 `Realtime.cpp`（P0-3 冷却 / 判定框 / 秒级状态，纯函数，
+    // 不碰场景）。与 N 组同一条理由：分开才不让"一红"同时指着两件事。
+    {
+        int nPass = 0;
+        g_fail += runRealtimeSelfTest(&nPass);
+        g_pass += nPass;
+    }
     // N 组住在 `CardTable.cpp`（配表解析是纯函数，不碰场景，与 M 组分开
     // 才不会让"M 组一红"同时指着"牌堆错了"和"CSV 解析错了"两件事）。
     // ⚠ 通过条数也要并回来 —— 总数与 `GAMEPLAY-TOTAL pass=` 必须一致。

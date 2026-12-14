@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "name": "Lever",
+  "//": "拉杆：按键交互 → 扳下去并广播 'lever.pulled'。它只管发事件，不直接指向任何门 —— 谁监听谁开门（见 door.vprefab.json 的 rule 2）。这样加一扇门不用改拉杆。",
+  "entities": [
+    {
+      "localId": "lever",
+      "parent": -1,
+      "name": "Lever",
+      "transform": {
+        "position": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "interactable": {
+        "shape": "sphere",
+        "radius": 1.0,
+        "prompt": "ui.prompt.lever",
+        "input": "Interact",
+        "state": "off",
+        "cooldown": 0.5,
+        "rules": [
+          {
+            "on": "interact",
+            "from": "off",
+            "to": "on",
+            "actions": [
+              { "kind": "tween", "channel": "rot", "to": [0.0, 0.0, -45.0], "sec": 0.25, "ease": "outCubic" },
+              { "kind": "emit", "name": "lever.pulled" }
+            ]
+          },
+          {
+            "on": "interact",
+            "from": "on",
+            "to": "off",
+            "actions": [
+              { "kind": "tween", "channel": "rot", "to": [0.0, 0.0, 0.0], "sec": 0.25, "ease": "outCubic" },
+              { "kind": "emit", "name": "lever.released" }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 #include "physics/PhysicsSelfTest.h"
 
 #include "core/Logger.h"
+#include "physics/CharacterController.h"
 #include "physics/Narrowphase.h"
 #include "physics/PhysicsWorld.h"
 
@@ -559,6 +560,51 @@ void testDeterminism() {
     report("determinism.max_diff", maxDiff, 0.0, 0.0);
 }
 
+// ================================================================
+//  12) 角色 vs 静态碰撞体（2026-12-04，角色穿墙根因）
+// ================================================================
+//
+// 用户报"游戏里角色会穿过场景物体"。根因不是求解器不行，而是
+// `ScenePhysics::buildSceneWorld` 以前只收 RigidBody/Trigger，编辑器里
+// 「Add Collision Body」只挂 CollisionComponent —— 这类静态碰撞体根本没
+// 进 PhysicsWorld，而 `stepCharacter` 只查这个世界的 bodies()，于是角色
+// 对墙 / 桌子 / 道具完全免疫。
+//
+// 这里不构造 Scene（physics 自检是纯计算套件，不能反向依赖 scene），而是
+// 直接造 `buildSceneWorld` 对 CollisionComponent 实体产出的那种静态体：
+// 一个 2m 宽、2m 高的 box（Static），让胶囊从 x=-3 朝 +X 冲 5 m/s。
+// 修好的世界会把角色挡在墙前（x <= 墙左面 - 胶囊半径）；没接进来的世界
+// 角色会一路穿到 x>2 —— 这个断言正是"改错了会红、改对了会绿"。
+void testCharacterVsStaticCollider() {
+    PhysicsWorld w = makeWorld();                 // 标准重力 -9.81
+    w.settings().allowSleep = false;
+    w.addBody(makeGround());                      // z=0 地面，角色初始贴地
+    // 静态墙：中心 (0,0,1)，半长 (0.25, 2.0, 1.0) → 左面 x=-0.25。
+    // 这就是 ScenePhysics 对"只有 CollisionComponent 的立方体"建出的体。
+    RigidBody wall = makeBox(glm::vec3(0.0f, 0.0f, 1.0f),
+                             glm::vec3(0.25f, 2.0f, 1.0f),
+                             BodyType::Static);
+    w.addBody(wall);
+
+    CharacterDesc desc;                           // radius .35 / halfHeight .55
+    CharacterState st;
+    st.position = glm::vec3(-3.0f, 0.0f, 0.9f);   // 胶囊中心，贴地高度
+    st.onGround = true;                           // 与 TestArena 同一初始状态
+
+    const float dt = 1.0f / 60.0f;
+    for (int i = 0; i < 90; ++i) {
+        const CharacterStepResult r = stepCharacter(
+            w, desc, st, glm::vec3(5.0f, 0.0f, 0.0f), dt);
+        st.position = r.position;
+    }
+    // 墙左面 x=-0.25，胶囊半径 0.35 → 中心最多到 x=-0.60（留 0.05 容差）。
+    // 若碰撞体没接进世界，90 帧 × 5m/s ≈ 7.5m，角色会冲到 x≈4.5。
+    reportBool("character.wall_blocks", st.position.x <= -0.55f);
+    report("character.wall_stop_x", st.position.x, -0.60f, 0.30);
+    // 贴墙滑行：Y 不该被墙推开（墙沿 Y 有 4m 宽，撞的是 X 面）。
+    report("character.wall_slide_y", st.position.y, 0.0, 0.05);
+}
+
 } // namespace
 
 int runPhysicsSelfTest() {
@@ -578,6 +624,7 @@ int runPhysicsSelfTest() {
     testRaycast();
     testBroadphase();
     testDeterminism();
+    testCharacterVsStaticCollider();
 
     VK_LOG_INFO("PHYS-TOTAL pass=%d fail=%d", g_pass, g_fail);
     VK_LOG_INFO("=== PHYS-TEST end ===");

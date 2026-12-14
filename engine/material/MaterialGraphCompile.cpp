@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -48,6 +49,12 @@ bool typeOk(MGType from, MGType to) {
         return to == MGType::Vec2 || to == MGType::Vec3 || to == MGType::Vec4;
     if (from == MGType::Vec3 && to == MGType::Vec4) return true;
     if (from == MGType::Vec4 && to == MGType::Vec3) return true;
+    // P3/P4：闭包 / Shader / Volume 用 Material 类型表达，允许它驱动
+    // 任意输出槽（Output 节点据此在 GPU program 里发 Closure 指令）。
+    if (from == MGType::Material) return true;
+    // Bool 与 Float 在 shader 里都是标量，允许互通。
+    if ((from == MGType::Bool && to == MGType::Float) ||
+        (from == MGType::Float && to == MGType::Bool)) return true;
     return false;
 }
 
@@ -205,6 +212,416 @@ bool valueAs(const std::map<std::uint32_t, MGValue>& folded,
     return true;
 }
 
+// ------------------------------------------------------------
+// Blender 对齐节点：未连线输入直接取节点上的数值参数。
+// 这是「不用单独建 Value 节点」的核心：params[i] 与 inputs[i] 一一对应，
+// 属性面板写 params[i]，常量折叠与 GLSL 发射都读同一份数据。
+// ------------------------------------------------------------
+bool valueToFloats(const MGValue& v, MGType want, float* out) {
+    if (want == MGType::String || want == MGType::Texture ||
+        want == MGType::Material) return false;
+    const int n = components(want);
+    if (n <= 0) return false;
+    if (want == MGType::Bool) {
+        out[0] = v.type == MGType::Bool ? (v.b ? 1.0f : 0.0f) : v.f[0];
+        return true;
+    }
+    const int have = components(v.type);
+    if (have <= 0) return false;
+    for (int i = 0; i < n; ++i)
+        out[i] = have == 1 ? v.f[0] : v.f[std::min(i, have - 1)];
+    return true;
+}
+
+MGValue floatsToValue(MGType t, const float* f, bool boolean = false) {
+    MGValue v;
+    v.type = t;
+    for (int i = 0; i < 4; ++i) v.f[i] = f[i];
+    v.b = boolean;
+    return v;
+}
+
+bool inlineInput(const MGNode& n, std::size_t port, MGType want, float* out) {
+    const int count = components(want);
+    for (int i = 0; i < count; ++i) out[i] = 0.0f;
+    if (port >= n.params.size()) return true;
+    return valueToFloats(n.params[port], want, out);
+}
+
+bool evalInput(const MaterialGraph& g,
+               const std::map<std::uint32_t, MGValue>& folded,
+               const MGNode& n, std::size_t port, MGType want, float* out) {
+    const MGEdge* e = incoming(g, n.id, static_cast<std::uint32_t>(port));
+    if (e) {
+        const auto it = folded.find(e->fromNode);
+        if (it == folded.end()) return false;
+        return valueToFloats(it->second, want, out);
+    }
+    return inlineInput(n, port, want, out);
+}
+
+float fractf(float x) { return x - std::floor(x); }
+
+float mgHash21(float x, float y) {
+    return fractf(std::sin(x * 12.9898f + y * 78.233f) * 43758.5453f);
+}
+
+float mgNoise2(float x, float y) {
+    const float ix = std::floor(x), iy = std::floor(y);
+    const float fx = fractf(x), fy = fractf(y);
+    const float ux = fx * fx * (3.0f - 2.0f * fx);
+    const float uy = fy * fy * (3.0f - 2.0f * fy);
+    const float a = mgHash21(ix, iy);
+    const float b = mgHash21(ix + 1.0f, iy);
+    const float c = mgHash21(ix, iy + 1.0f);
+    const float d = mgHash21(ix + 1.0f, iy + 1.0f);
+    return (a + (b - a) * ux) * (1.0f - uy) +
+           (c + (d - c) * ux) * uy;
+}
+
+void rgbToHsv(float r, float g, float b, float& h, float& s, float& v) {
+    const float mx = std::max(r, std::max(g, b));
+    const float mn = std::min(r, std::min(g, b));
+    const float d = mx - mn;
+    v = mx;
+    s = mx > 0.0f ? d / mx : 0.0f;
+    if (d <= 1e-6f) { h = 0.0f; return; }
+    if (mx == r)       h = std::fmod((g - b) / d + 6.0f, 6.0f);
+    else if (mx == g)  h = (b - r) / d + 2.0f;
+    else               h = (r - g) / d + 4.0f;
+    h /= 6.0f;
+}
+
+void hsvToRgb(float h, float s, float v, float& r, float& g, float& b) {
+    h = fractf(h);
+    const float k = [&]{
+        const float names[6] = {0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
+        for (int i = 0; i < 6; ++i)
+            if (h < (i + 1) / 6.0f) return names[i];
+        return 0.0f;
+    }();
+    const float p = v * (1.0f - s);
+    const float q = v * (1.0f - s * fractf(k + h * 6.0f - 1.0f));
+    const float t = v * (1.0f - s * (1.0f - fractf(k + h * 6.0f)));
+    if (k < 1.0f)      { r = v; g = t; b = p; }
+    else if (k < 2.0f) { r = q; g = v; b = p; }
+    else if (k < 3.0f) { r = p; g = v; b = t; }
+    else if (k < 4.0f) { r = p; g = q; b = v; }
+    else if (k < 5.0f) { r = t; g = p; b = v; }
+    else               { r = v; g = p; b = q; }
+}
+
+// 返回 false = 这类节点永远不折叠（多输出 / varying / 资源节点）。
+bool foldParityNode(const MaterialGraph& g,
+                    const std::map<std::uint32_t, MGValue>& folded,
+                    const MGNode& n, MGValue& out) {
+    const MGNodeDesc* d = findNodeDesc(n.type);
+    if (!d || d->outputs.empty()) return false;
+    const MGType want = d->outputs[0].type;
+
+    if (n.type == "ConstVec2") {
+        if (n.params.empty()) return false;
+        out = n.params[0];
+        out.type = MGType::Vec2;
+        return true;
+    }
+
+    const auto ev = [&](std::size_t p, MGType t, float* dst) {
+        return evalInput(g, folded, n, p, t, dst);
+    };
+    float a[4] = {0, 0, 0, 0}, b[4] = {0, 0, 0, 0}, c[4] = {0, 0, 0, 0};
+
+    if (n.type == "BooleanAnd" || n.type == "BooleanOr" ||
+        n.type == "BooleanNot") {
+        if (n.type == "BooleanNot") {
+            if (!ev(0, MGType::Bool, a)) return false;
+            out = MGValue::boolean(a[0] < 0.5f);
+        } else {
+            if (!ev(0, MGType::Bool, a) || !ev(1, MGType::Bool, b))
+                return false;
+            out = MGValue::boolean(n.type == "BooleanAnd"
+                                       ? (a[0] > 0.5f && b[0] > 0.5f)
+                                       : (a[0] > 0.5f || b[0] > 0.5f));
+        }
+        return true;
+    }
+
+    if (want == MGType::Bool) return false;
+
+    const bool isFloat = want == MGType::Float;
+    const int count = isFloat ? 1 : components(want);
+    if (count <= 0) return false;
+
+    if (n.type == "MathAdd" || n.type == "MathSubtract" ||
+        n.type == "MathMultiply" || n.type == "MathDivide" ||
+        n.type == "MathPower" || n.type == "MathMin" ||
+        n.type == "MathMax" || n.type == "MathStep") {
+        if (!ev(0, MGType::Float, a) || !ev(1, MGType::Float, b))
+            return false;
+        float r = 0.0f;
+        if (n.type == "MathAdd")            r = a[0] + b[0];
+        else if (n.type == "MathSubtract")  r = a[0] - b[0];
+        else if (n.type == "MathMultiply")  r = a[0] * b[0];
+        else if (n.type == "MathDivide")    r = std::abs(b[0]) < 1e-8f ? 0.0f : a[0] / b[0];
+        else if (n.type == "MathPower")     r = std::pow(std::max(0.0f, a[0]), b[0]);
+        else if (n.type == "MathMin")       r = std::min(a[0], b[0]);
+        else if (n.type == "MathMax")       r = std::max(a[0], b[0]);
+        else                                r = b[0] >= a[0] ? 1.0f : 0.0f;
+        out = floatsToValue(want, &r);
+        return true;
+    }
+    if (n.type == "MathSqrt" || n.type == "MathAbs" ||
+        n.type == "MathFloor" || n.type == "MathCeil" ||
+        n.type == "MathRound" || n.type == "MathSine" ||
+        n.type == "MathCosine" || n.type == "MathTangent" ||
+        n.type == "MathLog" || n.type == "MathExp" ||
+        n.type == "MathSign" || n.type == "RgbToBw" ||
+        n.type == "VectorLength") {
+        const MGType src = n.type == "RgbToBw" || n.type == "VectorLength"
+                               ? MGType::Vec3 : MGType::Float;
+        if (!ev(0, src, a)) return false;
+        float r = 0.0f;
+        if (n.type == "MathSqrt")       r = std::sqrt(std::max(0.0f, a[0]));
+        else if (n.type == "MathAbs")   r = std::abs(a[0]);
+        else if (n.type == "MathFloor") r = std::floor(a[0]);
+        else if (n.type == "MathCeil")  r = std::ceil(a[0]);
+        else if (n.type == "MathRound") r = std::round(a[0]);
+        else if (n.type == "MathSine")  r = std::sin(a[0]);
+        else if (n.type == "MathCosine")r = std::cos(a[0]);
+        else if (n.type == "MathTangent")r = std::tan(a[0]);
+        else if (n.type == "MathLog")   r = std::log(std::max(1e-6f, a[0]));
+        else if (n.type == "MathExp")   r = std::exp(a[0]);
+        else if (n.type == "MathSign")  r = a[0] > 0.0f ? 1.0f : (a[0] < 0.0f ? -1.0f : 0.0f);
+        else if (n.type == "VectorLength") r = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        else r = 0.2126f * a[0] + 0.7152f * a[1] + 0.0722f * a[2];
+        out = floatsToValue(want, &r);
+        return true;
+    }
+    if (n.type == "MathModulo") {
+        if (!ev(0, MGType::Float, a) || !ev(1, MGType::Float, b)) return false;
+        float r = std::abs(b[0]) < 1e-8f ? 0.0f : std::fmod(a[0], b[0]);
+        out = floatsToValue(want, &r);
+        return true;
+    }
+    if (n.type == "MathClamp" || n.type == "MathSmoothstep" ||
+        n.type == "MathMix") {
+        if (!ev(0, MGType::Float, a) || !ev(1, MGType::Float, b) ||
+            !ev(2, MGType::Float, c)) return false;
+        float r = 0.0f;
+        if (n.type == "MathClamp") {
+            r = std::max(b[0], std::min(c[0], a[0]));
+        } else if (n.type == "MathSmoothstep") {
+            // ports: a=Edge0, b=Edge1, c=Value. Keep CPU fold in sync
+            // with GLSL smoothstep(edge0, edge1, value).
+            const float t = std::abs(b[0] - a[0]) < 1e-8f
+                                ? 0.0f : (c[0] - a[0]) / (b[0] - a[0]);
+            const float s = std::max(0.0f, std::min(1.0f, t));
+            r = s * s * (3.0f - 2.0f * s);
+        } else {
+            r = a[0] + (b[0] - a[0]) * c[0];
+        }
+        out = floatsToValue(want, &r);
+        return true;
+    }
+    if (n.type == "MathMapRange") {
+        float d[4] = {0, 0, 0, 0}, e[4] = {0, 0, 0, 0};
+        if (!ev(0, MGType::Float, a) || !ev(1, MGType::Float, b) ||
+            !ev(2, MGType::Float, c) || !ev(3, MGType::Float, d) ||
+            !ev(4, MGType::Float, e)) return false;
+        const float den = c[0] - b[0];
+        const float t = std::abs(den) < 1e-8f ? 0.0f : (a[0] - b[0]) / den;
+        float r = d[0] + (e[0] - d[0]) * t;
+        out = floatsToValue(want, &r);
+        return true;
+    }
+    if (n.type == "MathLessThan" || n.type == "MathGreaterThan") {
+        if (!ev(0, MGType::Float, a) || !ev(1, MGType::Float, b))
+            return false;
+        const float r = n.type == "MathLessThan"
+                            ? (a[0] < b[0] ? 1.0f : 0.0f)
+                            : (a[0] > b[0] ? 1.0f : 0.0f);
+        out = floatsToValue(want, &r);
+        return true;
+    }
+    if (n.type == "MathCompare") {
+        if (!ev(0, MGType::Float, a) || !ev(1, MGType::Float, b) ||
+            !ev(2, MGType::Float, c)) return false;
+        const float r = std::abs(a[0] - b[0]) <= std::max(0.0f, c[0])
+                            ? 1.0f : 0.0f;
+        out = floatsToValue(want, &r);
+        return true;
+    }
+
+    if (n.type == "ColorRamp") {
+        if (!ev(0, MGType::Float, a) || !ev(1, MGType::Vec3, b) ||
+            !ev(2, MGType::Vec3, c)) return false;
+        const float t = std::max(0.0f, std::min(1.0f, a[0]));
+        float r[4] = {0, 0, 0, 0};
+        for (int i = 0; i < 3; ++i) r[i] = b[i] + (c[i] - b[i]) * t;
+        out = floatsToValue(want, r);
+        return true;
+    }
+    if (n.type == "VectorAdd" || n.type == "VectorSubtract" ||
+        n.type == "VectorMultiply" || n.type == "VectorMix" ||
+        n.type == "ColorMix") {
+        if (!ev(0, MGType::Vec3, a) || !ev(1, MGType::Vec3, b))
+            return false;
+        float t = 0.5f;
+        const bool hasT = n.type == "VectorMix" || n.type == "ColorMix";
+        if (hasT && !ev(2, MGType::Float, &t)) return false;
+        t = std::max(0.0f, std::min(1.0f, t));
+        float r[4] = {0, 0, 0, 0};
+        for (int i = 0; i < 3; ++i) {
+            if (n.type == "VectorAdd")          r[i] = a[i] + b[i];
+            else if (n.type == "VectorSubtract") r[i] = a[i] - b[i];
+            else if (n.type == "VectorMultiply") r[i] = a[i] * b[i];
+            else                                 r[i] = a[i] + (b[i] - a[i]) * t;
+        }
+        out = floatsToValue(want, r);
+        return true;
+    }
+    if (n.type == "VectorScale") {
+        if (!ev(0, MGType::Vec3, a) || !ev(1, MGType::Float, b)) return false;
+        float r[4] = {a[0] * b[0], a[1] * b[0], a[2] * b[0], 0};
+        out = floatsToValue(want, r);
+        return true;
+    }
+    if (n.type == "VectorDot" || n.type == "VectorCross" ||
+        n.type == "VectorDistance") {
+        if (!ev(0, MGType::Vec3, a) || !ev(1, MGType::Vec3, b)) return false;
+        float r[4] = {0, 0, 0, 0};
+        if (n.type == "VectorDot") {
+            r[0] = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        } else if (n.type == "VectorDistance") {
+            const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+            r[0] = std::sqrt(dx * dx + dy * dy + dz * dz);
+        } else {
+            r[0] = a[1] * b[2] - a[2] * b[1];
+            r[1] = a[2] * b[0] - a[0] * b[2];
+            r[2] = a[0] * b[1] - a[1] * b[0];
+        }
+        out = floatsToValue(want, r);
+        return true;
+    }
+    if (n.type == "VectorNormalize" || n.type == "VectorReflect") {
+        if (!ev(0, MGType::Vec3, a)) return false;
+        float r[4] = {a[0], a[1], a[2], 0};
+        if (n.type == "VectorNormalize") {
+            const float len = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+            const float s = len < 1e-6f ? 0.0f : 1.0f / len;
+            r[0] *= s; r[1] *= s; r[2] *= s;
+        } else {
+            if (!ev(1, MGType::Vec3, b)) return false;
+            const float d = 2.0f * (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
+            r[0] -= d * b[0]; r[1] -= d * b[1]; r[2] -= d * b[2];
+        }
+        out = floatsToValue(want, r);
+        return true;
+    }
+    if (n.type == "CombineXYZ") {
+        if (!ev(0, MGType::Float, a) || !ev(1, MGType::Float, b) ||
+            !ev(2, MGType::Float, c)) return false;
+        float r[4] = {a[0], b[0], c[0], 0};
+        out = floatsToValue(want, r);
+        return true;
+    }
+    if (n.type == "BrightContrast" || n.type == "Gamma" ||
+        n.type == "InvertColor") {
+        if (!ev(0, MGType::Vec3, a)) return false;
+        float k[4] = {0, 0, 0, 0};
+        float k2[4] = {0, 0, 0, 0};
+        if (!ev(1, MGType::Float, k)) return false;
+        if (n.type == "BrightContrast" && !ev(2, MGType::Float, k2))
+            return false;
+        float r[4] = {0, 0, 0, 0};
+        for (int i = 0; i < 3; ++i) {
+            if (n.type == "BrightContrast")
+                // ports: c, k=Bright (additive), k2=Contrast (scale).
+                r[i] = (a[i] - 0.5f) * (1.0f + k2[0]) + 0.5f + k[0];
+            else if (n.type == "Gamma")
+                r[i] = std::pow(std::max(0.0f, a[i]),
+                                1.0f / std::max(0.001f, k[0]));
+            else {
+                const float f = std::max(0.0f, std::min(1.0f, k[0]));
+                r[i] = a[i] + ((1.0f - a[i]) - a[i]) * f;
+            }
+        }
+        out = floatsToValue(want, r);
+        return true;
+    }
+    if (n.type == "HueSaturation") {
+        float d[4] = {0, 0, 0, 0};
+        if (!ev(0, MGType::Vec3, a) || !ev(1, MGType::Float, b) ||
+            !ev(2, MGType::Float, c) || !ev(3, MGType::Float, d))
+            return false;
+        float h = 0.0f, s = 0.0f, v = 0.0f;
+        rgbToHsv(a[0], a[1], a[2], h, s, v);
+        h = fractf(h + b[0]);
+        s = std::max(0.0f, std::min(1.0f, s * c[0]));
+        v = std::max(0.0f, v * d[0]);
+        float r[4] = {0, 0, 0, 0};
+        hsvToRgb(h, s, v, r[0], r[1], r[2]);
+        out = floatsToValue(want, r);
+        return true;
+    }
+
+    if (n.type == "ColorRampMulti") {
+        if (n.params.size() < 8) return false;
+        float x[4] = {0, 0, 0, 0};
+        if (!ev(0, MGType::Float, x)) return false;
+        const float t = std::max(0.0f, std::min(1.0f, x[0]));
+        float p1 = std::max(0.0f, std::min(1.0f, n.params[2].f[0]));
+        float p2 = std::max(p1 + 1e-3f,
+                            std::min(1.0f, n.params[4].f[0]));
+        float p3 = std::max(p2 + 1e-3f,
+                            std::min(1.0f, n.params[6].f[0]));
+        p2 = std::min(p2, 1.0f);
+        p3 = std::min(p3, 1.0f);
+        float r[4] = {0, 0, 0, 0};
+        for (int i = 0; i < 3; ++i) {
+            const float c0 = n.params[1].f[i], c1 = n.params[3].f[i];
+            const float c2 = n.params[5].f[i], c3 = n.params[7].f[i];
+            float v = c0 + (c1 - c0) * std::max(0.0f, std::min(1.0f,
+                      t / std::max(p1, 1e-3f)));
+            v += (c2 - v) * std::max(0.0f, std::min(1.0f,
+                 (t - p1) / std::max(p2 - p1, 1e-3f)));
+            v += (c3 - v) * std::max(0.0f, std::min(1.0f,
+                 (t - p2) / std::max(p3 - p2, 1e-3f)));
+            r[i] = v;
+        }
+        out = floatsToValue(want, r);
+        return true;
+    }
+    if (n.type == "FloatCurve" || n.type == "RgbCurve") {
+        if (n.params.size() < 5) return false;
+        float x[4] = {0, 0, 0, 0};
+        if (!ev(0, MGType::Float, x)) return false;
+        const float u = std::max(0.0f, std::min(1.0f, x[0])) * 3.0f;
+        const int seg = std::min(2, static_cast<int>(u));
+        const float f = u - static_cast<float>(seg);
+        float r[4] = {0, 0, 0, 0};
+        const int count = n.type == "FloatCurve" ? 1 : 3;
+        for (int i = 0; i < count; ++i) {
+            const float a = n.params[static_cast<std::size_t>(seg + 1)].f[i];
+            const float b = n.params[static_cast<std::size_t>(seg + 2)].f[i];
+            r[i] = a + (b - a) * f;
+        }
+        out = floatsToValue(want, r);
+        return true;
+    }
+    if (n.type == "MenuSwitchFloat" || n.type == "IndexSwitchFloat") {
+        float sel[4] = {0, 0, 0, 0};
+        if (!ev(4, MGType::Float, sel)) return false;
+        const int idx = std::max(0, std::min(3,
+                           static_cast<int>(std::floor(sel[0]))));
+        float v[4] = {0, 0, 0, 0};
+        if (!ev(static_cast<std::size_t>(idx), MGType::Float, v)) return false;
+        out = floatsToValue(want, v);
+        return true;
+    }
+    return false;
+}
+
 void passConstantFold(const MaterialGraph& g, MGCompileReport& r) {
     r.passMask |= 1 << 2;
     r.folded.clear();
@@ -241,6 +658,10 @@ void passConstantFold(const MaterialGraph& g, MGCompileReport& r) {
                 else                        v.f[i] = a[i] + (b[i] - a[i]) * c[0];
             }
             r.folded[id] = v;
+        } else {
+            MGValue parity;
+            if (foldParityNode(g, r.folded, *n, parity))
+                r.folded[id] = std::move(parity);
         }
         // Fresnel / Noise 依赖 varying，TextureSample 依赖资源，刻意不折叠。
     }
@@ -322,6 +743,135 @@ std::string varName(std::uint32_t id) {
     return "mgN" + std::to_string(id);
 }
 
+std::string glslLiteral(const MGValue& v, MGType want) {
+    if (want == MGType::Bool)
+        return (v.type == MGType::Bool ? v.b : v.f[0] > 0.5f) ? "true"
+                                                             : "false";
+    if (want == MGType::Float)
+        return glslFloat(v.type == MGType::Bool ? (v.b ? 1.0f : 0.0f)
+                                                : v.f[0]);
+    const int n = components(want);
+    const char* ty = want == MGType::Vec2 ? "vec2"
+                   : want == MGType::Vec3 ? "vec3"
+                                          : "vec4";
+    const int have = components(v.type);
+    const float seed[4] = {v.f[0], v.f[1], v.f[2], v.f[3]};
+    std::ostringstream ss;
+    ss << ty << "(";
+    for (int i = 0; i < n; ++i) {
+        if (i) ss << ", ";
+        ss << glslFloat(have == 1 ? seed[0] : seed[std::min(i, have - 1)]);
+    }
+    ss << ")";
+    return ss.str();
+}
+
+std::string zeroLiteral(MGType want) {
+    MGValue zero;
+    zero.type = want;
+    return glslLiteral(zero, want);
+}
+
+std::string glslCast(const std::string& expr, MGType want) {
+    if (want == MGType::Bool) return "bool(" + expr + ")";
+    if (want == MGType::Float) return "float(" + expr + ")";
+    if (want == MGType::Vec2)  return "vec2(" + expr + ")";
+    if (want == MGType::Vec3)  return "vec3(" + expr + ")";
+    if (want == MGType::Vec4)  return "vec4(" + expr + ")";
+    return expr;
+}
+
+// 多输出节点的第 N 个端口要有独立变量名，否则 Color / Fac 会互相踩。
+std::string outputVar(const MGNode& n, std::uint32_t port) {
+    const std::string v = varName(n.id);
+    const std::string& t = n.type;
+    if (t == "TextureSample")
+        return v + (port == 1 ? "_r" : "_rgba");
+    if (t == "SeparateXYZ") {
+        const char* names[3] = {"_x", "_y", "_z"};
+        return v + names[std::min<std::uint32_t>(port, 2)];
+    }
+    if (t == "TextureCoordinate") {
+        const char* names[3] = {"_uv", "_position", "_normal"};
+        return v + names[std::min<std::uint32_t>(port, 2)];
+    }
+    if (t == "Geometry") {
+        const char* names[3] = {"_position", "_normal", "_view"};
+        return v + names[std::min<std::uint32_t>(port, 2)];
+    }
+    if (t == "UvMap") return v + "_uv";
+    if (t == "LightFalloff") {
+        const char* names[3] = {"_constant", "_linear", "_quadratic"};
+        return v + names[std::min<std::uint32_t>(port, 2)];
+    }
+    if (t == "NoiseTexture" || t == "CheckerTexture" ||
+        t == "GradientTexture" || t == "WaveTexture" ||
+        t == "VoronoiTexture" || t == "WhiteNoiseTexture" ||
+        t == "BrickTexture")
+        return v + (port == 1 ? "_fac" : "_color");
+    return v;
+}
+
+bool hasInlineParams(const std::string& type) {
+    if (isFoldableNodeType(type) || type == "Output") return false;
+    const MGNodeDesc* d = findNodeDesc(type);
+    return d && !d->inputs.empty();
+}
+
+// Blender 风格：输入端口没连线时直接读节点上的内联数值。
+std::string portExpr(const MaterialGraph& g, const MGNode& n,
+                     std::uint32_t port, MGType want) {
+    const MGEdge* e = incoming(g, n.id, port);
+    if (e) {
+        const MGNode* src = findNode(g, e->fromNode);
+        if (src) return glslCast(outputVar(*src, e->fromPort), want);
+    }
+    if (port < n.params.size()) return glslLiteral(n.params[port], want);
+    return zeroLiteral(want);
+}
+
+bool needsHelper(const std::string& type) {
+    return type == "NoiseTexture" || type == "CheckerTexture" ||
+           type == "GradientTexture" || type == "WaveTexture" ||
+           type == "VoronoiTexture" || type == "WhiteNoiseTexture" ||
+           type == "BrickTexture" || type == "HueSaturation" ||
+           type == "RgbToBw" || type == "ColorRamp" ||
+           type == "MathModulo";
+}
+
+// 只声明函数，不声明任何 set / binding / 资源，符合 Unit-1 合法化规则。
+const char* kBlenderHelpers = R"MGHELP(
+float mgFract(float x) { return x - floor(x); }
+float mgFmod(float a, float b) {
+    return abs(b) < 1e-6 ? 0.0 : a - b * trunc(a / b);
+}
+float mgHash21(vec2 p) {
+    return mgFract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+float mgNoise2(vec2 p) {
+    vec2 i = floor(p), f = mgFract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mgHash21(i), mgHash21(i + vec2(1.0, 0.0)), u.x),
+               mix(mgHash21(i + vec2(0.0, 1.0)),
+                   mgHash21(i + vec2(1.0)), u.x), u.y);
+}
+vec3 mgPalette(float t) {
+    return 0.5 + 0.5 * cos(6.2831853 * (vec3(0.0, 0.33, 0.67) + t));
+}
+vec3 mgRgb2Hsv(vec3 c) {
+    vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-6)),
+                d / (q.x + 1e-6), q.x);
+}
+vec3 mgHsv2Rgb(vec3 c) {
+    vec3 p = abs(mgFract(c.xxx + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+    return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
+}
+)MGHELP";
+
 bool nodeLine(const MaterialGraph& g, std::uint32_t id,
               const std::map<std::uint32_t, MGValue>& folded,
               std::string& line) {
@@ -359,37 +909,344 @@ bool nodeLine(const MaterialGraph& g, std::uint32_t id,
         }
     }
 
-    auto input = [&](unsigned port) {
-        const MGEdge* e = incoming(g, id, port);
-        return e ? varName(e->fromNode) : std::string("/*unbound*/");
+    const auto input = [&](unsigned port, MGType t) {
+        return portExpr(g, *n, port, t);
     };
+    const auto f = [&](unsigned port) { return input(port, MGType::Float); };
+    const auto v2 = [&](unsigned port) { return input(port, MGType::Vec2); };
+    const auto v3 = [&](unsigned port) { return input(port, MGType::Vec3); };
 
     if (n->type == "Add" || n->type == "Mul") {
         const char* op = n->type == "Add" ? "+" : "*";
-        line = "vec3 " + v + " = " + input(0) + " " + op + " " + input(1) + ";";
+        line = "vec3 " + v + " = " + v3(0) + " " + op + " " + v3(1) + ";";
         return true;
     }
     if (n->type == "Lerp") {
-        line = "vec3 " + v + " = mix(" + input(0) + ", " + input(1) + ", " +
-               input(2) + ");";
+        line = "vec3 " + v + " = mix(" + v3(0) + ", " + v3(1) + ", " +
+               f(2) + ");";
         return true;
     }
     if (n->type == "Fresnel") {
-        line = "float " + v + " = pow(1.0 - clamp(dot(normalize(" + input(0) +
-               "), normalize(" + input(1) + ")), 0.0, 1.0), clamp(" +
-               input(2) + ", 0.001, 128.0));";
+        line = "float " + v + " = pow(1.0 - clamp(dot(normalize(" + v3(0) +
+               "), normalize(" + v3(1) + ")), 0.0, 1.0), clamp(" +
+               f(2) + ", 0.001, 128.0));";
         return true;
     }
     if (n->type == "Noise") {
-        line = "float " + v + " = fract(sin(dot(" + input(0) + " * " +
-               input(1) + ", vec2(12.9898, 78.233))) * 43758.5453);";
+        line = "float " + v + " = fract(sin(dot(" + v2(0) + " * " +
+               f(1) + ", vec2(12.9898, 78.233))) * 43758.5453);";
         return true;
     }
     if (n->type == "TextureSample") {
         // 只引用 pbr.frag 已有的 sampler，不声明任何 layout(set=,binding=)。
-        line = "vec4 " + v + " = texture(albedoMap, vec2(0.0));";
+        line = "vec4 " + v + "_rgba = texture(albedoMap, " + v2(0) + ");\n" +
+               "float " + v + "_r = " + v + "_rgba.r;";
         return true;
     }
+
+    if (n->type == "ConstVec2") {
+        line = "vec2 " + v + " = " + v2(0) + ";";
+        return true;
+    }
+    if (n->type == "TextureCoordinate") {
+        line = "vec2 " + v + "_uv = vUV;\n" +
+               "vec3 " + v + "_position = vWorldPos;\n" +
+               "vec3 " + v + "_normal = normalize(vNormal);";
+        return true;
+    }
+    if (n->type == "Geometry") {
+        line = "vec3 " + v + "_position = vWorldPos;\n" +
+               "vec3 " + v + "_normal = normalize(vNormal);\n" +
+               "vec3 " + v + "_view = normalize(ubo.camPos.xyz - vWorldPos);";
+        return true;
+    }
+
+    const char* mathOp = nullptr;
+    if (n->type == "MathAdd")       mathOp = "+";
+    if (n->type == "MathSubtract")  mathOp = "-";
+    if (n->type == "MathMultiply")  mathOp = "*";
+    if (n->type == "MathDivide")    mathOp = "/";
+    if (mathOp) {
+        line = "float " + v + " = " + f(0) + " " + mathOp + " " + f(1) + ";";
+        return true;
+    }
+    const char* mathFn = nullptr;
+    if (n->type == "MathPower")        mathFn = "pow";
+    else if (n->type == "MathAbs")     mathFn = "abs";
+    else if (n->type == "MathSqrt")    mathFn = "sqrt";
+    else if (n->type == "MathFloor")   mathFn = "floor";
+    else if (n->type == "MathCeil")    mathFn = "ceil";
+    else if (n->type == "MathRound")   mathFn = "round";
+    else if (n->type == "MathSine")    mathFn = "sin";
+    else if (n->type == "MathCosine")  mathFn = "cos";
+    else if (n->type == "MathTangent") mathFn = "tan";
+    else if (n->type == "MathLog")     mathFn = "log";
+    else if (n->type == "MathExp")     mathFn = "exp";
+    else if (n->type == "MathSign")    mathFn = "sign";
+    if (mathFn) {
+        if (std::string(mathFn) == "pow")
+            line = "float " + v + " = pow(max(" + f(0) + ", 0.0), " + f(1) + ");";
+        else if (std::string(mathFn) == "log")
+            line = "float " + v + " = log(max(" + f(0) + ", 1e-6));";
+        else if (std::string(mathFn) == "sqrt")
+            line = "float " + v + " = sqrt(max(" + f(0) + ", 0.0));";
+        else
+            line = "float " + v + " = " + mathFn + "(" + f(0) + ");";
+        return true;
+    }
+    if (n->type == "MathMin" || n->type == "MathMax" ||
+        n->type == "MathModulo" || n->type == "MathStep" ||
+        n->type == "MathSmoothstep" || n->type == "MathMix") {
+        const char* fn = n->type == "MathMin"       ? "min"
+                       : n->type == "MathMax"       ? "max"
+                       : n->type == "MathModulo"    ? "mgFmod"
+                       : n->type == "MathStep"      ? "step"
+                       : n->type == "MathSmoothstep" ? "smoothstep"
+                                                    : "mix";
+        line = "float " + v + " = " + fn + "(";
+        if (n->type == "MathStep")
+            // Blender Step has two ports: Edge, Value.
+            line += f(0) + ", " + f(1);
+        else if (n->type == "MathSmoothstep" || n->type == "MathMix")
+            line += f(0) + ", " + f(1) + ", " + f(2);
+        else
+            line += f(0) + ", " + f(1);
+        line += ");";
+        return true;
+    }
+    if (n->type == "MathClamp") {
+        line = "float " + v + " = clamp(" + f(0) + ", " + f(1) + ", " + f(2) + ");";
+        return true;
+    }
+    if (n->type == "MathMapRange") {
+        line = "float " + v + "_t = (" + f(0) + " - " + f(1) + ") / max(" +
+               f(2) + " - " + f(1) + ", 1e-6);\n" +
+               "float " + v + " = mix(" + f(3) + ", " + f(4) + ", " + v + "_t);";
+        return true;
+    }
+    if (n->type == "MathLessThan" || n->type == "MathGreaterThan") {
+        const char* op = n->type == "MathLessThan" ? "<" : ">";
+        line = "float " + v + " = (" + f(0) + " " + op + " " + f(1) + ") ? 1.0 : 0.0;";
+        return true;
+    }
+    if (n->type == "MathCompare") {
+        line = "float " + v + " = (abs(" + f(0) + " - " + f(1) + ") <= max(" +
+               f(2) + ", 0.0)) ? 1.0 : 0.0;";
+        return true;
+    }
+    if (n->type == "BooleanAnd" || n->type == "BooleanOr" ||
+        n->type == "BooleanNot") {
+        const std::string a = "bool(" + input(0, MGType::Bool) + ")";
+        const std::string b = "bool(" + input(1, MGType::Bool) + ")";
+        line = std::string("bool ") + v + " = " +
+               (n->type == "BooleanAnd"   ? a + " && " + b
+              : n->type == "BooleanOr"    ? a + " || " + b
+                                          : "!" + a) + ";";
+        return true;
+    }
+
+    const char* vecOp = nullptr;
+    if (n->type == "VectorAdd")      vecOp = "+";
+    if (n->type == "VectorSubtract") vecOp = "-";
+    if (n->type == "VectorMultiply") vecOp = "*";
+    if (vecOp) {
+        line = "vec3 " + v + " = " + v3(0) + " " + vecOp + " " + v3(1) + ";";
+        return true;
+    }
+    if (n->type == "VectorScale") {
+        line = "vec3 " + v + " = " + v3(0) + " * " + f(1) + ";";
+        return true;
+    }
+    if (n->type == "VectorDot" || n->type == "VectorDistance") {
+        const char* fn = n->type == "VectorDot" ? "dot" : "distance";
+        line = "float " + v + " = " + fn + "(" + v3(0) + ", " + v3(1) + ");";
+        return true;
+    }
+    if (n->type == "VectorCross") {
+        line = "vec3 " + v + " = cross(" + v3(0) + ", " + v3(1) + ");";
+        return true;
+    }
+    if (n->type == "VectorLength" || n->type == "VectorNormalize") {
+        const char* fn = n->type == "VectorLength" ? "length" : "normalize";
+        const char* ty = n->type == "VectorLength" ? "float " : "vec3 ";
+        line = std::string(ty) + v + " = " + fn + "(" + v3(0) + ");";
+        return true;
+    }
+    if (n->type == "VectorReflect") {
+        line = "vec3 " + v + " = reflect(" + v3(0) + ", " + v3(1) + ");";
+        return true;
+    }
+    if (n->type == "CombineXYZ") {
+        line = "vec3 " + v + " = vec3(" + f(0) + ", " + f(1) + ", " + f(2) + ");";
+        return true;
+    }
+    if (n->type == "SeparateXYZ") {
+        const std::string src = v3(0);
+        line = "vec3 " + v + "_src = " + src + ";\n" +
+               "float " + v + "_x = " + v + "_src.x;\n" +
+               "float " + v + "_y = " + v + "_src.y;\n" +
+               "float " + v + "_z = " + v + "_src.z;";
+        return true;
+    }
+    if (n->type == "VectorMix" || n->type == "ColorMix") {
+        line = "vec3 " + v + " = mix(" + v3(0) + ", " + v3(1) + ", " + f(2) + ");";
+        return true;
+    }
+    if (n->type == "ColorRamp") {
+        line = "vec3 " + v + " = mix(" + v3(1) + ", " + v3(2) + ", clamp(" +
+               f(0) + ", 0.0, 1.0));";
+        return true;
+    }
+    if (n->type == "BrightContrast") {
+        line = "vec3 " + v + " = (" + v3(0) + " - 0.5) * (1.0 + " + f(1) +
+               ") + 0.5 + " + f(2) + ";";
+        return true;
+    }
+    if (n->type == "Gamma") {
+        line = "vec3 " + v + " = pow(max(" + v3(0) + ", 0.0), vec3(1.0 / max(" +
+               f(1) + ", 0.001)));";
+        return true;
+    }
+    if (n->type == "InvertColor") {
+        line = "vec3 " + v + " = mix(" + v3(0) + ", 1.0 - " + v3(0) + ", clamp(" +
+               f(1) + ", 0.0, 1.0));";
+        return true;
+    }
+    if (n->type == "HueSaturation") {
+        line = "vec3 " + v + "_hsv = mgRgb2Hsv(" + v3(0) + ");\n" +
+               "vec3 " + v + " = mgHsv2Rgb(vec3(mgFract(" + v + "_hsv.x + " +
+               f(1) + "), clamp(" + v + "_hsv.y * " + f(2) +
+               ", 0.0, 1.0), max(" + v + "_hsv.z * " + f(3) + ", 0.0)));";
+        return true;
+    }
+    if (n->type == "RgbToBw") {
+        line = "float " + v + " = dot(" + v3(0) + ", vec3(0.2126, 0.7152, 0.0722));";
+        return true;
+    }
+
+    const std::string uv = v2(0);
+    const std::string scale = f(1);
+    if (n->type == "NoiseTexture") {
+        // Detail is an octave blend, not a dead knob. The two-octave term
+        // stays inside the existing helper set; no new binding is declared.
+        line = "vec2 " + v + "_p = " + uv + " * max(" + scale + ", 0.001);\n" +
+               "float " + v + "_fac = mix(mgNoise2(" + v + "_p), " +
+               "0.5 * mgNoise2(" + v + "_p) + 0.25 * mgNoise2(" + v +
+               "_p * 2.0 + vec2(17.0)), clamp(" + f(2) +
+               " * 0.25, 0.0, 1.0));\n" +
+               "vec3 " + v + "_color = mgPalette(" + v + "_fac);";
+        return true;
+    }
+    if (n->type == "CheckerTexture") {
+        line = "vec2 " + v + "_p = floor(" + uv + " * max(" + scale +
+               ", 0.001));\n" +
+               "float " + v + "_fac = mod(" + v + "_p.x + " + v +
+               "_p.y, 2.0);\n" +
+               "vec3 " + v + "_color = vec3(" + v + "_fac);";
+        return true;
+    }
+    if (n->type == "GradientTexture") {
+        line = "float " + v + "_fac = mgFract(" + uv + ".x * max(" + scale +
+               ", 0.001));\n" +
+               "vec3 " + v + "_color = vec3(" + v + "_fac);";
+        return true;
+    }
+    if (n->type == "WaveTexture") {
+        line = "vec2 " + v + "_p = " + uv + " * max(" + scale + ", 0.001);\n" +
+               "float " + v + "_w = sin(" + v + "_p.x + " + f(2) + " * " +
+               v + "_p.y);\n" +
+               "float " + v + "_fac = 0.5 + 0.5 * " + v + "_w;\n" +
+               "vec3 " + v + "_color = vec3(" + v + "_fac);";
+        return true;
+    }
+    if (n->type == "VoronoiTexture") {
+        line = "vec2 " + v + "_p = " + uv + " * max(" + scale + ", 0.001);\n" +
+               "vec2 " + v + "_i = floor(" + v + "_p);\n" +
+               "vec2 " + v + "_f = mgFract(" + v + "_p);\n" +
+               "float " + v + "_fac = length(" + v + "_f - vec2(0.5));\n" +
+               "vec3 " + v + "_color = mgPalette(" + v + "_fac + mgHash21(" +
+               v + "_i));";
+        return true;
+    }
+    if (n->type == "WhiteNoiseTexture") {
+        line = "float " + v + "_fac = mgHash21(floor(" + uv + "));\n" +
+               "vec3 " + v + "_color = vec3(" + v + "_fac);";
+        return true;
+    }
+    if (n->type == "BrickTexture") {
+        line = "vec2 " + v + "_p = " + uv + " * max(" + scale + ", 0.001);\n" +
+               "vec2 " + v + "_g = fract(vec2(" + v + "_p.x * 0.5, " + v +
+               "_p.y));\n" +
+               "vec2 " + v + "_d = min(" + v + "_g, 1.0 - " + v + "_g);\n" +
+               "float " + v + "_fac = step(max(" + f(2) + ", 0.0), min(" + v +
+               "_d.x, " + v + "_d.y));\n" +
+               "vec3 " + v + "_color = mgPalette(" + v + "_p.x * 0.05);";
+        return true;
+    }
+
+    if (n->type == "UvMap") {
+        line = "vec2 " + v + "_uv = vUV;";
+        return true;
+    }
+    if (n->type == "VertexColor") {
+        line = "vec4 " + v + " = vColor;";
+        return true;
+    }
+    if (n->type == "LightFalloff") {
+        const std::string c = v3(0), s = f(1), d = f(2);
+        line = "vec3 " + v + "_constant = " + c + " * " + s + ";\n" +
+               "vec3 " + v + "_linear = " + c + " * (" + s + " / max(" +
+               d + ", 1e-3));\n" +
+               "vec3 " + v + "_quadratic = " + c + " * (" + s +
+               " / max(" + d + " * " + d + ", 1e-3));";
+        return true;
+    }
+    if (n->type == "ColorRampMulti") {
+        if (n->params.size() < 8) return false;
+        const auto lit = [&](std::size_t i, MGType t) {
+            return glslLiteral(n->params[i], t);
+        };
+        line = "float " + v + "_t = clamp(" + f(0) + ", 0.0, 1.0);\n" +
+               "float " + v + "_p1 = clamp(" + lit(2, MGType::Float) +
+               ", 0.0, 1.0);\n" +
+               "float " + v + "_p2 = clamp(max(" + lit(4, MGType::Float) +
+               ", " + v + "_p1 + 0.001), 0.0, 1.0);\n" +
+               "float " + v + "_p3 = clamp(max(" + lit(6, MGType::Float) +
+               ", " + v + "_p2 + 0.001), 0.0, 1.0);\n" +
+               "vec3 " + v + "_acc = mix(" + lit(1, MGType::Vec3) + ", " +
+               lit(3, MGType::Vec3) + ", clamp(" + v + "_t / max(" + v +
+               "_p1, 0.001), 0.0, 1.0));\n" +
+               v + "_acc = mix(" + v + "_acc, " + lit(5, MGType::Vec3) +
+               ", clamp((" + v + "_t - " + v + "_p1) / max(" + v + "_p2 - " +
+               v + "_p1, 0.001), 0.0, 1.0));\n" +
+               "vec3 " + v + " = mix(" + v + "_acc, " +
+               lit(7, MGType::Vec3) + ", clamp((" + v + "_t - " + v +
+               "_p2) / max(" + v + "_p3 - " + v + "_p2, 0.001), 0.0, 1.0));";
+        return true;
+    }
+    if (n->type == "FloatCurve" || n->type == "RgbCurve") {
+        if (n->params.size() < 5) return false;
+        const bool rgb = n->type == "RgbCurve";
+        const MGType pt = rgb ? MGType::Vec3 : MGType::Float;
+        const char* ty = rgb ? "vec3 " : "float ";
+        const auto lit = [&](std::size_t i) { return glslLiteral(n->params[i], pt); };
+        const std::string u = v + "_u";
+        line = std::string("float ") + u + " = clamp(" + f(0) +
+               ", 0.0, 1.0) * 3.0;\n" + ty + v + " = mix(" + lit(1) + ", " +
+               lit(2) + ", clamp(" + u + ", 0.0, 1.0));\n" + v + " = mix(" +
+               v + ", " + lit(3) + ", clamp(" + u + " - 1.0, 0.0, 1.0));\n" +
+               v + " = mix(" + v + ", " + lit(4) + ", clamp(" + u +
+               " - 2.0, 0.0, 1.0));";
+        return true;
+    }
+    if (n->type == "MenuSwitchFloat" || n->type == "IndexSwitchFloat") {
+        line = "int " + v + "_i = int(clamp(" + f(4) + ", 0.0, 3.0));\n" +
+               "float " + v + " = " + v + "_i == 0 ? " + f(0) + " : (" +
+               v + "_i == 1 ? " + f(1) + " : (" + v + "_i == 2 ? " +
+               f(2) + " : " + f(3) + "));";
+        return true;
+    }
+
     (void)folded;
     return false;
 }
@@ -414,7 +1271,11 @@ std::uint32_t addNodeP2(MaterialGraph& g, const std::string& type,
     n.id = nextNodeId(g);
     n.type = type;
     n.pos = pos;
-    n.params.push_back(value ? *value : defaultNodeValue(type));
+    n.params = defaultNodeParams(type);
+    if (value) {
+        if (n.params.empty()) n.params.push_back(*value);
+        else n.params[0] = *value;
+    }
     g.nodes.push_back(std::move(n));
     return g.nodes.back().id;
 }
@@ -480,6 +1341,77 @@ MGCompileReport optimizeGraph(const MaterialGraph& g) {
     return r;
 }
 
+bool foldP2GraphToParams(const MaterialGraph& g, MaterialParamsView& out) {
+    if (!validateGraph(g).ok) return false;
+    const MGCompileReport r = optimizeGraph(g);
+    if (!r.ok) return false;
+    const MGNode* outNode = nullptr;
+    for (const MGNode& n : g.nodes)
+        if (n.type == "Output") { outNode = &n; break; }
+    if (!outNode) return false;
+
+    MaterialParamsView p;
+    for (std::uint32_t i = 0; i < kMaterialSlotCount; ++i) {
+        const MGEdge* e = incoming(g, outNode->id, i);
+        if (!e) return false;
+        const auto it = r.folded.find(e->fromNode);
+        if (it == r.folded.end()) return false;
+        const MGValue& v = it->second;
+        const MGSlot s = static_cast<MGSlot>(i);
+        switch (s) {
+            case MGSlot_BaseColor:
+                p.baseColor = glm::vec4(v.f[0], v.f[1], v.f[2],
+                                        components(v.type) >= 4 ? v.f[3] : 1.0f);
+                break;
+            case MGSlot_Emissive:
+                p.emissive = glm::vec3(v.f[0], v.f[1], v.f[2]);
+                break;
+            case MGSlot_Metallic:
+                p.metallic = v.type == MGType::Bool ? (v.b ? 1.0f : 0.0f) : v.f[0];
+                break;
+            case MGSlot_Roughness:
+                p.roughness = v.f[0];
+                break;
+            case MGSlot_NormalScale:
+                p.normalScale = v.f[0];
+                break;
+            case MGSlot_Ao:
+                p.ao = v.f[0];
+                break;
+            case MGSlot_AlphaCutoff:
+                p.alphaCutoff = v.f[0];
+                break;
+            case MGSlot_AlphaMode:
+                if (v.type != MGType::String) return false;
+                p.alphaMode = v.s;
+                break;
+            case MGSlot_ShadingModel:
+                if (v.type != MGType::String) return false;
+                p.shadingModel = v.s;
+                break;
+            case MGSlot_DoubleSided:
+                p.doubleSided = v.type == MGType::Bool ? v.b : v.f[0] > 0.5f;
+                break;
+            case MGSlot_Albedo:
+                if (v.type != MGType::String) return false;
+                p.albedo = v.s;
+                break;
+            case MGSlot_Normal:
+                if (v.type != MGType::String) return false;
+                p.normal = v.s;
+                break;
+            case MGSlot_Orm:
+                if (v.type != MGType::String) return false;
+                p.orm = v.s;
+                break;
+            default:
+                return false;
+        }
+    }
+    out = p;
+    return true;
+}
+
 bool emitGlslFragment(const MaterialGraph& g, MGEmittedFragment& out,
                       std::string* err) {
     out = MGEmittedFragment{};
@@ -509,6 +1441,20 @@ bool emitGlslFragment(const MaterialGraph& g, MGEmittedFragment& out,
 
     // 头部 4 行；#line N 的语义是「下一行视为第 N 行」，故 lineMap 记 N。
     int line = 5;
+
+    bool wantHelpers = false;
+    for (const MGNode& n : g.nodes)
+        if (needsHelper(n.type)) wantHelpers = true;
+    if (wantHelpers) {
+        ss << kBlenderHelpers << "\n";
+        // 空首行 + 帮助函数正文 + 收尾空行；后续 #line 必须同步偏移。
+        line += static_cast<int>(std::count(kBlenderHelpers,
+                                            kBlenderHelpers +
+                                                std::strlen(kBlenderHelpers),
+                                            '\n')) + 2;
+    }
+
+    // 头部 4 行；#line N 的语义是「下一行视为第 N 行」，故 lineMap 记 N。
     for (std::uint32_t id : order) {
         const MGNode* n = findNode(g, id);
         if (!n || n->type == "Output") continue;
@@ -520,7 +1466,7 @@ bool emitGlslFragment(const MaterialGraph& g, MGEmittedFragment& out,
         ss << "#line " << line << " \"" << n->type << ":" << id << "\"\n";
         out.lineMap.push_back({line, n->type + ":" + std::to_string(id)});
         ss << body << "\n";
-        line += 2;
+        line += static_cast<int>(std::count(body.begin(), body.end(), '\n')) + 2;
         ++out.nodeCount;
     }
 
@@ -529,7 +1475,9 @@ bool emitGlslFragment(const MaterialGraph& g, MGEmittedFragment& out,
                                    static_cast<std::uint32_t>(o.slot));
         if (!e) continue;
         const MGType st = slotType(o.slot);
-        const std::string src = varName(e->fromNode);
+        const MGNode* srcNode = findNode(g, e->fromNode);
+        const std::string src = srcNode ? outputVar(*srcNode, e->fromPort)
+                                        : varName(e->fromNode);
         ss << "#line " << line << " \"Output:" << slotName(o.slot) << "\"\n";
         out.lineMap.push_back({line,
                                std::string("Output:") + slotName(o.slot)});
@@ -543,8 +1491,8 @@ bool emitGlslFragment(const MaterialGraph& g, MGEmittedFragment& out,
                            : st == MGType::Vec3   ? "vec3"
                            : st == MGType::Bool   ? "bool"
                                                   : "float";
-            ss << ty << " mgSlot_" << slotName(o.slot) << " = " << ty
-               << "(" << src << ");\n";
+            ss << ty << " mgSlot_" << slotName(o.slot) << " = "
+               << glslCast(src, st) << ";\n";
         }
         line += 2;
     }
@@ -606,6 +1554,251 @@ std::string readBack(const std::string& path) {
     std::ostringstream ss;
     ss << f.rdbuf();
     return ss.str();
+}
+
+// 对全部新增节点做一次机械审计：端口/默认参数数量一致、能生成 GLSL、
+// 单输出且非 varying 的节点能折叠回 .vmat。自检不编译 spv，也不碰 shader。
+void auditParityNodeTypes() {
+#define VENN_MG_AUDIT_KEY(Name, Label, Stage, Cost, In, Out) #Name,
+    const char* keys[] = {
+        VENN_MATERIAL_NODES(VENN_MG_AUDIT_KEY)
+    };
+#undef VENN_MG_AUDIT_KEY
+    const std::size_t total = sizeof(keys) / sizeof(keys[0]);
+    // 13 (P0/P1) + 68 (Unit-1 parity) + 28 (P3/P4 渲染节点)
+    // + 2 (P4 子图接口节点 GroupInput / GroupOutput) = 111。
+    // 本审计只覆盖前 81 个：P3/P4 节点走 MaterialGraphProgram 的
+    // 指令流自检（它们不生成 Unit-1 的 GLSL 片段/折叠，另有一套判据）。
+    check(total == 111, "node registry has 111 entries");
+    constexpr std::size_t kParityEnd = 81;
+
+    int emitted = 0;
+    int folded = 0;
+    for (std::size_t i = 13; i < kParityEnd; ++i) {
+        const char* key = keys[i];
+        const std::string name(key);
+        const MGNodeDesc* d = findNodeDesc(key);
+        check(d != nullptr, ("audit descriptor: " + name).c_str());
+        if (!d || d->outputs.empty()) continue;
+
+        std::size_t extra = 0;
+        if (name == "ConstVec2") extra = 1;
+        else if (name == "ColorRampMulti") extra = 7;
+        else if (name == "FloatCurve" || name == "RgbCurve") extra = 4;
+        const std::vector<MGValue> def = defaultNodeParams(key);
+        check(def.size() == d->inputs.size() + extra,
+              ("audit default param count: " + name).c_str());
+
+        MaterialGraph g = p2BaseGraph();
+        const std::uint32_t nid = addNodeP2(g, key, glm::vec2(0.0f));
+        check(nid != 0, ("audit add node: " + name).c_str());
+        if (!nid) continue;
+
+        const MGType ot = d->outputs[0].type;
+        MGSlot slot = MGSlot_Metallic;
+        bool needSink = false;
+        if (ot == MGType::Vec2)      needSink = true;
+        else if (ot == MGType::Vec3) slot = MGSlot_Emissive;
+        else if (ot == MGType::Vec4) slot = MGSlot_BaseColor;
+        else if (ot == MGType::Bool) slot = MGSlot_DoubleSided;
+        else if (ot == MGType::String) slot = MGSlot_AlphaMode;
+
+        bool linked = false;
+        if (needSink) {
+            const std::uint32_t sink = addNodeP2(g, "NoiseTexture",
+                                                 glm::vec2(0.0f));
+            linked = connectP2(g, {nid, 0, sink, 0}) &&
+                     connectP2(g, {sink, 1, outputNodeId(g),
+                                   static_cast<std::uint32_t>(MGSlot_Ao)});
+        } else {
+            linked = connectP2(g, {nid, 0, outputNodeId(g),
+                                   static_cast<std::uint32_t>(slot)});
+        }
+        check(linked, ("audit output connect: " + name).c_str());
+
+        MGEmittedFragment frag;
+        std::string err;
+        const bool ok = emitGlslFragment(g, frag, &err);
+        check(ok, ("audit GLSL emit: " + name + " " + err).c_str());
+        if (ok) ++emitted;
+
+        const bool multi = d->outputs.size() > 1;
+        const bool varying =
+            name == "TextureCoordinate" || name == "Geometry" ||
+            name == "UvMap" || name == "VertexColor" ||
+            name == "NoiseTexture" || name == "CheckerTexture" ||
+            name == "GradientTexture" || name == "WaveTexture" ||
+            name == "VoronoiTexture" || name == "WhiteNoiseTexture" ||
+            name == "BrickTexture";
+        if (!multi && !varying && !needSink) {
+            MaterialParamsView p;
+            const bool f = foldP2GraphToParams(g, p);
+            check(f, ("audit fold to params: " + name).c_str());
+            if (f) ++folded;
+        }
+    }
+    check(emitted == 68, "all 68 added nodes emit GLSL");
+    check(folded == 54, "54 single-output inline nodes fold to params");
+}
+
+void testBlenderParityNodes() {
+    check(nodeDescCount() >= 70, "Blender parity node registry is expanded");
+    const char* samples[] = {"MathDivide", "MathSmoothstep", "VectorCross",
+                             "SeparateXYZ", "HueSaturation", "NoiseTexture",
+                             "BrickTexture", "TextureCoordinate"};
+    for (const char* key : samples)
+        check(findNodeDesc(key) != nullptr,
+              (std::string("registry has ") + key).c_str());
+
+    MaterialGraph g = p2BaseGraph();
+    const std::uint32_t mul = addNodeP2(g, "MathMultiply", glm::vec2(0.0f));
+    check(mul != 0, "inline MathMultiply added");
+    const MGNode* mn = findNode(g, mul);
+    check(mn && mn->params.size() == 2, "MathMultiply has two inline params");
+    check(mn && std::abs(mn->params[1].f[0] - 1.0f) < 1e-6f,
+          "MathMultiply default B is one");
+    check(setNodeParamAt(g, mul, 0, MGValue::scalar(0.25f)) &&
+              setNodeParamAt(g, mul, 1, MGValue::scalar(0.5f)),
+          "inline params can be edited without Value nodes");
+    check(connectP2(g, {mul, 0, outputNodeId(g),
+                        static_cast<std::uint32_t>(MGSlot_Metallic)}),
+          "inline MathMultiply drives Metallic");
+    const MGCompileReport rep = optimizeGraph(g);
+    const auto fit = rep.folded.find(mul);
+    check(fit != rep.folded.end() &&
+              std::abs(fit->second.f[0] - 0.125f) < 1e-6f,
+          "inline values fold to 0.125");
+    MaterialParamsView folded;
+    check(foldP2GraphToParams(g, folded) &&
+              std::abs(folded.metallic - 0.125f) < 1e-6f,
+          "P2 fold writes inline result into .vmat params");
+    check(classifyGraphP2(g) == MGCompilePath::FoldToParams,
+          "constant inline graph stays on fast path");
+
+    MaterialGraph ramp = p2BaseGraph();
+    const std::uint32_t cr = addNodeP2(ramp, "ColorRamp", glm::vec2(0.0f));
+    check(cr != 0, "inline ColorRamp added");
+    check(connectP2(ramp, {cr, 0, outputNodeId(ramp),
+                           static_cast<std::uint32_t>(MGSlot_Emissive)}),
+          "inline ColorRamp drives Emissive");
+    MaterialParamsView rampParams;
+    check(foldP2GraphToParams(ramp, rampParams) &&
+              std::abs(rampParams.emissive.r - 0.5f) < 1e-6f,
+          "ColorRamp folds Low/High/Fac ports independently");
+
+    MaterialGraph tex = p2BaseGraph();
+    const std::uint32_t nz = addNodeP2(tex, "NoiseTexture", glm::vec2(0.0f));
+    check(nz != 0, "NoiseTexture added");
+    check(connectP2(tex, {nz, 1, outputNodeId(tex),
+                          static_cast<std::uint32_t>(MGSlot_Ao)}),
+          "Noise Fac drives AO");
+    MGEmittedFragment frag;
+    std::string err;
+    const bool emitted = emitGlslFragment(tex, frag, &err);
+    check(emitted, ("NoiseTexture emits GLSL: " + err).c_str());
+    check(emitted && frag.glsl.find("mgNoise2") != std::string::npos &&
+              frag.glsl.find("mgSlot_ao") != std::string::npos,
+          "procedural helpers and Fac slot emitted");
+    check(emitted && frag.glsl.find("layout(") == std::string::npos,
+          "expanded nodes add no resource bindings");
+
+    MaterialGraph sep = p2BaseGraph();
+    const std::uint32_t sxyz = addNodeP2(sep, "SeparateXYZ", glm::vec2(0.0f));
+    const MGNode* sn = findNode(sep, sxyz);
+    check(sn && sn->params.size() == 1 &&
+              sn->params[0].type == MGType::Vec3,
+          "SeparateXYZ owns one inline vector");
+    check(connectP2(sep, {sxyz, 0, outputNodeId(sep),
+                          static_cast<std::uint32_t>(MGSlot_Ao)}),
+          "SeparateXYZ.X drives AO");
+    MGEmittedFragment sepFrag;
+    const bool sepOk = emitGlslFragment(sep, sepFrag, nullptr);
+    check(sepOk && sepFrag.glsl.find("_x") != std::string::npos,
+          "multi-output node exposes independent ports");
+
+    // ---- 语义回归：CPU 折叠与 GLSL 预览口径必须一致 ----
+    const std::uint32_t metallicSlot =
+        static_cast<std::uint32_t>(MGSlot_Metallic);
+    const std::uint32_t emissiveSlot =
+        static_cast<std::uint32_t>(MGSlot_Emissive);
+
+    MaterialGraph stepG = p2BaseGraph();
+    const std::uint32_t stepN = addNodeP2(stepG, "MathStep", glm::vec2(0.0f));
+    connectP2(stepG, {stepN, 0, outputNodeId(stepG), metallicSlot});
+    MGEmittedFragment stepFrag;
+    const bool stepOk = emitGlslFragment(stepG, stepFrag, nullptr);
+    check(stepOk && stepFrag.glsl.find("= step(") != std::string::npos &&
+              stepFrag.glsl.find(", 0.0, 0.0)") == std::string::npos,
+          "MathStep emits the two-port GLSL step() call");
+
+    MaterialGraph smG = p2BaseGraph();
+    const std::uint32_t smN = addNodeP2(smG, "MathSmoothstep",
+                                        glm::vec2(0.0f));
+    connectP2(smG, {smN, 0, outputNodeId(smG), metallicSlot});
+    MaterialParamsView smP;
+    check(foldP2GraphToParams(smG, smP) &&
+              std::abs(smP.metallic - 0.5f) < 1e-6f,
+          "default MathSmoothstep folds to 0.5 (edge0/edge1/value order)");
+
+    MaterialGraph bcG = p2BaseGraph();
+    const std::uint32_t bcN = addNodeP2(bcG, "BrightContrast",
+                                        glm::vec2(0.0f));
+    const bool bcS0 = setNodeParamAt(bcG, bcN, 0,
+                                     MGValue::vec3(glm::vec3(0.3f)));
+    const bool bcS1 = setNodeParamAt(bcG, bcN, 1, MGValue::scalar(0.2f));
+    const bool bcS2 = setNodeParamAt(bcG, bcN, 2, MGValue::scalar(2.0f));
+    check(bcS0 && bcS1 && bcS2, "BrightContrast inline params accepted");
+    connectP2(bcG, {bcN, 0, outputNodeId(bcG), emissiveSlot});
+    MaterialParamsView bcP;
+    const bool bcFold = foldP2GraphToParams(bcG, bcP);
+    const MGNode* bcNode = findNode(bcG, bcN);
+    char bcDbg[220];
+    std::snprintf(bcDbg, sizeof(bcDbg),
+                  "Bright/Contrast ports match CPU fold and GLSL "
+                  "id=%u set=%d%d%d params=%.3f/%.3f/%.3f fold=%d r=%.6f",
+                  bcN, bcS0 ? 1 : 0, bcS1 ? 1 : 0, bcS2 ? 1 : 0,
+                  bcNode && bcNode->params.size() > 0
+                      ? static_cast<double>(bcNode->params[0].f[0]) : -1.0,
+                  bcNode && bcNode->params.size() > 1
+                      ? static_cast<double>(bcNode->params[1].f[0]) : -1.0,
+                  bcNode && bcNode->params.size() > 2
+                      ? static_cast<double>(bcNode->params[2].f[0]) : -1.0,
+                  bcFold ? 1 : 0, static_cast<double>(bcP.emissive.r));
+    check(bcFold && std::abs(bcP.emissive.r - 0.1f) < 1e-6f, bcDbg);
+
+    MaterialGraph pwG = p2BaseGraph();
+    const std::uint32_t pwN = addNodeP2(pwG, "MathPower", glm::vec2(0.0f));
+    setNodeParamAt(pwG, pwN, 0, MGValue::scalar(-2.0f));
+    setNodeParamAt(pwG, pwN, 1, MGValue::scalar(2.0f));
+    connectP2(pwG, {pwN, 0, outputNodeId(pwG), metallicSlot});
+    MaterialParamsView pwP;
+    check(foldP2GraphToParams(pwG, pwP) &&
+              std::abs(pwP.metallic) < 1e-6f,
+          "MathPower fold clamps negative base like GLSL");
+
+    MaterialGraph mdG = p2BaseGraph();
+    const std::uint32_t mdN = addNodeP2(mdG, "MathModulo", glm::vec2(0.0f));
+    setNodeParamAt(mdG, mdN, 0, MGValue::scalar(-3.0f));
+    setNodeParamAt(mdG, mdN, 1, MGValue::scalar(2.0f));
+    connectP2(mdG, {mdN, 0, outputNodeId(mdG), metallicSlot});
+    MaterialParamsView mdP;
+    check(foldP2GraphToParams(mdG, mdP) &&
+              std::abs(mdP.metallic + 1.0f) < 1e-6f,
+          "MathModulo fold uses fmod semantics shared with mgFmod()");
+
+    MaterialGraph geoG = p2BaseGraph();
+    const std::uint32_t geoN = addNodeP2(geoG, "Geometry", glm::vec2(0.0f));
+    connectP2(geoG, {geoN, 2, outputNodeId(geoG), emissiveSlot});
+    MGEmittedFragment geoFrag;
+    const bool geoOk = emitGlslFragment(geoG, geoFrag, nullptr);
+    check(geoOk && geoFrag.glsl.find("ubo.camPos.xyz") != std::string::npos,
+          "Geometry.View resolves through the existing frame UBO");
+
+    check(emitted && frag.glsl.find("_p * 2.0 + vec2(17.0)") !=
+                         std::string::npos,
+          "NoiseTexture Detail drives the second octave");
+
+    auditParityNodeTypes();
 }
 
 int runMaterialGraphCompileSelfTest() {
@@ -810,6 +2003,8 @@ int runMaterialGraphCompileSelfTest() {
               "selftest never writes into shader source dirs");
         fs::remove_all(dir, ec);
     }
+
+    testBlenderParityNodes();
 
     std::printf("MGRAPH-P2-EVIDENCE p2env=%d classify=%s\n",
                 materialGraphP2Enabled() ? 1 : 0,

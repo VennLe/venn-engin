@@ -168,6 +168,43 @@ enum class Builtin : uint16_t {
     // ⚠ 只能在 `Count_` 之前**追加**（中间插一条会让后面整体错位一格）。
     NavGoto, NavArrived, NavFailed, NavStop,
 
+    // ---- 阵营（P0-1，2026-12-14）----
+    // 四件：`team()` / `setTeam(n)` / `enemyCount()` 作用于 **self**，
+    // `isEnemy(e)` 显式传对方（"是不是我的敌人"必须能问别人）。
+    // ⚠ 只能在 `Count_` 之前**追加** —— 在中间插一条会让后面所有动词整体
+    //   错位一格（`static_assert` 只比长度，拦不住）。
+    Team, SetTeam, IsEnemy, EnemyCount,
+
+    // ---- 实时（P0-3，2026-12-14）----
+    // 五件，全部作用于 **self**：冷却三件（开 / 能不能用 / 还剩多少）+ 判定框
+    // 两件（激活 / 停）。
+    //
+    // ⚠ 判定框的"连招 / 取消 / 输入缓冲"刻意**不做成 C++ 动词**（方案 §4.3）：
+    //   脚本已经有协程（`wait` / `waitUntil`），写连招足够；而在 C++ 里再发明
+    //   一套状态机只会多一处"与脚本层不同步"的地方。
+    // ⚠ 只能在 `Count_` 之前**追加**（中间插一条会让后面整体错位一格）。
+    CooldownStart, CooldownReady, CooldownLeft, CooldownTotal, HitStart, HitStop,
+
+    // ---- 交互（P0-4，2026-12-14）----
+    // 四件，全部作用于 **self**（`emitEvent` 是全局的）：读状态 / 写状态 /
+    // 广播具名事件 / 开关交互体。
+    //
+    // ⚠ 交互的**主路径是声明式规则**（Inspector 里配），这四件是逃生舱：
+    //   脚本需要"自己决定状态"时才用。别用它把规则那一套绕过去 ——
+    //   绕过去的代价是状态又回到"存在脚本变量里、读档就丢"。
+    // ⚠ 只能在 `Count_` 之前**追加**（中间插一条会让后面整体错位一格）。
+    InteractState, SetInteractState, EmitEvent, SetInteractable,
+
+    // ---- 内建 tween（P1-1，2026-12-14）----
+    // 四件：`tweenPos / tweenRot / tweenScale(e, vec3, sec[, ease])` 与
+    // `tweenStop(e)`。门、抽屉、升降台、相机推拉全部复用，脚本不用再手写
+    // `lerp` + `time` + 互斥锁。
+    //
+    // ⚠ 与交互四件不同：这三个**要求显式传实体**（相机、平台、别的门板
+    //   都要能动，不是只有 self）。
+    // ⚠ 只能在 `Count_` 之前**追加**（中间插一条会让后面整体错位一格）。
+    TweenPos, TweenRot, TweenScale, TweenStop,
+
     Count_
 };
 
@@ -421,6 +458,31 @@ const BuiltinInfo kBuiltins[] = {
     // 不用 `vec3(...)` —— 巡逻点通常是字面量，少一层包装）。
     {"navGoto", 3, 3}, {"navArrived", 0, 0},
     {"navFailed", 0, 0}, {"navStop", 0, 0},
+    // P0-1：阵营四件。`team` / `enemyCount` 无参（self），`setTeam` 收一个
+    // 整数，`isEnemy` 收一个实体。
+    // ⚠ 加内建动词前先 `grep '"名字",'` —— 同名两条会让**编译期**就报
+    //   arity 错误（见上面 getAttr 那段注释）。
+    {"team", 0, 0}, {"setTeam", 1, 1},
+    {"isEnemy", 1, 1}, {"enemyCount", 0, 0},
+    // P0-3：实时五件。`cooldownStart(id, seconds)` / `cooldownReady(id)` /
+    // `cooldownLeft(id)` / `hitStart(id)` / `hitStop(id)`，全部作用于 self。
+    // ⚠ 加内建动词前先 `grep '"名字",'` —— 同名两条会让**编译期**就报
+    //   arity 错误（见上面 getAttr 那段注释）。
+    {"cooldownStart", 2, 2}, {"cooldownReady", 1, 1}, {"cooldownLeft", 1, 1},
+    {"cooldownTotal", 1, 1},
+    {"hitStart", 1, 1}, {"hitStop", 1, 1},
+    // P0-4：交互四件。`interactState()` 读 self 的状态名（字符串），
+    // `setInteractState(name)` 写，`emitEvent(name)` 广播具名事件，
+    // `setInteractable(on)` 开关交互体。
+    // ⚠ 加内建动词前先 `grep '"名字",'` —— 同名两条会让**编译期**就报
+    //   arity 错误（见上面 getAttr 那段注释）。
+    {"interactState", 0, 0}, {"setInteractState", 1, 1},
+    {"emitEvent", 1, 1}, {"setInteractable", 1, 1},
+    // P1-1：内建 tween 四件。第四个参数 `ease` 可选（缓动名，默认 outCubic）。
+    // ⚠ 加内建动词前先 `grep '"名字",'` —— 同名两条会让**编译期**就报
+    //   arity 错误（见上面 getAttr 那段注释）。
+    {"tweenPos", 3, 4}, {"tweenRot", 3, 4}, {"tweenScale", 3, 4},
+    {"tweenStop", 1, 1},
 };
 
 static_assert(sizeof(kBuiltins) / sizeof(kBuiltins[0]) ==
@@ -676,14 +738,15 @@ public:
         if (nt.kind != T::Ident) {
             err.line = nt.line;
             err.message = "expected a hook name after 'on' "
-                          "(start / update / collide / trigger / exit)";
+                          "(start / update / collide / trigger / exit / call <name>)";
             return false;
         }
         HookKind kind = HookKind::Update;
         if (!hookFromName(nt.text, &kind)) {
             err.line = nt.line;
             err.message = "unknown hook '" + nt.text +
-                          "' (expected start / update / collide / trigger / exit)";
+                          "' (expected start / update / collide / trigger / exit / "
+                          "call <name>)";
             return false;
         }
         ++m_i;
@@ -696,9 +759,43 @@ public:
         //   解析体之前，与"先序遍历"的直觉一致（体里的语句 id 更大）。
         blk->id = m_nextId++;
 
+        // ★ P0-2：`on call <name>` 的名字是**必需**的，而且不带括号参数。
+        //
+        // ⚠ 名字不能省：省略了就退化成"一个匿名钩子"，而按名调用无从谈起；
+        //   报错比"接受一个永远调不到的东西"好。
+        // ⚠ 不收括号参数：行为树的叶子只传"一句动词"，没有参数可给；
+        //   允许 `on call foo(x)` 会让人以为 x 有值（实际恒未定义）。
+        if (kind == HookKind::Call) {
+            const Token& nameTok = peek();
+            if (nameTok.kind != T::Ident) {
+                err.line = nameTok.line;
+                err.message = "expected a name after 'on call' "
+                              "(e.g. `on call onAttack { ... }`)";
+                return false;
+            }
+            blk->callName = nameTok.text;
+            ++m_i;
+            // 同名只允许一个 —— 两个同名钩子的话"按名调用调哪个"是未定义的，
+            // 而症状是"改了一处另一处也跑"。
+            for (const auto& h : hooks) {
+                if (h && h->kind == HookKind::Call && h->callName == blk->callName) {
+                    err.line = nameTok.line;
+                    err.message = "duplicate 'on call " + blk->callName +
+                                  "' (only one hook per name)";
+                    return false;
+                }
+            }
+            if (check(T::LParen)) {
+                err.line = peek().line;
+                err.message = "'on call " + blk->callName +
+                              "' does not take a parameter";
+                return false;
+            }
+        }
+
         // 可选参数。⚠ 只有"接触类"钩子才允许带参数：`on update(x)` 无意义，
         //   而**允许**它会让用户以为 update 有参数可拿。
-        if (check(T::LParen)) {
+        if (kind != HookKind::Call && check(T::LParen)) {
             if (kind == HookKind::Start || kind == HookKind::Update) {
                 err.line = peek().line;
                 err.message = std::string("on ") + hookName(kind) +
@@ -1458,6 +1555,18 @@ private:
             t->position = p;
     }
 
+    // 变换 → 刚体（P0-5）。宿主装了 `syncBodyFromScene` 才调；没装就是
+    // "这个宿主里脚本挪不动刚体"（能力矩阵 `HOSTCAP act.syncBodyFromScene`
+    // 会把这件事变成可查询的事实）。
+    //
+    // ⚠ 只在**写完**变换之后调：宿主要读 `scene.worldMatrix(e)` 现算的
+    //   世界矩阵，早调一步就把旧位姿同步过去了（症状：门板转了、碰撞体没转）。
+    void syncBody(ecs::Entity e) {
+        if (!m_host.act.syncBodyFromScene) return;
+        if (!e.valid() || !alive(e)) return;
+        m_host.act.syncBodyFromScene(e);
+    }
+
     std::vector<Value> collectNear(glm::vec3 center, float radius, int limit);
 
     // ---------------------------------------------------------- 显式栈执行
@@ -2187,7 +2296,14 @@ Value Evaluator::call(Builtin b, const std::vector<Value>& a, int line) {
             // ★ C2：物理刚体必须**同一帧**跟上。只写 Transform 的话，
             //   下一次物理步进会用刚体自己的位置把变换"改回去"，表现成
             //   "设了位置又弹回原处"，且日志无痕。
-            if (m_host.act.setBodyPos) m_host.act.setBodyPos(e, p);
+            //   P0-5：优先走 `syncBodyFromScene`（宿主按**碰撞体**的世界矩阵
+            //   摆刚体，静态体也会跟上并打 `PHYS-STATIC-MOVED`）；没装时
+            //   退回老的 `setBodyPos`（只有自检装它）。
+            if (m_host.act.syncBodyFromScene) {
+                syncBody(e);
+            } else if (m_host.act.setBodyPos) {
+                m_host.act.setBodyPos(e, p);
+            }
             return Value::number(0.0);
         }
         case Builtin::Rot: {  // 角度制，与 rotate() 一致
@@ -2208,6 +2324,9 @@ Value Evaluator::call(Builtin b, const std::vector<Value>& a, int line) {
                     m_host.scene->world().get<ecs::TransformComponent>(e)) {
                 t->rotation = glm::radians(r);
                 m_indexFresh = false;
+                // ⚠ P0-5：`setRot` 以前**完全不碰刚体** —— 门板转开了，
+                //   看不见的墙还在，而日志一行都没有。
+                syncBody(e);
             }
             return Value::number(0.0);
         }
@@ -2363,30 +2482,44 @@ Value Evaluator::call(Builtin b, const std::vector<Value>& a, int line) {
         }
 
         // ---- 变换（老签名）----
+        //
+        // ⚠ P0-5：这四个也必须同步刚体（与 `setPos` / `setRot` 同一条理由）。
+        //   `scale` / `scaleBy` **不**同步 —— 碰撞形状的尺寸是建物理世界时
+        //   烘进去的（`ScenePhysics` 文件头第二条规矩），改缩放不会改形状，
+        //   同步过去反而会让"位置对了、形状还是旧的"看起来像同步成功。
         case Builtin::Move: {
             ecs::TransformComponent* t = xform();
-            if (t) t->position = glm::vec3(f(0, "move"), f(1, "move"), f(2, "move"));
+            if (t) {
+                t->position = glm::vec3(f(0, "move"), f(1, "move"), f(2, "move"));
+                syncBody(m_host.entity);
+            }
             return Value::number(0.0);
         }
         case Builtin::MoveBy: {
             ecs::TransformComponent* t = xform();
-            if (t)
+            if (t) {
                 t->position +=
                     glm::vec3(f(0, "moveBy"), f(1, "moveBy"), f(2, "moveBy"));
+                syncBody(m_host.entity);
+            }
             return Value::number(0.0);
         }
         case Builtin::Rotate: {  // 角度制
             ecs::TransformComponent* t = xform();
-            if (t)
+            if (t) {
                 t->rotation = glm::radians(
                     glm::vec3(f(0, "rotate"), f(1, "rotate"), f(2, "rotate")));
+                syncBody(m_host.entity);
+            }
             return Value::number(0.0);
         }
         case Builtin::RotateBy: {
             ecs::TransformComponent* t = xform();
-            if (t)
+            if (t) {
                 t->rotation += glm::radians(glm::vec3(
                     f(0, "rotateBy"), f(1, "rotateBy"), f(2, "rotateBy")));
+                syncBody(m_host.entity);
+            }
             return Value::number(0.0);
         }
         case Builtin::Scale: {
@@ -3070,6 +3203,251 @@ Value Evaluator::call(Builtin b, const std::vector<Value>& a, int line) {
             return Value::number(m_host.act.navStop(m_host.entity) ? 1.0 : 0.0);
         }
 
+        // ---- 阵营四件（P0-1，2026-12-14）----
+        //
+        // ⚠ 与 nav / 卡牌同一套：宿主要装了那一件，否则**报错**而不是返回 0
+        //   —— "阵营永远是 0"和"宿主没接"必须能分开。
+        case Builtin::Team: {
+            if (!m_host.act.getTeam) {
+                m_err.line = line;
+                m_err.message =
+                    "team() is not available in this host (no gameplay wired "
+                    "up)";
+                return Value::number(0.0);
+            }
+            return Value::number(
+                static_cast<double>(m_host.act.getTeam(m_host.entity)));
+        }
+        case Builtin::SetTeam: {
+            if (!m_host.act.setTeam) {
+                m_err.line = line;
+                m_err.message =
+                    "setTeam() is not available in this host (no gameplay "
+                    "wired up)";
+                return Value::boolean(false);
+            }
+            const int n = static_cast<int>(numOf(a[0], line, "setTeam(n)"));
+            return Value::boolean(m_host.act.setTeam(m_host.entity, n));
+        }
+        case Builtin::IsEnemy: {
+            if (!m_host.act.isEnemy) {
+                m_err.line = line;
+                m_err.message =
+                    "isEnemy() is not available in this host (no gameplay "
+                    "wired up)";
+                return Value::boolean(false);
+            }
+            const ecs::Entity other = entityOf(a[0], line, "isEnemy(e)");
+            if (!m_err.ok()) return Value::boolean(false);
+            if (!alive(other)) return badEntity(line, "isEnemy()", other);
+            return Value::boolean(m_host.act.isEnemy(m_host.entity, other));
+        }
+        case Builtin::EnemyCount: {
+            if (!m_host.act.enemyCount) {
+                m_err.line = line;
+                m_err.message =
+                    "enemyCount() is not available in this host (no gameplay "
+                    "wired up)";
+                return Value::number(0.0);
+            }
+            return Value::number(
+                static_cast<double>(m_host.act.enemyCount(m_host.entity)));
+        }
+
+        // ---- 实时五件（P0-3，2026-12-14）----
+        //
+        // ⚠ 与阵营同一套纪律：宿主没装那一件就**报错**，不能静默返回 0 / false
+        //   —— "冷却永远是 0（技能随便放）"和"宿主没接实时层"必须能分开。
+        case Builtin::CooldownStart: {
+            const std::string id = strOf(a[0], line, "cooldownStart(id, seconds)");
+            if (!m_err.ok()) return Value::boolean(false);
+            const double sec = numOf(a[1], line, "cooldownStart(id, seconds)");
+            if (!m_err.ok()) return Value::boolean(false);
+            if (!m_host.act.cooldownStart) {
+                m_err.line = line;
+                m_err.message =
+                    "cooldownStart() is not available in this host (no realtime "
+                    "runtime wired up)";
+                return Value::boolean(false);
+            }
+            return Value::boolean(m_host.act.cooldownStart(
+                m_host.entity, id, static_cast<float>(sec)));
+        }
+        case Builtin::CooldownReady: {
+            const std::string id = strOf(a[0], line, "cooldownReady(id)");
+            if (!m_err.ok()) return Value::boolean(false);
+            if (!m_host.act.cooldownReady) {
+                m_err.line = line;
+                m_err.message =
+                    "cooldownReady() is not available in this host (no realtime "
+                    "runtime wired up)";
+                return Value::boolean(false);
+            }
+            return Value::boolean(m_host.act.cooldownReady(m_host.entity, id));
+        }
+        case Builtin::CooldownLeft: {
+            const std::string id = strOf(a[0], line, "cooldownLeft(id)");
+            if (!m_err.ok()) return Value::number(0.0);
+            if (!m_host.act.cooldownLeft) {
+                m_err.line = line;
+                m_err.message =
+                    "cooldownLeft() is not available in this host (no realtime "
+                    "runtime wired up)";
+                return Value::number(0.0);
+            }
+            return Value::number(static_cast<double>(
+                m_host.act.cooldownLeft(m_host.entity, id)));
+        }
+        case Builtin::CooldownTotal: {
+            // ⚠ 存在的唯一理由：验"读档后读条不变 1/1"。`cooldownLeft` 只能验
+            //   剩余值，而 `restore()` 走错（用 `start()` 恢复）时剩余值是
+            //   对的、只有总时长被覆盖 —— 没有这个动词那条 bug 验不出来。
+            const std::string id = strOf(a[0], line, "cooldownTotal(id)");
+            if (!m_err.ok()) return Value::number(0.0);
+            if (!m_host.act.cooldownTotal) {
+                m_err.line = line;
+                m_err.message =
+                    "cooldownTotal() is not available in this host (no realtime "
+                    "runtime wired up)";
+                return Value::number(0.0);
+            }
+            return Value::number(static_cast<double>(
+                m_host.act.cooldownTotal(m_host.entity, id)));
+        }
+        case Builtin::HitStart: {
+            const std::string id = strOf(a[0], line, "hitStart(id)");
+            if (!m_err.ok()) return Value::boolean(false);
+            if (!m_host.act.hitStart) {
+                m_err.line = line;
+                m_err.message =
+                    "hitStart() is not available in this host (no realtime "
+                    "runtime wired up)";
+                return Value::boolean(false);
+            }
+            return Value::boolean(m_host.act.hitStart(m_host.entity, id));
+        }
+        case Builtin::HitStop: {
+            const std::string id = strOf(a[0], line, "hitStop(id)");
+            if (!m_err.ok()) return Value::boolean(false);
+            if (!m_host.act.hitStop) {
+                m_err.line = line;
+                m_err.message =
+                    "hitStop() is not available in this host (no realtime "
+                    "runtime wired up)";
+                return Value::boolean(false);
+            }
+            return Value::boolean(m_host.act.hitStop(m_host.entity, id));
+        }
+
+        // ---- 交互四件（P0-4）----
+        //
+        // 与关节 / 判定框同一条纪律：**没装 = 报错**，不静默返回 0 / false。
+        // 静默的症状是"我脚本写了 setInteractState，怎么没反应"，而真正的原因
+        // 是这台宿主没接交互运行时。
+        case Builtin::InteractState: {
+            if (!m_host.act.interactState) {
+                m_err.line = line;
+                m_err.message =
+                    "interactState() is not available in this host (no "
+                    "interaction runtime wired up)";
+                return Value::str(std::string());
+            }
+            return Value::str(m_host.act.interactState(m_host.entity));
+        }
+        case Builtin::SetInteractState: {
+            const std::string s = strOf(a[0], line, "setInteractState(name)");
+            if (!m_err.ok()) return Value::boolean(false);
+            if (!m_host.act.setInteractState) {
+                m_err.line = line;
+                m_err.message =
+                    "setInteractState() is not available in this host (no "
+                    "interaction runtime wired up)";
+                return Value::boolean(false);
+            }
+            return Value::boolean(m_host.act.setInteractState(m_host.entity, s));
+        }
+        case Builtin::EmitEvent: {
+            const std::string s = strOf(a[0], line, "emitEvent(name)");
+            if (!m_err.ok()) return Value::boolean(false);
+            if (!m_host.act.emitEvent) {
+                m_err.line = line;
+                m_err.message =
+                    "emitEvent() is not available in this host (no interaction "
+                    "runtime wired up)";
+                return Value::boolean(false);
+            }
+            return Value::boolean(m_host.act.emitEvent(s));
+        }
+        case Builtin::SetInteractable: {
+            const bool on = a[0].truthy();
+            if (!m_host.act.setInteractable) {
+                m_err.line = line;
+                m_err.message =
+                    "setInteractable() is not available in this host (no "
+                    "interaction runtime wired up)";
+                return Value::boolean(false);
+            }
+            return Value::boolean(m_host.act.setInteractable(m_host.entity, on));
+        }
+
+        // ---- 内建 tween 四件（P1-1）----
+        //
+        // 与交互四件同一条纪律：**没装 = 报错**。静默返回 false 的症状是
+        // "脚本写了 tweenRot，门就是不动"，而真正的原因是宿主没接交互运行时。
+        //
+        // ⚠ 通道 / 缓动传的是**名字**（脚本层不认识 `interaction` 的枚举）；
+        //   宿主认不出来会返回 false，这里翻译成一句可读的报错。
+        case Builtin::TweenPos:
+        case Builtin::TweenRot:
+        case Builtin::TweenScale: {
+            const char* verb = b == Builtin::TweenPos   ? "tweenPos"
+                               : b == Builtin::TweenRot ? "tweenRot"
+                                                        : "tweenScale";
+            const char* channel = b == Builtin::TweenPos   ? "pos"
+                                  : b == Builtin::TweenRot ? "rot"
+                                                           : "scale";
+            const ecs::Entity e = entityOf(a[0], line, verb);
+            const glm::vec3 to = vecOf(a[1], line, verb);
+            const double sec = numOf(a[2], line, verb);
+            // 第四个参数（缓动名）可选；不给 = 宿主默认（outCubic）。
+            std::string ease;
+            if (a.size() >= 4) ease = strOf(a[3], line, verb);
+            if (!m_err.ok()) return Value::boolean(false);
+            if (!alive(e)) return badEntity(line, verb, e);
+            if (!m_host.act.tweenEntity) {
+                m_err.line = line;
+                m_err.message = std::string(verb) +
+                                "() is not available in this host (no tween "
+                                "runtime wired up)";
+                return Value::boolean(false);
+            }
+            // ⚠ `seconds <= 0` = 立刻到位（零时长是合法配置，不是"永远不动"）。
+            if (!m_host.act.tweenEntity(e, channel, to, static_cast<float>(sec), ease)) {
+                m_err.line = line;
+                m_err.message =
+                    std::string(verb) + "('" + nameOf(e) +
+                    "'): rejected - the entity needs a Transform, and the "
+                    "ease name must be one of linear / inQuad / outQuad / "
+                    "inOutQuad / outCubic / inOutCubic";
+                return Value::boolean(false);
+            }
+            return Value::boolean(true);
+        }
+        case Builtin::TweenStop: {
+            const ecs::Entity e = entityOf(a[0], line, "tweenStop()");
+            if (!m_err.ok()) return Value::boolean(false);
+            if (!alive(e)) return badEntity(line, "tweenStop()", e);
+            if (!m_host.act.stopTweens) {
+                m_err.line = line;
+                m_err.message =
+                    "tweenStop() is not available in this host (no tween "
+                    "runtime wired up)";
+                return Value::boolean(false);
+            }
+            // 停在当前值，不跳到终值（见 InteractionRuntime::stopTweens）。
+            return Value::boolean(m_host.act.stopTweens(e));
+        }
+
         // ---- 关节九件（J5-4）----
         //
         // 共同的前置：宿主要装了那一件、self 要活着。`handle()` 里那个
@@ -3384,6 +3762,7 @@ const char* hookName(HookKind k) {
         case HookKind::Collide: return "collide";
         case HookKind::Trigger: return "trigger";
         case HookKind::Exit: return "exit";
+        case HookKind::Call: return "call";
     }
     return "?";
 }
@@ -3391,7 +3770,7 @@ const char* hookName(HookKind k) {
 bool hookFromName(const std::string& name, HookKind* out) {
     static const HookKind kAll[] = {HookKind::Start, HookKind::Update,
                                     HookKind::Collide, HookKind::Trigger,
-                                    HookKind::Exit};
+                                    HookKind::Exit, HookKind::Call};
     for (HookKind k : kAll) {
         if (name == hookName(k)) {
             if (out) *out = k;
@@ -3651,6 +4030,78 @@ bool ScriptProgram::runFrame(const ScriptHost& host, ScriptRunContext& ctx,
     return err.ok();
 }
 
+// ---------------------------------------------------------------- 具名钩子（P0-2）
+//
+// 行为树的动作叶子要"跑一段脚本"，而 `.vks` 刻意没有函数（见 HookKind 上方
+// 的注释）。所以这里补的是**具名钩子**：`on call onAttack { ... }`，由外部
+// 按名字显式触发，不进帧相位。
+
+bool ScriptProgram::hasCallHook(const std::string& name) const {
+    for (const auto& hb : m_hooks) {
+        if (hb && hb->kind == HookKind::Call && hb->callName == name) return true;
+    }
+    return false;
+}
+
+bool ScriptProgram::callNamed(const ScriptHost& host, ScriptRunContext& ctx,
+                              ScriptCoroutine& coro, const std::string& name,
+                              ScriptError& err) {
+    err = ScriptError{};
+    // ⚠ `ctx.steps` / `ctx.executed` 刻意**不清零**：具名钩子与 `runFrame`
+    //   共用"每帧每实例一份"的指令预算。行为树叶子里的死循环必须和
+    //   `on update` 里的一样被熔断 —— 各自清零的话，一个叶子就能冻住全场。
+    ctx.paused = false;
+    ctx.pauseLine = 0;
+
+    if (!m_valid) {
+        err.message = "program not compiled";
+        return false;
+    }
+    if (!ctx.vars) {
+        err.message = "run context has no variable table";
+        return false;
+    }
+
+    const HookBlock* target = nullptr;
+    for (const auto& hb : m_hooks) {
+        if (hb && hb->kind == HookKind::Call && hb->callName == name) {
+            target = hb.get();
+            break;
+        }
+    }
+    if (!target) {
+        // ⚠ 没这个名字必须**报错**而不是静默成功：行为树叶子拼错函数名时，
+        //   静默成功会让敌人"什么都做了"却什么都没发生，而日志一行都没有。
+        err.message = "no 'on call " + name + "' hook in this script";
+        return false;
+    }
+
+    // 断点摁住 → 什么都不做（与 runFrame 同一条）。
+    if (coro.paused) {
+        ctx.paused = true;
+        ctx.pauseLine = coro.pauseLine;
+        return true;
+    }
+
+    Evaluator eval(host, *this, err, *ctx.vars, ctx.prints, coro);
+    eval.beginFrame(ctx.time, ctx.dt, ctx.frame, ctx.simFrame);
+    eval.setBreakpoints(ctx.breakpoints, m_debugName);
+
+    const Evaluator::Step st =
+        eval.runSegment(target->body, 0, target->body.size(), target->id);
+    ctx.steps += eval.steps();
+
+    if (st == Evaluator::Step::Error) return false;
+    if (st == Evaluator::Step::Paused) {
+        ctx.paused = true;
+        ctx.pauseLine = coro.pauseLine;
+        return true;
+    }
+    // Suspend（wait 里挂起）与 Done 都算"这一帧跑过了"。
+    ctx.executed = true;
+    return err.ok();
+}
+
 // ---------------------------------------------------------------- 索引（S4）
 //
 // 对账要知道"旧栈里那一帧挂在哪条语句上"。语句靠 `Stmt::id` 认身份，
@@ -3756,8 +4207,13 @@ bool ScriptProgram::reattach(ScriptCoroutine& coro) const {
     return true;
 }
 
-std::shared_ptr<ScriptCoroutine> ScriptEngine::makeCoroutine() {
+std::shared_ptr<ScriptCoroutine> makeScriptCoroutine() {
     return std::make_shared<ScriptCoroutine>();
+}
+
+std::shared_ptr<ScriptCoroutine> ScriptEngine::makeCoroutine() {
+    // ★ S0-a：转调自由函数 —— `VksBackend` 走的是上面那条，两边必须同一个。
+    return makeScriptCoroutine();
 }
 
 // ============================================================

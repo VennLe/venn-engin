@@ -56,6 +56,16 @@
 //
 // ⚠ 顺序 = componentNamesOf() 的输出顺序 = 旧 VENN_COMPONENT_TABLE 顺序。
 //   改动顺序会改变 entity brief 的 `components[]`，别动。
+// ⚠⚠ **宏体中间不许写注释**（连 `//` 也不行）：行尾续行符 `\` 遇到注释里的
+// 换行就断了，宏会在注释处提前结束，后面的行变成"游离代码"——
+// 报的是 `expected constructor, destructor, or type conversion`，与注释内容
+// 毫无关系（2026-12-14 P0-3 第一次登记时踩过）。说明一律写在宏外面。
+//
+// 表尾两行（P0-3，2026-12-14）：`realtime` / `hurtbox`。
+//   ⚠ **只能追加在表尾** —— 顺序就是 `componentNamesOf()` 的输出顺序，
+//   插在中间会改变 entity brief 的 `components[]`（既有 196 例基线会漂）。
+//   ⚠ SECTION 沿用已登记的 "Gameplay"：`VENN_SECTION_SCHEMA` 的分区表是
+//   Inspector 搜索关键词的来源，新造一个分区名会让"搜不到"变成静默。
 #define VENN_COMPONENT_SCHEMA(X)                                                 \
     X("name", ecs::NameComponent, true, "", "object", VCS_POD_NONE, "name", "") \
     X("transform", ecs::TransformComponent, true, "Transform", "object", VCS_POD_TRANSFORM, "transform", "") \
@@ -104,7 +114,10 @@
     X("boneAttachment", ecs::BoneAttachmentComponent, false, "", "animation", VCS_POD_NONE, "attach", "") \
     X("prefabLink", ecs::PrefabLinkComponent, false, "", "object", VCS_POD_NONE, "prefab", "") \
     X("cardDeck", ecs::CardDeckComponent, false, "Card Deck", "gameplay", VCS_POD_NONE, "cards", "") \
-    X("hairFur", ecs::HairFurComponent, true, "Hair / Fur", "particles", VCS_POD_NONE, "hairFur", "INS-HAIR-HEADER")
+    X("hairFur", ecs::HairFurComponent, true, "Hair / Fur", "particles", VCS_POD_NONE, "hairFur", "INS-HAIR-HEADER") \
+    X("realtime", ecs::RealtimeComponent, true, "Gameplay", "gameplay", VCS_POD_NONE, "realtime", "") \
+    X("hurtbox", ecs::HurtboxComponent, true, "Gameplay", "gameplay", VCS_POD_NONE, "hurtbox", "") \
+    X("interactable", ecs::InteractableComponent, true, "Gameplay", "gameplay", VCS_POD_NONE, "interactable", "")
 
 
 

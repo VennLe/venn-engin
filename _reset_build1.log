@@ -1,0 +1,32 @@
+[0/2] Re-checking globbed directories...
+[1/11] Copying scripts to binary dir
+[2/11] Copying data tables to binary dir
+[3/11] Copying locale overrides to binary dir
+[4/11] Copying scenes to binary dir
+[5/11] Installing VennAbi.h next to the executables
+[6/11] Copying templates to binary dir
+[7/11] Copying readonly assets to binary dir
+[8/11] Copying shaders to binary dir
+[9/11] Building CXX object CMakeFiles/VennEditor.dir/editor/InspectorPanel.cpp.obj
+FAILED: [code=1] CMakeFiles/VennEditor.dir/editor/InspectorPanel.cpp.obj 
+C:\msys64\ucrt64\bin\g++.exe -DVENN_BUILD_COMMIT=\"3bc3cf2\" -DVENN_GIT_DESCRIBE=\"3bc3cf2-dirty\" -DVENN_KEYWORD_COUNT=8 -DVENN_SHIPPING=0 -DVENN_VERSION_MAJOR=0 -DVENN_VERSION_MINOR=2 -DVENN_VERSION_PATCH=0 -DVENN_VERSION_STRING=\"0.2.0\" -IE:/code/cpp/venn-engin/engine -IE:/code/cpp/venn-engin/third_party/glfw/include -IE:/code/cpp/venn-engin/third_party/imgui -IE:/code/cpp/venn-engin/third_party/imgui/backends -IE:/code/cpp/venn-engin/third_party/glm -IE:/code/cpp/venn-engin/third_party/stb -IE:/code/cpp/venn-engin/third_party/tinyobjloader -IE:/code/cpp/venn-engin/third_party/tinygltf -IE:/code/cpp/venn-engin/third_party/ufbx -IE:/code/cpp/venn-engin/third_party -IE:/code/cpp/venn-engin/third_party/VulkanMemoryAllocator/include -IE:/code/cpp/venn-engin -IE:/code/cpp/venn-engin/third_party/lua -isystem E:/code/vulkan/core/include -g -std=gnu++17 -MD -MT CMakeFiles/VennEditor.dir/editor/InspectorPanel.cpp.obj -MF CMakeFiles\VennEditor.dir\editor\InspectorPanel.cpp.obj.d -o CMakeFiles/VennEditor.dir/editor/InspectorPanel.cpp.obj -c E:/code/cpp/venn-engin/editor/InspectorPanel.cpp
+E:/code/cpp/venn-engin/editor/InspectorPanel.cpp: In member function 'void editor::InspectorPanel::drawMeshSection(ecs::Entity)':
+E:/code/cpp/venn-engin/editor/InspectorPanel.cpp:8024:45: error: 'MeshPrimitiveParams' has not been declared
+ 8024 |             meshReset("mesh.size", "Size", &MeshPrimitiveParams::size, 1.0f);
+      |                                             ^~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/editor/InspectorPanel.cpp:8033:49: error: 'MeshPrimitiveParams' has not been declared
+ 8033 |             meshReset("mesh.radius", "Radius", &MeshPrimitiveParams::radius, 0.5f);
+      |                                                 ^~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/editor/InspectorPanel.cpp:8040:53: error: 'MeshPrimitiveParams' has not been declared
+ 8040 |             meshReset("mesh.segments", "Segments", &MeshPrimitiveParams::segments, 48);
+      |                                                     ^~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/editor/InspectorPanel.cpp:8047:47: error: 'MeshPrimitiveParams' has not been declared
+ 8047 |             meshReset("mesh.rings", "Rings", &MeshPrimitiveParams::rings, 24);
+      |                                               ^~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/editor/InspectorPanel.cpp:8056:49: error: 'MeshPrimitiveParams' has not been declared
+ 8056 |             meshReset("mesh.radius", "Radius", &MeshPrimitiveParams::radius, 0.5f);
+      |                                                 ^~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/editor/InspectorPanel.cpp:8061:53: error: 'MeshPrimitiveParams' has not been declared
+ 8061 |             meshReset("mesh.segments", "Segments", &MeshPrimitiveParams::segments, 48);
+      |                                                     ^~~~~~~~~~~~~~~~~~~
+ninja: build stopped: subcommand failed.

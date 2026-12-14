@@ -5107,6 +5107,64 @@ void CharacterWindow::draw() {
     if (toolbarX > 0.0f) ImGui::SetCursorPosX(toolbarX);
     drawToolbar();
 
+    // ---- 视角模式（2026-11-25：从 Add 菜单挪到角色面板）----
+    //
+    // 用户原话：「添加角色不再区分第一 / 第三人称，改成在角色面板中设置」。
+    // 写的是**主场景**的 GameStartComponent：视口里没有 Player 实体（它在
+    // 运行时才生成），出生点就是这份配置的唯一载体。Inspector 的
+    // Player Start 段读的是同一份组件，两边天然同步。
+    //
+    // m_player 通常是创建角色时传进来的 GameStart；如果用户从面板表直接
+    // 打开这个窗口（open(selection)），退回到场景里第一个出生点。
+    {
+        ecs::World& w = m_ctx.editorScene().world();
+        ecs::Entity gs = m_player;
+        if (!gs.valid() || !w.alive(gs) ||
+            !w.get<ecs::GameStartComponent>(gs)) {
+            gs = ecs::Entity{};
+            w.each<ecs::GameStartComponent>(
+                [&](ecs::Entity e, ecs::GameStartComponent&) {
+                    if (!gs.valid()) gs = e;
+                });
+        }
+        if (w.alive(gs)) {
+            if (auto* g = w.get<ecs::GameStartComponent>(gs)) {
+                // Combo 条目不走 ImGui 的 label 路径，必须自己 TR —— 与
+                // Inspector 的 Player view 下拉同一条规矩。
+                const char* kModes[] = {TR("First person"), TR("Third person")};
+                int mode = g->mode == ecs::PlayerMode::FirstPerson ? 0 : 1;
+                ImGui::SetNextItemWidth(220.0f);
+                if (ImGui::Combo(TRL("Player view##character"), &mode,
+                                 kModes, 2)) {
+                    const ecs::PlayerMode next =
+                        mode == 0 ? ecs::PlayerMode::FirstPerson
+                                  : ecs::PlayerMode::ThirdPerson;
+                    if (next != g->mode) {
+                        const ecs::Entity target = gs;
+                        // 走 structuralEdit：与 Inspector 那边一样，一次切换
+                        // 一条撤销记录，Ctrl+Z 能退回原视角。
+                        m_ctx.structuralEdit("Character View Mode", [&]() {
+                            if (auto* g2 =
+                                    w.get<ecs::GameStartComponent>(target))
+                                g2->mode = next;
+                        });
+                        m_ctx.dirty() = true;
+                        VK_LOG_INFO("CHAR-VIEW mode=%s",
+                                    next == ecs::PlayerMode::FirstPerson
+                                        ? "first"
+                                        : "third");
+                    }
+                }
+                logRect("CHAR-VIEW-MODE", ImGui::GetItemRectMin(),
+                        ImGui::GetItemRectMax());
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(
+                        "%s",
+                        TR("The player is created here when the game runs"));
+            }
+        }
+    }
+
     // ---- 播放条高度预留 ----
     const float transportH = ImGui::GetFrameHeightWithSpacing() +
                              ImGui::GetStyle().ItemSpacing.y;

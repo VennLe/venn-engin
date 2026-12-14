@@ -24,6 +24,7 @@
 #include "ThumbnailCache.h"
 
 #include "ecs/Entity.h"
+#include "interaction/Interaction.h"
 
 #include <glm/glm.hpp>
 
@@ -32,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -53,6 +55,17 @@ namespace editor {
 class InspectorPanel {
 public:
     explicit InspectorPanel(EditorContext& ctx) : m_ctx(ctx) {}
+
+    // ---- 断链查询（P1-2）----
+    //
+    // 交互体的断链检查要查**跨实体**的名字（目标实体 / 具名钩子 / 事件名），
+    // 而 `InteractionRuntime` 属于 `EditorApp` —— 面板照 `BehaviorTreePanel`
+    // 的先例**不持有它**，只注入一个查询回调。
+    // ⚠ 返回空 = **查不了**（没有交互运行时 / 脚本没编译），面板据此不画红，
+    //   而不是把"查不了"画成"配错了"（误报比漏报更糟）。
+    using LinkQueryFn =
+        std::function<std::vector<interaction::LinkIssue>(ecs::Entity)>;
+    void setLinkQuery(LinkQueryFn f) { m_linkQuery = std::move(f); }
 
     void draw();
 
@@ -158,6 +171,7 @@ private:
     // 添加入口分散到每段里，迟早会出现两套默认值。
     void drawCharacterSection(ecs::Entity e);        // G07 角色控制器
     void drawTriggerSection(ecs::Entity e);          // G08 触发体
+    void drawInteractableSection(ecs::Entity e);     // P0-4 交互体
     void drawPhysicsMaterialSection(ecs::Entity e);  // G08 材质覆盖层
     void drawJointSection(ecs::Entity e);            // J5 关节 / 约束
     void drawCameraComponentSection(ecs::Entity e);  // G09 相机组件 + 相机列表
@@ -332,6 +346,9 @@ private:
     }
 
     EditorContext& m_ctx;
+
+    // 断链查询（P1-2）。空 = 查不了 → 面板不画红（见 `setLinkQuery`）。
+    LinkQueryFn m_linkQuery;
 
     // 材质纹理槽的缩略图。和 ContentBrowser 共用同一份实现（同一张 GPU
     // 纹理 + ImGui 句柄的生命周期管理），见 ThumbnailCache.h。

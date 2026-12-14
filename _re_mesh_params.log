@@ -1,0 +1,46 @@
+launched pid 38296
+
+[1] Shift+A -> Mesh > Cube
+  PASS  添加 Cube
+  FAIL  Cube 参数签名  [没有 MESH-PARAMS 日志]
+  FAIL  Cube 只有 Size 一项可调  [labels=?]
+  FAIL  拿到 Size 控件矩形  [现有: []]
+
+[2] Shift+A -> Mesh > Sphere
+  PASS  添加 Sphere
+  FAIL  Sphere 参数签名  [没有日志]
+  FAIL  Sphere 比 Cube 多出 Segments / Rings  [labels=?]
+  FAIL  拿到 Segments 控件矩形  [缺失]
+
+[3] Shift+A -> Light > Point / Spot / Directional
+  FAIL  添加 Point Light  [菜单没走通]
+  PASS  添加 Directional Light
+  PASS  Directional 参数字段正确  [got=['Ambient', 'CastsShadow', 'Color', 'Direction', 'Intensity']]
+  PASS  添加 Spot Light
+  PASS  Spot 参数字段正确  [got=['Area', 'Color', 'Cookie', 'Direction', 'Enabled', 'IES', 'InnerCone', 'Intensity', 'OuterCone', 'Range']]
+
+截图 ok=True size=(1578, 844) -> E:\code\cpp\_venn_verify\mesh_params.png
+
+---- 检查项 ----
+  PASS  添加 Cube
+  FAIL  Cube 参数签名
+  FAIL  Cube 只有 Size 一项可调
+  FAIL  拿到 Size 控件矩形
+  PASS  添加 Sphere
+  FAIL  Sphere 参数签名
+  FAIL  Sphere 比 Cube 多出 Segments / Rings
+  FAIL  拿到 Segments 控件矩形
+  FAIL  添加 Point Light
+  PASS  添加 Directional Light
+  PASS  Directional 参数字段正确
+  PASS  添加 Spot Light
+  PASS  Spot 参数字段正确
+
+RESULT: FAIL
+  - Cube 参数签名  没有 MESH-PARAMS 日志
+  - Cube 只有 Size 一项可调  labels=?
+  - 拿到 Size 控件矩形  现有: []
+  - Sphere 参数签名  没有日志
+  - Sphere 比 Cube 多出 Segments / Rings  labels=?
+  - 拿到 Segments 控件矩形  缺失
+  - 添加 Point Light  菜单没走通

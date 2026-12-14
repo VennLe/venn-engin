@@ -547,7 +547,7 @@ Editor Ctrl+S
 >
 > | # | 原文位置 | 错误 | 校正 |
 > | --- | --- | --- | --- |
-> | C1 | §0 L26、§4.3 L317、§8 P2-B | 「前 32 B 被 `tools/verify_material_page.py` 的逐像素恒等判据钉死为逐字节兼容」「前 112 B 逐字节不变 ⇒ 恒等类判据继续 PASS，不改判据」 | **`verify_material_page.py` 是端到端截图/像素判据，不是字节布局判据**，它不读 `GpuMaterialPage` 的内存字节，两者无因果关系。零渲染变化应改用「hook 默认关闭 + 全部既有 `.spv` 哈希逐位不变」证明。**阶段 A 定稿（2026-11-24）**：基线已归档为 `docs/evidence/p2_spv_baseline.json`（**185 个 `.spv`**）；唯一权威摘要口径为「按文件名升序，对每项拼 `key=hash\n` 后取 SHA-256，截前 16 位十六进制」，canonical `digest-of-digests=30eb3d10eeb6126d`。旧值 `29ed5020b4ad361`、`VALONLY/INSERTORDER=eabe18a5a9ef1c77` 因排序或分隔符口径不同**作废，仅留作历史**，后续验收一律以「185 条逐项比对」+ 本 canonical 值为准 |
+> | C1 | §0 L26、§4.3 L317、§8 P2-B | 「前 32 B 被 `tools/verify_material_page.py` 的逐像素恒等判据钉死为逐字节兼容」「前 112 B 逐字节不变 ⇒ 恒等类判据继续 PASS，不改判据」 | **`verify_material_page.py` 是端到端截图/像素判据，不是字节布局判据**，它不读 `GpuMaterialPage` 的内存字节，两者无因果关系。零渲染变化应改用「hook 默认关闭 + 全部既有 `.spv` 哈希逐位不变」证明。**阶段 A 定稿（2026-11-24）**：基线已归档为 `docs/evidence/p2_spv_baseline.json`（**185 个 `.spv`**）；唯一权威摘要口径为「按文件名升序，对每项拼 `key=hash\n` 后取 SHA-256，截前 16 位十六进制」，canonical `digest-of-digests=30eb3d10eeb6126d`。旧值 `29ed5020b4ad361`、`VALONLY/INSERTORDER=eabe18a5a9ef1c77` 因排序或分隔符口径不同**作废，仅留作历史**，后续验收一律以「185 条逐项比对」+ 本 canonical 值为准。**P4 更新（2026-11-25）**：材质图 VM 接入 `pbr.frag` 后 60 份 `pbr.bindless.k*.frag.spv` 重编，基线已按同一口径重生成一次，canonical 更新为 `9167685ef81c1749`；Unit-1 的 `30eb3d10eeb6126d` 与 P4 首轮的 `8de142d012b7035c` 均降为历史值，验收脚本 C4 以新值为准 |
 > | C2 | §4.3 L327 | 「向后追加即可，`static_assert(sizeof == 256)`」 | 112→256 B 必须**四处同步**：C++ `GpuMaterialPage`、GLSL 侧 `pages[]` 的 std430 布局、页表 buffer size、`Bindless.h:130` 的 static_assert。漏一处即 GPU 读错偏移 |
 >
 > **D 类 · 工程纪律约束（原文未写或写反，P0/P1 已用血泪验证）**
@@ -601,6 +601,12 @@ Editor Ctrl+S
 - 多层材质混合（会把 `GpuMaterialPage` 变成不定长 + 二级索引，直接违背「固定语义槽」的设计取舍，见 `Bindless.h:90-93` 注释）
 - 声明式 RenderGraph 可视化（E27，仍被未做的 R7-1 阻塞，与本方案解耦）
 - 任意用户手写 GLSL 节点（安全与可移植性，先只开放 registry 白名单节点）
+
+> **P4 实作更新（2026-11-25）**：用户授权「完成未实现部分并加以完善」后，本节的边界被部分突破——
+> Node Group 以**编译期递归内联**落地（不是运行时子图调用）、Script 以**受限表达式 → VM 指令**
+> 落地（仍不是 OSL 运行时编译器）、材质图以 `set0/binding28` 的指令流 SSBO 接入像素，
+> 页表只从 112 B 追加到 128 B，未做多层材质混合、未开放任意手写 GLSL、未做顶点位移。
+> 交付事实与验证见 `docs/material_editor_p4_2026-11-25.md`；本节保留为原方案的历史边界。
 
 ---
 

@@ -178,6 +178,67 @@ FEATURES = [
          env=["MYVK_AREA_LIGHT", "MYVK_IES", "MYVK_IES_FILE", "MYVK_COOKIE"],
          test="verify_light_modifiers", gpu=None),
 
+    # ---------------- 植被（2026-12-11）----------------
+    # UI 由 FeatureUIGen 从 FeatureRegistry 的 kFeatures[] 自动生成，所以
+    # `ui` 的 token 用参数 id 前缀（FeatureRegistry.cpp 也在 grep 范围内）。
+    dict(id="foliage_wind", name="植被风场（树 / 灌木 / 花 / 草网格）",
+         roadmap="Foliage-P0", scope="Scene", panel="Engine ▸ Scene",
+         ui=["foliage.wind."],
+         env=["MYVK_FOLIAGE_WIND", "MYVK_FOLIAGE_WIND_STRENGTH",
+              "MYVK_FOLIAGE_WIND_BROWN", "MYVK_FOLIAGE_WIND_DAMP",
+              "MYVK_FOLIAGE_WIND_DIR"],
+         test="verify_foliage_wind", gpu=None),
+
+    # ---------------- 草进阴影通道（P2，2026-12-13）----------------
+    # 默认关 —— 草是顶点密集的，每级级联都要再画一遍。UI 由 FeatureUIGen
+    # 从 kFeatures[] 自动生成（参数 id 前缀 `foliage.grass.`）。
+    dict(id="grass_shadow", name="草进阴影通道（草叶投影）",
+         roadmap="Foliage-P2", scope="Scene", panel="Engine ▸ Scene",
+         ui=["foliage.grass."],
+         env=["MYVK_GRASS_SHADOW"],
+         test="verify_grass_shadow", gpu=None),
+
+    # ---------------- 叶卡 alpha mask（P2，2026-12-13）----------------
+    # 入口是**材质**上的 Leaf Card Mask 复选框（InspectorPanel），不是
+    # FeatureRegistry 的参数 —— 所以 `ui` 用面板上的标签。
+    dict(id="leaf_mask", name="叶卡 alpha mask（uv2 卡内坐标裁叶形）",
+         roadmap="Foliage-P2", scope="Object", panel="Inspector ▸ Material",
+         ui=["Leaf Card Mask"],
+         env=[], test="verify_leaf_mask", gpu=None),
+
+    # ---------------- 阵营 / 目标选择（P0-1，2026-12-14）----------------
+    # 入口是 **Inspector ▸ Gameplay ▸ team**（组件字段，不是 FeatureRegistry
+    # 参数），外加脚本动词 `game.team` / `setTeam` / `isEnemy` / `enemyCount`
+    # / `enemies`。没有 env 钩子 —— 阵营是数据，不是开关。
+    dict(id="team", name="阵营 / 目标选择（team 语义 + 卡牌目标解析）",
+         roadmap="Gameplay-P0", scope="Object", panel="Inspector ▸ Gameplay",
+         ui=["team##gp_team"],
+         env=[], test="verify_team", gpu=None),
+
+    # ---------------- 行为树 / 感知（P0-2，2026-12-14）----------------
+    # 决策层：`NavSystem` 头注释写着"它不做决策，决策由脚本 / 行为树决定"，
+    # 这里就是那个决策层。面板在 Authoring ▸ Behavior Tree。
+    dict(id="behavior_tree", name="行为树 + 感知（决策层 / on call 具名钩子）",
+         roadmap="Gameplay-P0", scope="Object", panel="Authoring ▸ Behavior Tree",
+         ui=["Behavior Tree"],
+         env=[], test="verify_behavior_tree", gpu=None),
+    # ---------------- 实时时间单位 + 判定框（P0-3）----------------
+    # ⚠ `panel` 写的是**实际存在**的入口：这两个组件登记在 ComponentSchema
+    #   （`component.add realtime` / `hurtbox`），Inspector 尚无独立 drawXxxSection
+    #   —— 如实登记，不假装有面板。
+    dict(id="realtime_hitbox", name="实时时间单位 + 判定框（冷却 / 秒级状态 / hitbox）",
+         roadmap="Gameplay-P0", scope="Object", panel="component.add realtime / hurtbox",
+         ui=["realtime", "hurtbox"],
+         env=[], test="verify_realtime", gpu=None),
+    # ---------------- 交互骨架（P0-4，2026-12-14）----------------
+    # ⚠ `panel` / `ui` 写的是**实际存在**的入口：Inspector ▸ Gameplay /
+    #   All 里的 `Interactable` 段（`INS-IA-HEADER` 是它的矩形锚点）。
+    #   规则表目前只能改场景 JSON，可视化规则编辑器是 P1-2 —— 如实登记。
+    dict(id="interaction", name="交互骨架（占用差分 / 规则 / tween / 事件总线）",
+         roadmap="Gameplay-P0", scope="Object", panel="Inspector ▸ Gameplay / All ▸ Interactable",
+         ui=["Interactable", "INS-IA-HEADER"],
+         env=[], test="verify_interaction", gpu=None),
+
     # ---------------- R4 材质表现力 ----------------
     dict(id="alpha_mask", name="AlphaMode::Mask + 抖动裁切", roadmap="R4-1",
          scope="Object", panel="Inspector ▸ Material",
@@ -496,6 +557,25 @@ ALLOW_EXACT = {
     # ① 测试钩子：为了构造确定性对照而存在的"注入点"，
     #    源码里明确写着"正常使用不设即无影响" → 不需要 UI。
     "MYVK_FG_SUN_UV",
+    # ③ `MYVK_HOSTCAPS=1`：启动时把**宿主能力矩阵**打进日志
+    #    （`HOSTCAP host=<runtime|editor> name=… installed=…`）。它是
+    #    `tools/verify_hostcaps.py` 的唯一数据源 —— 两个宿主各起一次进程、
+    #    逐行 diff，差异必须落在登记白名单里。用户面对的是脚本本身
+    #    （能力差集会让剧本在编辑器里报 "not available in this host"），
+    #    这个变量只把"装了哪些回调"变成可查询的事实，不改变任何行为。
+    #    同 `MYVK_FRAMES` / `MYVK_LOG_RECTS`。
+    "MYVK_HOSTCAPS",
+    # ① `MYVK_FOLIAGE_WIND_TIME=<秒>`：把风场时钟**钉死**（2026-12-11）。
+    #    风是时间的函数，"风开 / 风关"两轮截图之间树本来就在动，逐像素判据
+    #    （"石头一个像素都不许变"）会被时间噪声淹没。冻结时钟之后两轮之间
+    #    没有任何噪声源 —— 纯验证钩子，界面上不存在也不该存在（用户想停风
+    #    用的是 `foliage.wind.enabled`，那个有 UI）。同 `MYVK_FIXED_DT`。
+    "MYVK_FOLIAGE_WIND_TIME",
+    # ① `MYVK_GRASS_TIME=<秒>`：把**草通道**的风相位钉死（2026-12-13）。
+    #    与 MYVK_FOLIAGE_WIND_TIME 是两个时钟（一个走 FrameUBO、一个走
+    #    GrassGpuPass 的 push），做 A/B 时两个都得冻。纯验证钩子，界面上
+    #    不存在也不该存在（用户想停风用 `foliage.wind.enabled`）。
+    "MYVK_GRASS_TIME",
     # ① 物理（PHYS-1，2026-10-16）：
     #    · `MYVK_PHYS`      只是覆盖**场景里的开关**做 A/B（源码原话：
     #      "场景里的开关是权威；MYVK_PHYS=0/1 只是给自动化做 A/B 的强制覆盖"）

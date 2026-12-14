@@ -50,6 +50,7 @@
 #include "ColliderView.h"
 #include "EditorContext.h"
 #include "GizmoController.h"
+#include "InteractableView.h"
 #include "PickingSystem.h"
 
 #include <glm/glm.hpp>
@@ -63,6 +64,9 @@ struct ImDrawList;
 
 namespace render {
 class Renderer;
+}
+namespace scene {
+class Bvh;   // 框选遮挡过滤要借用场景的空间索引做同步射线
 }
 
 namespace editor {
@@ -187,6 +191,8 @@ private:
 
     // 给实体装碰撞体 / 拆掉（都走 structuralEdit，可撤销）
     void addCollisionBody(ecs::Entity e, ecs::ColliderShape shape);
+    // 智能添加：按网格几何自动挑 Capsule / ConvexHull（2026-12-04）
+    void addSmartCollisionBody(ecs::Entity e);
     void removeCollisionBody(ecs::Entity e);
 
     // ---- 关节锚点的视口拾取（J5-2）----
@@ -205,6 +211,9 @@ private:
     PickingSystem m_picking;
     GizmoController m_gizmo;
     ColliderView m_colliders;
+    // 交互体积线框（P1-2）。与碰撞框**刻意分开**：一个实体上可以同时有
+    // "挡住人的"碰撞体与"能交互的"交互区，颜色不同才分得清。
+    InteractableView m_interactables;
 
     // ---- 框选（2026-10-27 #316）----
     //
@@ -274,6 +283,16 @@ private:
     bool entityScreenRect(ecs::Entity e, const glm::mat4& viewProj,
                           const glm::vec2& vpPos, const glm::vec2& vpSize,
                           glm::vec2& lo, glm::vec2& hi);
+
+    // 「包含被遮挡物体」关掉时用：判断 e 是否**至少有一部分**没被别的
+    // 实体挡住。返回 false = 整只藏在别的物体后面 → 框选结果里剔除。
+    // bvh 由调用方在循环外取一次（Scene::spatialIndex() 会重扫场景，
+    // 放进每个候选里调用就是 O(N²)）。
+    bool entityVisibleFromCamera(ecs::Entity e, const scene::Bvh& bvh,
+                                 const scene::Camera& cam,
+                                 const glm::mat4& viewProj,
+                                 const glm::vec2& vpPos,
+                                 const glm::vec2& vpSize);
 
     // 点 (px,py) 是否落在多边形里（射线穿越法，含边界容差）。
     static bool pointInPolygon(const std::vector<glm::vec2>& poly, float px,

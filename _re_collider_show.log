@@ -1,0 +1,8 @@
+[1] 默认状态（勾选 = 显示）
+PASS  碰撞框已创建（COLLIDER-SIG）
+PASS    默认 show=1（勾选显示状态）  (show=1)
+PASS  线框矩形探针（COLLIDER ColliderCube）  ((701.0, 533.0, 852.0, 684.0))
+PASS    视口里确实有线框像素  (pixels=4283)
+[2] Inspector ▸ Collision ▸ 取消 Show Wireframe
+FAIL  Edit with W/E/R 勾选框（INS-COLLIDER-EDIT）  (None)
+FAIL  Show Wireframe 勾选框（INS-COLLIDER-SHOW）  (None)

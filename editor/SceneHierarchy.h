@@ -32,6 +32,9 @@ public:
     // ---- 快捷键入口（由 EditorApp 转发，见 .cpp 里的说明）----
     void beginRenameSelection();   // F2
     void duplicateSelection();     // Ctrl+D
+    // Ctrl+J = 把多选的若干网格物体合成**一个**（Blender 的 Join）。
+    // 几何烘焙进主选中项的局部空间、删掉其余源实体，整批只记一条撤销。
+    void joinSelection();
     // Del / 右键 Delete。**多选时一次全删**（一条撤销记录），这是 #316 之后
     // 与单选最大的行为差别 —— 所以两个入口（快捷键 / 右键菜单）都收敛到
     // 这一个函数，谁也别自己再写一遍删除。

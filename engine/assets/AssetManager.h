@@ -295,6 +295,50 @@ inline std::string lodKey(const Mesh& base, const std::string& name, int lv) {
 inline void AssetManager::buildBuiltinLods(const Mesh& base,
                                            const MeshSource& src,
                                            LodChain& chain) {
+    // ---- 植被 / 岩石（2026-12-11，P1）----
+    // 在此之前这五种形状落进下面的 `else break` → 链停在 1 级 → 撒多少株
+    // 都是满细节。植被恰恰是"规模层"里最大的受益者：同一份高模被画上千遍，
+    // 而规模层实测里 **LOD 是唯一在规模下真省 GPU 的手段**
+    // （三角形 -95~98%、GPU -28~35%；MDI / Hi-Z / Bindless 都不省）。
+    const bool isFoliage = src.shape == "grass" || src.shape == "flower" ||
+                           src.shape == "bush" || src.shape == "tree" ||
+                           src.shape == "rock";
+    if (isFoliage) {
+        // 锚定度曲线的高度范围**取自 LOD0**（base 网格），各级共用。
+        // 抽稀后的几何高度范围会变（最高的那片叶子可能正好被丢掉），
+        // 各自现算的话同一个高度在两级拿到不同的位移权重 → 切换层级时
+        // 风摆幅度跳一下、影子跟着跳。见 FoliageLod 的说明。
+        FoliageLod lod;
+        bool first = true;
+        for (const Vertex& v : base.vertices()) {
+            lod.anchorRootZ = first ? v.pos.z : std::min(lod.anchorRootZ, v.pos.z);
+            lod.anchorTopZ = first ? v.pos.z : std::max(lod.anchorTopZ, v.pos.z);
+            first = false;
+        }
+        for (int lv = 1; lv < kMaxLodLevels; ++lv) {
+            lod.level = lv;
+            std::vector<Vertex> verts;
+            std::vector<uint32_t> idx;
+            if (src.shape == "grass") buildGrassMesh(src.size, verts, idx, lod);
+            else if (src.shape == "flower") buildFlowerMesh(src.size, verts, idx, lod);
+            else if (src.shape == "bush") buildBushMesh(src.size, verts, idx, lod);
+            else if (src.shape == "tree") buildTreeMesh(src.size, verts, idx, lod);
+            else buildRockMesh(src.size, src.seed, verts, idx, lod);
+
+            Mesh* m = registerMesh(lodKey(base, src.name, lv), std::move(verts),
+                                   std::move(idx));
+            if (!m) break;
+            const uint32_t tris = static_cast<uint32_t>(m->indices().size() / 3);
+            const size_t prev = chain.level(chain.levelCount() - 1).triangles;
+            // 每级至少省 15%，否则这一级没有意义（与 buildDecimatedLods
+            // 同一条口径）。树 / 灌木的第 4 级会在这里被截断 —— 它们的
+            // 球细分已经到地板，再减省不到 15%。
+            if (tris == 0 || tris * 100 > prev * 85) break;
+            chain.add(m, kLodThresholds[lv]);
+        }
+        return;
+    }
+
     // 程序化图元：同样的形状参数重生成，只把细分逐级减半。
     // 立方体（12 三角形）/ 平面（2 三角形）没有可减的细分，循环会
     // 在第一轮就 break，链停在 1 级 —— 等于"这个网格不做 LOD"。
@@ -465,13 +509,14 @@ inline const LodChain* AssetManager::ensureLod(Mesh* base) {
 // 便捷：给内置程序化网格补上"来源描述"（序列化重建用）
 inline void tagBuiltinMesh(Mesh* mesh, const char* shape, float size,
                            const std::string& name, int segments = 0,
-                           int rings = 0) {
+                           int rings = 0, int seed = 0) {
     MeshSource src;
     src.kind = MeshSource::Kind::Builtin;
     src.shape = shape;
     src.size = size;
     src.segments = segments;
     src.rings = rings;
+    src.seed = seed;
     src.name = name;
     mesh->setSource(src);
 }
@@ -604,7 +649,9 @@ inline Mesh* AssetManager::rock(float size, const std::string& name, int seed) {
     buildRockMesh(size, seed, verts, idx);
     mesh->upload(*m_ctx.device, *m_ctx.cmdPool, std::move(verts), std::move(idx));
     Mesh* raw = mesh.get();
-    tagBuiltinMesh(raw, "rock", size, name);
+    // ⚠ seed 必须跟着进 MeshSource：只写进缓存键的话，存盘再打开时
+    //   石头会换成 seed=0 的形状（见 MeshSource::seed 的说明）。
+    tagBuiltinMesh(raw, "rock", size, name, 0, 0, seed);
     m_meshes[name] = std::move(mesh);
     return raw;
 }

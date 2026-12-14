@@ -3,6 +3,7 @@
 #include "scene/SpringArm.h"
 #include "scene/LookLimits.h"
 
+#include "core/Input.h"
 #include "core/Logger.h"
 #include "ecs/Components.h"
 #include "physics/PhysicsWorld.h"
@@ -498,6 +499,23 @@ void PlayerController::update(scene::Scene& scene, physics::PhysicsWorld* world,
     scene::CameraPose targetPose;
 
     if (!firstPerson) {
+    // ---- 滚轮调相机远近（2026-11-25）----
+    // 与编辑器 Play 那条链同一手感：上滚拉近、下滚推远，每格 0.4 m。
+    // 读 raw 版：运行时把光标锁住后 ImGui 仍报 WantCaptureMouse，
+    // scrollDelta() 会被 g_uiMouse 掐成 0（滚轮事件其实已经收到了）。
+    // 只在第三人称改 m_distance —— 第一人称没有弹簧臂，改了也用不上。
+    {
+        const double wheel = core::Input::scrollDeltaRaw();
+        if (wheel != 0.0) {
+            constexpr float kDollyPerNotch = 0.4f;
+            constexpr float kMaxArm = 12.0f;
+            m_distance = std::clamp(
+                m_distance - static_cast<float>(wheel) * kDollyPerNotch,
+                m_minDistance, kMaxArm);
+            VK_LOG_INFO("PLAYER-WHEEL dist=%.2f scroll=%.1f",
+                        static_cast<double>(m_distance), wheel);
+        }
+    }
     // 枢轴 = 胶囊中心 + CameraComponent::targetOffset（默认落在头肩之间）。
     // 没有相机组件时退回老常数（与 G09 之前逐位一致）。
     const glm::vec3 pivot =

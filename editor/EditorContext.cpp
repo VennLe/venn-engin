@@ -290,6 +290,14 @@ void EditorContext::setSelectionMode(SelectionMode m) {
     VK_LOG_INFO("SELMODE %s", selectionModeId(m));
 }
 
+void EditorContext::setBoxIncludeOccluded(bool v) {
+    if (v == m_boxIncludeOccluded) return;
+    m_boxIncludeOccluded = v;
+    // 自动化断言用：`SELBOX-OCCLUDE on/off`。设置类改动不进撤销栈（与
+    // 其余 prefs 一致），所以这一行也是"改了没生效"时唯一的排查线索。
+    VK_LOG_INFO("SELBOX-OCCLUDE %s", v ? "on" : "off");
+}
+
 void EditorContext::play() {
     if (m_play == PlayState::Playing) return;
 

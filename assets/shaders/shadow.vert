@@ -24,9 +24,10 @@
 //   两边对不上时的症状是"某个面的阴影跑到相邻面上"，非常难定位。
 // ============================================================
 
-// 只声明到 lightSpace[4]：本 Pass 用不到后面的字段。
-// 前缀声明是允许的（GLSL 的 uniform block 可以比绑定的 buffer 短），
-// 但**偏移必须与 pbr.vert / pbr.frag 完全一致**。
+// 只声明到 lightSpace[4] + 植被风场：前者是本 Pass 的全部需求，后者是
+// 2026-12-11 加的（影子必须跟着树摆）。前缀声明是允许的（GLSL 的 uniform
+// block 可以比绑定的 buffer 短），但**偏移必须与 pbr.vert / pbr.frag
+// 完全一致**。
 layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 view;
     mat4 proj;
@@ -34,6 +35,32 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 lightColor;
     vec4 camPos;
     mat4 lightSpace[4];  // 索引 = 级联号
+    vec4 cameraParams;
+    vec4 clusterDims;
+    vec4 screenSize;
+    vec4 lightParams;
+    mat4 invViewProj;
+    vec4 envParams;
+    vec4 shadowParams;
+    vec4 cascadeSplits;
+    vec4 shadowBias;
+    vec4 localShadowParams;
+    vec4 fogParams;
+    vec4 viewModeParams;
+    vec4 shadowFilter;
+    vec4 vfogParams;
+    vec4 sssParams;
+    vec4 pomParams;
+    vec4 decalParams;
+    vec4 probeParams;
+    vec4 charLightDir;
+    vec4 charLightColor;
+    vec4 giParams;
+    vec4 giGridMin;
+    vec4 giGridInv;
+    vec4 skyAtmo;
+    vec4 foliageWindDir;    // xyz = 风向  w = 时间
+    vec4 foliageWindParams; // x = 强度(米) y = 布朗 z = 阻尼 w = 总开关
 } ubo;
 
 // 局部光源阴影矩阵（与 pbr.frag 的 set0/binding11 同一块 buffer）。
@@ -72,6 +99,14 @@ layout(location = 4) in vec4 inWeights;
 // —— 对小幅表情看不出，对体型类形变（胖瘦、肌肉）一眼就能发现。
 layout(location = 7) in uint inMorphBase;
 layout(location = 8) in uint inMorphCount;
+// 顶点色（2026-12-11）：**只为风场的锚定度**。影子必须跟着树摆 ——
+// 不读 alpha 的话症状是"树在摆、影子纹丝不动"，而且不报错。
+// ⚠ 属性表那侧必须同时喂到 location 5（见
+//   Vertex::attributeDescriptionsShadow，2026-12-11 已补）。
+layout(location = 5) in vec4 inColor;
+
+// 植被风场：与 pbr.vert **共用同一份**（编译期只有一处）。
+#include "venn_foliage_wind.glsl"
 
 // morph 三件套（与 pbr.vert 的 set0/binding 25/26/27 同一批 buffer）。
 struct MorphDelta {
@@ -123,5 +158,12 @@ void main() {
     } else {
         lightClip = ubo.lightSpace[idx];
     }
-    gl_Position = lightClip * push.model * localPos;
+
+    // ---- 植被风场（2026-12-11）----
+    // 与 pbr.vert **逐位同一套算式**（同一个头文件、同样的调用参数）。
+    // 顺序也一样：先过 model，再在世界空间加位移。
+    vec4 world = push.model * localPos;
+    world.xyz += vennFoliageWind(world.xyz, inColor.a, push.model[3].xyz);
+
+    gl_Position = lightClip * world;
 }

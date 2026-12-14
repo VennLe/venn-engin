@@ -49,6 +49,11 @@
 #include "physics/ScenePhysics.h"   // SceneBinding（按值持有，需要完整类型）
 // C8 导航：`nav::NavSystem m_nav;` 按值成员 → 需要完整类型。
 #include "nav/NavSystem.h"
+// P0-2 行为树桥层（按值成员 → 需要完整类型）。它只依赖 ai/ + ecs/ + scene/，
+// 与 nav 同一条依赖方向。
+#include "scene/AiRuntime.h"
+#include "scene/RealtimeRuntime.h" // P0-3 冷却 / 秒级状态 / 判定框
+#include "scene/InteractionRuntime.h" // P0-4 交互（占用差分 / 规则 / tween）
 #include "scene/SaveGameState.h"    // 存档基线（G17-3，按值持有）
 
 #include <chrono>
@@ -56,6 +61,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace scene {
@@ -118,6 +124,9 @@ private:
     void applyPendingSceneSwitch();
     // 按模型路径装配一个实体（`spawn` 的实现）。失败返回无效句柄。
     ecs::Entity spawnModelEntity(const std::string& relPath, glm::vec3 pos);
+    // P0-5：脚本 / 交互 tween 改了实体变换 → 同一帧把刚体摆过去。
+    // 返回 false = 这个实体没有刚体（不是错误）。
+    bool syncBodyFromScene(ecs::Entity e);
     void buildPhysics();
     // C8 导航：优先读 `assets/nav/<场景名>.vnav.json`，读不到就现场烘一份
     // （以玩家为中心）。两条路都打一行 `GAME-NAV` 说明走的是哪条。
@@ -190,9 +199,40 @@ private:
     std::unique_ptr<vks::ScriptRuntime> m_scriptRuntime;
     vks::ScriptEngine* m_scripts = nullptr;  // = &m_scriptRuntime->engine()
     physics::SceneBinding m_binding;
+    // P0-5：`PHYS-BODY-SYNC` / `PHYS-STATIC-MOVED` 的去重集合（每个实体
+    // 只打一行；tween 每帧都同步，不去重会刷屏）。换场景 / 重建物理时清空。
+    std::unordered_set<ecs::EntityId> m_bodySynced;
+    std::unordered_set<ecs::EntityId> m_bodyStaticWarned;
     // C8 导航：网格 + 代理推进。**没有网格**时 `tick` 是空转（不会崩、
     // 也不会把代理拽到原点）—— 所以"这关没烘导航"只表现为"NPC 站着不动"。
     nav::NavSystem m_nav;
+
+    // ---- P0-2 行为树（2026-12-14）----
+    // 决策层。`NavSystem` 刻意不做决策（它头注释写着"打谁、什么时候去、去哪
+    // 全部由脚本 / 行为树决定"），这里就是那个决策层。
+    // ⚠ tick 顺序：**AI → nav**。行为树设 `goal`，nav 那一帧才推得动；
+    //   反过来就是"敌人永远慢一帧"，追玩家时看得出跟着影子走。
+    scene::AiRuntime m_ai;
+    void tickAi(float dt);
+    // 行为树资产表（路径 → JSON 文本）。由宿主从磁盘读进来喂给
+    // `AiRuntime::loadTree` —— `ai/` 那层不碰 AssetManager（自检要能无设备跑）。
+    void preloadBehaviorTrees();
+
+    // ---- P0-3 实时玩法（2026-12-14）----
+    // 冷却 / 秒级状态 / 判定框。数值与敌我仍归 `m_gameplay`。
+    // ⚠ tick 顺序：**脚本 → … → 物理 → 实时**。脚本调的 `hitStart` 要在
+    //   这一帧生效（`RealtimeRuntime` 先判定再推进 `elapsed`），而判定要用
+    //   物理写回之后的最终位置。
+    scene::RealtimeRuntime m_rt;
+    void tickRealtime(float dt);
+
+    // ---- P0-4 交互（2026-12-14）----
+    // 纯几何占用差分 → 规则 → 动作（tween / setFlag / emit / call）。
+    // ⚠ tick 顺序：**脚本 → … → 物理 → 实时 → 交互**。脚本调的
+    //   `setInteractState` / `emitEvent` 要在这一帧生效，而判定要用角色
+    //   这一帧的最终位置。
+    scene::InteractionRuntime m_ia;
+    void tickInteraction(float dt);
 
     // ---- C6 第二批：世界控制 ----
     // 剧情旗标。**不进 ECS**：它是"一局游戏"的状态，不是"一个实体"的状态

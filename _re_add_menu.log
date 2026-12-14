@@ -1,0 +1,17 @@
+launched pid 8888
+VP-RECT  : (310.0, 139.0, 1243.0, 778.0)
+BAR-BOTTOM: (0.0, 786.0, 1578.0, 818.0)
+断言 1a (底栏高度≈32): PASS
+断言 1b (底栏通栏 x∈[0,1578], 客户区宽 1578): PASS
+断言 2 (三按钮在底栏内=True / 从左往右=True / Logo 彩色像素=463, x=(8,126,272)): PASS
+  retry: Shift+A 未触发（第 1 次）
+  retry: Shift+A 未触发（第 2 次）
+  retry: Shift+A 未触发（第 3 次）
+视口平均像素差 after Cube: 0.00, added'Cube': False (click ok=False)
+断言 3: FAIL
+  retry: Shift+A 未触发（第 1 次）
+  retry: Shift+A 未触发（第 2 次）
+  retry: Shift+A 未触发（第 3 次）
+断言 4 (Light>Sunlight 配置太阳): FAIL
+
+失败项： ['3 cube log=False diff=0.00', '4 sunlight log missing']

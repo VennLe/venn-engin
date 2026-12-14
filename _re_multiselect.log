@@ -1,0 +1,66 @@
+NOTE 旧工作目录已让位：g19.old-170424（未删除，必要时人工清理）
+work dir = E:\code\cpp\_venn_verify\g19
+---- A 组：MYVK_MULTISELECT_TEST ----
+CHECK A1 selftest 退出码 0 OK  rc=0
+CHECK A2 30 条全过 OK  ok=30 fail=0
+CHECK A3 汇总行 fail=0 OK  MULTI-TOTAL pass=30 fail=0
+CHECK A4 有 batch_add_mixed OK
+CHECK A4 有 batch_mul_mixed OK
+CHECK A4 有 batch_mul_zero_prior OK
+CHECK A4 有 orbit_180 OK
+CHECK A4 有 range_a_to_c OK
+CHECK A4 有 all_skips_locked OK
+CHECK A4 有 validate_drops_dead OK
+CHECK A4 有 multi_cmd_undo_all OK
+---- B 组：层级树 Ctrl / Shift 点选 + Inspector 混合值 ----
+  row_map 0:DirectionalLight 1:CubeA 2:CubeB 3:CubeC 4:CubeD
+CHECK B1 四个立方体都在树里 OK  ['CubeA', 'CubeB', 'CubeC', 'CubeD', 'DirectionalLight']
+  WARN 前台被抢走，抢回来：成功
+CHECK B2 普通点击 = single 且 n=1 OK  HIER-SELECT mode=single id=1 name=CubeA n=1
+CHECK B3 Ctrl+点 → n=2 OK  HIER-SELECT mode=ctrl id=2 name=CubeB n=2
+CHECK B4 再 Ctrl+点 → n=3 OK  HIER-SELECT mode=ctrl id=3 name=CubeC n=3
+CHECK B5 Inspector 聚合出混合值（pos=mixed rot=same scale=same） OK  INSP-MULTI n=3 pos=mixed rot=same scale=same
+CHECK B6 聚合时确实是多选（n>=2） OK  INSP-MULTI n=3 pos=mixed rot=same scale=same
+CHECK B7 同一个 Ctrl+点 = 取消 → n=2 OK  HIER-SELECT mode=ctrl id=3 name=CubeC n=2
+  WARN 点击没产生 HIER-SELECT mode=range，重试一次（焦点被抢？）
+  WARN 前台被抢走，抢回来：成功
+CHECK B8 Shift+点 → 范围 3 项 OK  HIER-SELECT mode=range id=4 name=CubeD n=3
+CHECK B9 范围是 B..D（CubeA 不在里面） OK  HIER-SELECT mode=range id=4 name=CubeD n=3
+---- C 组：视口框选 ----
+CHECK C1 拿到视口矩形 OK  (310.0, 139.0, 1260.0, 834.0)
+CHECK C2 拉框产生了 BOX-SELECT OK  n=1
+CHECK C3 框住全场景 → 选中 4 个 OK  BOX-SELECT n=4 additive=0
+CHECK C4 框住空白 → 一个都不选（不是全选） OK  BOX-SELECT n=0 additive=0
+CHECK C5 点空白 → selection cleared OK  cleared=1
+---- D 组：多选拖 gizmo + 一次撤销 ----
+  row_map 0:DirectionalLight 1:CubeA 2:CubeB 3:CubeC 4:CubeD
+CHECK D1 Ctrl+点后 n=2 FAIL  HIER-SELECT mode=ctrl id=1 name=CubeA n=0
+CHECK D2 手柄上屏（GZ-ORIGIN + GZ-AXIS-X） OK  origin=(780.0, 454.0, 790.0, 464.0) tip=(868.0, 452.0, 882.0, 466.0)
+CHECK D3 拖拽结束（gizmo end 出现） FAIL  end=0
+CHECK D4 这次拖拽写了 2 个目标（MULTI-DRAG n=2） FAIL  没有 MULTI-DRAG
+  WARN 前台被抢走，抢回来：成功
+CHECK D5 两个物体都动了（都离开 x=0） FAIL  a=0.0 b=0.0
+CHECK D6 位移**相同**（不是只有主选中项动了） OK  a=0.0 b=0.0
+CHECK D7 只动了 x（y 保持原值） OK  ay=0.000 by=2.000
+  WARN 前台被抢走，抢回来：成功
+CHECK D8 一次 Ctrl+Z 撤销整批（MULTI-UNDO n=2） FAIL  没有 MULTI-UNDO
+  WARN 前台被抢走，抢回来：成功
+CHECK D9 撤销后两个都回到 x=0 OK  a=0.0 b=0.0
+---- E 组：批量复制 / 批量删除 ----
+  row_map 0:DirectionalLight 1:CubeA 2:CubeB 3:CubeC 4:CubeD
+CHECK E1 选中 3 个 FAIL  HIER-SELECT mode=ctrl id=3 name=CubeC n=2
+CHECK E2 Ctrl+D 批量复制（HIER-DUP n=3） FAIL  HIER-DUP n=2
+CHECK E3 场景里多了 3 个副本（真的是 3 个，不是 1 个） FAIL  ['CubeA', 'CubeB', 'CubeC', 'CubeD', 'CubeA Copy', 'CubeC Copy']
+  WARN 前台被抢走，抢回来：成功
+CHECK E4 Del 批量删除（HIER-DEL n=3） FAIL  HIER-DEL n=2
+CHECK E5 副本全没了、原有 4 个还在 OK  ['CubeA', 'CubeB', 'CubeC', 'CubeD']
+CHECK FAIL D1 Ctrl+点后 n=2
+CHECK FAIL D3 拖拽结束（gizmo end 出现）
+CHECK FAIL D4 这次拖拽写了 2 个目标（MULTI-DRAG n=2）
+CHECK FAIL D5 两个物体都动了（都离开 x=0）
+CHECK FAIL D8 一次 Ctrl+Z 撤销整批（MULTI-UNDO n=2）
+CHECK FAIL E1 选中 3 个
+CHECK FAIL E2 Ctrl+D 批量复制（HIER-DUP n=3）
+CHECK FAIL E3 场景里多了 3 个副本（真的是 3 个，不是 1 个）
+CHECK FAIL E4 Del 批量删除（HIER-DEL n=3）
+结果: FAIL: 9 项不达标

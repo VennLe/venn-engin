@@ -1,0 +1,57 @@
+# timed_state.vks —— 模板：带计时器的状态机（"开门 3 秒后自动关上"）
+#
+# 什么时候用它
+# ============
+# 规则表能表达"状态 + 转移"，但**没有计时器** —— 规则条件里读不到
+# `stateTime`。所以"开一会儿自己关"这类要回脚本。
+#
+# 这份模板演示脚本侧写法：帧协程里累加 `dt`，到点把状态改回去。
+#
+# ⚠ `dt` / `time` / `frame` / `simFrame` 是**内置只读量**（不是函数，不用括号）：
+#   · `dt`  = 这一步的时长（已乘实例 timeScale）
+#   · `time`= 实例本地时间（自己累加，改 timeScale 不会让它跳变）
+#   写 `time_step()` / `dt()` 会编译失败，而且**不崩不红**。
+#
+# ⚠ 状态存在**组件**上（`setInteractState` / `interactState`），**进存档**；
+#   而 `let` 出来的变量是**实例变量，不存盘** —— 读档之后计时从头开始。
+#   这是刻意的：不该恢复"开到一半"。
+#
+# ⚠ `.vks` **没有 `return`**，也**没有函数定义**。要"提前返回"就嵌套 if；
+#   要复用一段逻辑就用 `on call <name>` 具名钩子，由外部按名字显式调
+#   （规则动作的 `call` / 行为树叶子 `callScript`）。
+#
+# ⚠ `let` **只能写在顶层**。写进块里不崩不红 —— 整份脚本 not runnable、
+#   print 一行都不打。要块内局部量就顶层声明 + 块内普通赋值。
+
+let timer = 0
+let armed = 0
+
+on start {
+    # `on start` **不随热重载重跑**（改了脚本不会把你挪回出生点）。
+    timer = 0
+    armed = 0
+}
+
+on call open {
+    # 被规则 / 行为树按名字调。具名钩子**不由帧相位触发**。
+    setInteractState("open")
+    emitEvent("door.opened")
+    armed = 1
+    timer = 0
+    print("OPEN", name(self()))
+}
+
+on update {
+    # 只在"已武装"时计时 —— 否则每帧都在空转（也省指令预算）。
+    if (armed == 1) {
+        timer = timer + dt
+        if (timer >= 3.0) {
+            # 到点：关回去，并**先解除武装**（否则下一帧又满足条件再关一次）。
+            armed = 0
+            timer = 0
+            setInteractState("closed")
+            emitEvent("door.closed")
+            print("AUTO-CLOSE", name(self()))
+        }
+    }
+}

@@ -1234,6 +1234,146 @@ int l_game_damage(lua_State* L) {
     return 1;
 }
 
+// ---- 阵营（P0-1，2026-12-14）----
+//
+// 全部要求**显式实体参数**（与 `game.stat` / `game.damage` 一致）：阵营是
+// "谁对谁"的判断，让脚本隐式用 self 会逼作者把"敌人的敌人"写成状态机。
+//
+// ⚠ 没装回调一律 `luaL_error`，不静默返回 0 —— "阵营永远是 0"和"宿主没接"
+//   必须能分开（与 `gameplayHasAttr` 同一条纪律）。
+int l_game_team(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    if (!h) return luaL_error(L, "game.team: no host");
+    if (!h->act.getTeam)
+        return luaL_error(L, "game.team: gameplay not installed");
+    const ecs::Entity e = needEntity(L, 1, "game.team");
+    lua_pushnumber(L, double(h->act.getTeam(e)));
+    return 1;
+}
+
+int l_game_setTeam(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    if (!h) return luaL_error(L, "game.setTeam: no host");
+    if (!h->act.setTeam)
+        return luaL_error(L, "game.setTeam: gameplay not installed");
+    const ecs::Entity e = needEntity(L, 1, "game.setTeam");
+    const int team = aInt(L, 2);
+    // 返回 boolean 而不是 void：目标没有玩法组件时是 false，脚本要能判
+    // （静默无操作会让"我明明设了阵营"变成一个查不出来的 bug）。
+    lua_pushboolean(L, h->act.setTeam(e, team) ? 1 : 0);
+    return 1;
+}
+
+int l_game_isEnemy(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    if (!h) return luaL_error(L, "game.isEnemy: no host");
+    if (!h->act.isEnemy)
+        return luaL_error(L, "game.isEnemy: gameplay not installed");
+    const ecs::Entity a = needEntity(L, 1, "game.isEnemy");
+    const ecs::Entity b = needEntity(L, 2, "game.isEnemy");
+    lua_pushboolean(L, h->act.isEnemy(a, b) ? 1 : 0);
+    return 1;
+}
+
+int l_game_enemyCount(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    if (!h) return luaL_error(L, "game.enemyCount: no host");
+    if (!h->act.enemyCount)
+        return luaL_error(L, "game.enemyCount: gameplay not installed");
+    const ecs::Entity e = needEntity(L, 1, "game.enemyCount");
+    lua_pushnumber(L, double(h->act.enemyCount(e)));
+    return 1;
+}
+
+// ---- 实时五件（P0-3，2026-12-14）----
+//
+// 与 `.vks` 侧 `cooldownStart` / `cooldownReady` / `cooldownLeft` /
+// `hitStart` / `hitStop` 同一套语义。⚠ 与阵营同一条纪律：没装回调一律
+// `luaL_error`，不静默返回 0 —— "冷却永远是 0（技能随便放）"和"宿主没接
+// 实时层"必须能分开。
+//
+// ⚠ `LuaBackend` 目前**没有接进运行时**（`script.info` 里
+//   `luaBackendWired: false`），所以这五件是为"哪天接线"准备的；不接也
+//   不会让现状变差，但漏了的话接线那天会多一轮返工。
+int l_game_cooldownStart(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    if (!h) return luaL_error(L, "game.cooldownStart: no host");
+    if (!h->act.cooldownStart)
+        return luaL_error(L, "game.cooldownStart: realtime not installed");
+    const ecs::Entity e = needEntity(L, 1, "game.cooldownStart");
+    const char* id = aStr(L, 2);
+    const double sec = luaL_checknumber(L, 3);
+    lua_pushboolean(L, h->act.cooldownStart(e, id, float(sec)) ? 1 : 0);
+    return 1;
+}
+
+int l_game_cooldownReady(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    if (!h) return luaL_error(L, "game.cooldownReady: no host");
+    if (!h->act.cooldownReady)
+        return luaL_error(L, "game.cooldownReady: realtime not installed");
+    const ecs::Entity e = needEntity(L, 1, "game.cooldownReady");
+    lua_pushboolean(L, h->act.cooldownReady(e, aStr(L, 2)) ? 1 : 0);
+    return 1;
+}
+
+int l_game_cooldownLeft(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    if (!h) return luaL_error(L, "game.cooldownLeft: no host");
+    if (!h->act.cooldownLeft)
+        return luaL_error(L, "game.cooldownLeft: realtime not installed");
+    const ecs::Entity e = needEntity(L, 1, "game.cooldownLeft");
+    lua_pushnumber(L, double(h->act.cooldownLeft(e, aStr(L, 2))));
+    return 1;
+}
+
+int l_game_cooldownTotal(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    if (!h) return luaL_error(L, "game.cooldownTotal: no host");
+    if (!h->act.cooldownTotal)
+        return luaL_error(L, "game.cooldownTotal: realtime not installed");
+    const ecs::Entity e = needEntity(L, 1, "game.cooldownTotal");
+    lua_pushnumber(L, double(h->act.cooldownTotal(e, aStr(L, 2))));
+    return 1;
+}
+
+int l_game_hitStart(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    if (!h) return luaL_error(L, "game.hitStart: no host");
+    if (!h->act.hitStart)
+        return luaL_error(L, "game.hitStart: realtime not installed");
+    const ecs::Entity e = needEntity(L, 1, "game.hitStart");
+    lua_pushboolean(L, h->act.hitStart(e, aStr(L, 2)) ? 1 : 0);
+    return 1;
+}
+
+int l_game_hitStop(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    if (!h) return luaL_error(L, "game.hitStop: no host");
+    if (!h->act.hitStop)
+        return luaL_error(L, "game.hitStop: realtime not installed");
+    const ecs::Entity e = needEntity(L, 1, "game.hitStop");
+    lua_pushboolean(L, h->act.hitStop(e, aStr(L, 2)) ? 1 : 0);
+    return 1;
+}
+
+int l_game_enemies(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    if (!h) return luaL_error(L, "game.enemies: no host");
+    if (!h->act.enemiesOf)
+        return luaL_error(L, "game.enemies: gameplay not installed");
+    const ecs::Entity e = needEntity(L, 1, "game.enemies");
+    const std::vector<ecs::Entity> list = h->act.enemiesOf(e);
+    // 与 `world.near` 同一套打包：1 基下标的整数数组（`packEntity`），
+    // 找不到 = 空表而不是 nil —— "没有敌人"是正常结果，不是错误。
+    lua_createtable(L, int(list.size()), 0);
+    for (size_t i = 0; i < list.size(); ++i) {
+        lua_pushinteger(L, lua_Integer(packEntity(list[i])));
+        lua_rawseti(L, -2, int(i) + 1);
+    }
+    return 1;
+}
+
 int l_game_worldAttr(lua_State* L) {
     scene::Scene* sc = sceneOf(L);
     const char* key = aStr(L, 1);
@@ -1430,6 +1570,11 @@ int hookIndexOf(HookKind h) {
         case HookKind::Collide: return 2;
         case HookKind::Trigger: return 3;
         case HookKind::Exit:    return 4;
+        // ★ P0-2：`on call` 是 `.vks` 侧的具名钩子，Lua 后端没有对应物。
+        //   ⚠ 必须**显式**返回 -1：落到下面的 `return 1` 会把它当 `Tick`
+        //   跑一遍，症状是"行为树叶子一触发，Lua 实例就多跑一帧 update"。
+        //   返回 -1 时调用方（`fireHook` / 编译期探测）按"没这个钩子"处理。
+        case HookKind::Call:    return -1;
     }
     return 1;
 }
@@ -1476,6 +1621,9 @@ public:
     bool fireHook(ScriptHost& host, HookKind h, ecs::Entity other) override {
         if (m_failed) return false;
         const int i = hookIndexOf(h);
+        // ★ P0-2：`-1` = 这个钩子在本后端没有对应物（`on call`）。
+        //   不走事件通道，直接当"没实现"返回 true（与"钩子没实现"同语义）。
+        if (i < 0) return true;
         if (i == 0 || i == 1) return true;  // Start/Update 不走事件通道
         return callHook(host, kHookLuaName[i], 0.0f, true, other);
     }
@@ -1976,10 +2124,20 @@ const Impl kImpls[] = {
     {"fx", "timeScale", l_fx_timeScale},
     {"game", "attr", l_game_attr},
     {"game", "castCard", l_game_castCard},
+    // P0-3：实时五件（冷却三件 + 判定框两件）。
+    {"game", "cooldownLeft", l_game_cooldownLeft},
+    {"game", "cooldownReady", l_game_cooldownReady},
+    {"game", "cooldownStart", l_game_cooldownStart},
+    {"game", "cooldownTotal", l_game_cooldownTotal},
     {"game", "damage", l_game_damage},
     {"game", "drawCards", l_game_drawCards},
+    {"game", "enemies", l_game_enemies},
+    {"game", "enemyCount", l_game_enemyCount},
     {"game", "flag", l_game_flag},
     {"game", "hasStat", l_game_hasStat},
+    {"game", "hitStart", l_game_hitStart},
+    {"game", "hitStop", l_game_hitStop},
+    {"game", "isEnemy", l_game_isEnemy},
     {"game", "joint", l_game_joint},
     {"game", "jointAnchors", l_game_jointAnchors},
     {"game", "jointAxis", l_game_jointAxis},
@@ -1991,6 +2149,7 @@ const Impl kImpls[] = {
     {"game", "jointTarget", l_game_jointTarget},
     {"game", "round", l_game_round},
     {"game", "setAttr", l_game_setAttr},
+    {"game", "setTeam", l_game_setTeam},
     {"game", "setWorldAttr", l_game_setWorldAttr},
     {"game", "stat", l_game_stat},
     {"game", "status", l_game_status},
@@ -1998,6 +2157,7 @@ const Impl kImpls[] = {
     {"game", "tableNum", l_game_tableNum},
     {"game", "tableRows", l_game_tableRows},
     {"game", "tableStr", l_game_tableStr},
+    {"game", "team", l_game_team},
     {"game", "worldAttr", l_game_worldAttr},
     {"input", "axis", l_input_axis},
     {"input", "held", l_input_held},

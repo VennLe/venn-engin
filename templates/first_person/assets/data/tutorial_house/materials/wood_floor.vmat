@@ -1,0 +1,30 @@
+{
+  "type": "material",
+  "version": 1,
+  "id": "data/tutorial_house/materials/wood_floor",
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "doubleSided": false,
+  "normalScale": 0.0,
+  "ao": 1.0,
+  "alphaCutoff": 0.5,
+  "alphaMode": "opaque",
+  "shadingModel": "default",
+  "baseColor": [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.62,
+  "albedo": {
+    "kind": "file",
+    "name": "wood_floor_diff",
+    "path": "textures/materials/tutorial_house/wood_floor_diff.png",
+    "srgb": true
+  }
+}

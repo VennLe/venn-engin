@@ -1,15 +1,16 @@
-[INFO ] === Venn Engine - Runtime (Game.exe) ===
-[INFO ] GAME-LOG path=C:\Users\wumen\AppData\Local\Venn\venn\logs\runtime-20261103-215722.log
-[INFO ] GAME-BUILD venn 0.2.0 dev git=5761469-dirty
-[INFO ] GAME-CONFIG loaded D:\A-VENN\code\cpp\venn-engin\build\bin\assets\game.json
-[INFO ] AUDIO-CONFIG enabled=0 device=default null=0 master=1.00 music=0.70 sfx=1.00 voice=1.00 mute=0 duck=0.75 maxvoices=64 retry=0
-[INFO ] GAME-CONFIG scene='scenes/sandbox.json' window=1280x720 fullscreen=0 maxFps=60 unfocusedFps=15 timeScale=1.00 language=en quality=high startState=playing selftest='api' verbose=0 uiDoc='' source='D:\A-VENN\code\cpp\venn-engin\build\bin\assets\game.json'
 # Lua 游戏逻辑 API · 完整参考
 
-> 本文件由 `Game.exe --selftest api` **自动生成**，源数据是 `engine/script/ApiTable.cpp`。
+> ⚠⚠ **这份是 Lua 的 API，运行时目前不执行 `.lua`。**
+> `ScriptRuntime` 现在只跑 `.vks`；给实体的 Script 组件填 `.lua`
+> 路径不会执行（日志里有一条 `SCR-LANG … status=not_executed`）。
+> **要写能跑的玩法逻辑请用 `.vks`**，语法与可用动词见
+> `assets/scripts/templates/` 下的模板。
+> 这段警告由生成器写死，S0（Lua 接进运行时）完成后会删掉。
+
+> 本文件由 `Game.exe --selftest apidoc` **自动生成**，源数据是 `engine/script/ApiTable.cpp`。
 > **不要手改这一份** —— 改表后重跑，否则下次生成会被覆盖。
 
-共 **106** 个函数，分布在 **12** 个命名空间。概念与用法见 `docs/script_api.md`。
+共 **111** 个函数，分布在 **12** 个命名空间。概念与用法见 `docs/script_api.md`。
 
 | 命名空间 | 函数数 | 作用 |
 |---|---|---|
@@ -24,7 +25,7 @@
 | `light` | 5 | 灯光 |
 | `ui` | 6 | HUD / 对话 / 过场 / 界面 |
 | `camera` | 3 | 相机（FOV / 臂长 / 机位开关） |
-| `game` | 25 | 玩法数据（属性 / 状态 / 配表 / 卡牌 / 旗标 / 关节） |
+| `game` | 30 | 玩法数据（属性 / 状态 / 配表 / 卡牌 / 旗标 / 关节） |
 
 ## `engine` · 自身 / 值 / 时间 / 日志（13）
 
@@ -162,7 +163,7 @@
 | `camera.distance(entity [, number])` | `number` | 读/写第三人称臂长（米） |  |
 | `camera.enabled(entity [, boolean])` | `boolean` | 读/写这台相机是否参与渲染（多机位切换） | 渲染时 `enabled` 是硬过滤、`priority` 定胜负（同分取实体 id 小的）；`priority` 本轮不开放 —— 要换机位就切 `enabled` |
 
-## `game` · 玩法数据（属性 / 状态 / 配表 / 卡牌 / 旗标 / 关节）（25）
+## `game` · 玩法数据（属性 / 状态 / 配表 / 卡牌 / 旗标 / 关节）（30）
 
 | 函数 | 返回 | 说明 | 注意 |
 |---|---|---|---|
@@ -191,4 +192,9 @@
 | `game.jointRemove(entity)` | `boolean` | 删除关节；false = 本来就没有 |  |
 | `game.jointKind(entity)` | `string` | 关节类型；没有关节返回 nil |  |
 | `game.jointTarget(entity)` | `entity` | 关节的另一端；没有则返回空句柄（`engine.valid()` 为假） |  |
+| `game.team(entity)` | `number` | 读阵营编号（没有玩法组件 → 0） | 阵营语义：team **不同**即敌对、相同即友方。全场景 team 都相同时没有阵营区分，此时「除自己以外的都是敌人」（旧行为，保证既有场景不变） |
+| `game.setTeam(entity, integer)` | `boolean` | 改阵营，返回是否成功 | 目标没有玩法组件 → **false 且什么都不做**（不会凭空造一个玩法单位） |
+| `game.isEnemy(entity, entity)` | `boolean` | 第二个实体是不是第一个的敌人 | 自己永远不是自己的敌人 |
+| `game.enemyCount(entity)` | `integer` | 敌方数量（不含自己） |  |
+| `game.enemies(entity)` | `entity[]` | 敌方实体列表（不含自己） | 没有敌人 → **空表**（不是 nil）："场上没有敌人"是正常结果 |
 

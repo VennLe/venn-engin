@@ -7,7 +7,7 @@
 
 五组判据，分工是**刻意的**：
 
-  A 组（无窗口）`Editor.exe` + `MYVK_MULTISELECT_TEST=1`，25 条 `MULTI-TEST`：
+  A 组（无窗口）`Editor.exe` + `MYVK_MULTISELECT_TEST=1`，30 条 `MULTI-TEST`：
     单选入口的零破坏、集合语义（Ctrl 增删 / Shift 范围 / 框选替换 / 全选
     跳过上锁）、支点、多目标撤销、以及 **批量数学**（增量 / 比例 / 绕支点
     旋转）的数值。数值语义全在这里 —— 它们错了的话界面看起来完全正常。
@@ -187,7 +187,10 @@ def run_selftest():
     ok_lines = out.count("result=PASS")
     fail_lines = out.count("result=FAIL")
     check("A1 selftest 退出码 0", proc.returncode == 0, "rc=%d" % proc.returncode)
-    check("A2 25 条全过", ok_lines == 25 and fail_lines == 0,
+    # 基线 25 → 30（2026-11-25）：MultiSelectSelfTest 后来补了 5 条断言，
+    # 这里的期望值没跟着长，于是 `MULTI-TOTAL pass=30 fail=0` 反而被判红。
+    # 同步基线**不是**放宽判据：条数仍是硬断言，fail 仍必须为 0。
+    check("A2 30 条全过", ok_lines == 30 and fail_lines == 0,
           "ok=%d fail=%d" % (ok_lines, fail_lines))
     m = re.search(r"MULTI-TOTAL pass=(\d+) fail=(\d+)", out)
     check("A3 汇总行 fail=0", m is not None and m.group(2) == "0",

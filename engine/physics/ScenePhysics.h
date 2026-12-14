@@ -41,6 +41,7 @@
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace scene {
@@ -69,6 +70,11 @@ struct SceneBinding {
     int rigidEntities = 0;  // 场景里带 RigidBodyComponent 的实体数
     // 触发体数量（G08）：带 TriggerComponent 的实体。它们也算 `bodies`。
     int triggers = 0;
+    // 2026-12-04：**只有** CollisionComponent（无 RigidBody / Trigger）的
+    // 静态碰撞体数量。它们被提升成 Static 体进 PhysicsWorld —— 否则
+    // stepCharacter 只查刚体世界，角色会直接穿过编辑器「Add Collision
+    // Body」加出来的所有场景物体。看 `staticColliders` 判断这道接线生效没。
+    int staticColliders = 0;
     // 关节（J5）：这一帧真正建进物理世界的条数。**只统计成功的** ——
     // 悬空 target / 缺刚体 / enabled=false 都会被跳过并打一行 WARN，
     // 所以要判断"我配的关节生效了吗"就读这个数（面板上也显示它）。
@@ -149,6 +155,36 @@ void syncKinematicFromScene(
 void writeBackToScene(
     scene::Scene& scene, const PhysicsWorld& world,
     const std::unordered_map<ecs::EntityId, BodyId>& map);
+
+// ---------------------------------------------------------------- 变换 → 刚体
+//
+// P0-5（2026-12-14）：脚本 `setPos` / `setRot` / `move` / `rotate` 与交互 tween
+// 写完 `TransformComponent` 之后**同一帧**调它，把刚体摆到"这个实体现在的
+// 碰撞体世界位姿"上（口径与 `syncKinematicFromScene` / `writeBackToScene`
+// 完全一致：`scene.worldMatrix(e) * cc->localMatrix()`）。
+//
+// 为什么不能只靠 `syncKinematicFromScene`：它**只管运动学体**。动态体下一帧
+// 会被 `writeBackToScene` 用刚体自己的旧位置改回去（"设了位置又弹回原处"），
+// 静态体 / 纯触发体则**没有任何东西**会把它们从场景同步回去 —— 症状是
+// "门板转开了，看不见的墙还在"，而日志一行都没有。
+//
+// 返回 false = 这个实体没有刚体（**不是错误**）。
+//
+// ⚠ **运动学体不在这里摆**：`syncKinematicFromScene` 会在步进前从"位置差 / dt"
+//   推出它的速度（被撞的动态体靠这个才被推开），先把刚体摆过去会把速度差
+//   抹成 0 —— 平台从"推着东西走"退化成"瞬移"。这里只摆**动态体**（否则会被
+//   `writeBackToScene` 改回去）与**静态体 / 纯触发体**（否则没有任何东西会
+//   把它们从场景同步回来）。运动学体照样返回 true 并打 `mode=deferred-to-syncKinematic`。
+//
+// `seenSynced` / `seenStatic` 是宿主持有的去重集合（换场景 / Stop 时清空）：
+//   · 第一次同步某个实体打一行 `PHYS-BODY-SYNC`（验收锚点，也方便查"到底同步没"）；
+//   · 刚体是**静态体**时打一行 `PHYS-STATIC-MOVED` —— 照样把它摆过去（否则
+//     墙永远在），但要告诉作者"门这类应该配成运动学体"。
+bool syncBodyFromScene(
+    scene::Scene& scene, PhysicsWorld& world,
+    const std::unordered_map<ecs::EntityId, BodyId>& map, ecs::Entity e,
+    std::unordered_set<ecs::EntityId>& seenSynced,
+    std::unordered_set<ecs::EntityId>& seenStatic);
 
 // 按世界缩放把形状"撑大"（见文件头第二条规矩）。
 // 公开导出是因为 Inspector 的"按网格拟合"也要用同一套规则。

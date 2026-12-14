@@ -96,8 +96,11 @@ bool isFoldableGraph(const MaterialGraph& g) {
 }
 
 bool foldGraphToParams(const MaterialGraph& g, MaterialParamsView& out) {
-    if (!isFoldableGraph(g)) return false;
-    return paramsFromGraph(g, out);
+    if (isFoldableGraph(g)) return paramsFromGraph(g, out);
+    // P2 opt-in 才允许「运算节点 + 内联数值」折叠回 .vmat。
+    // 默认 P1 仍是严格常量图门禁，verify_material_graph_p1.py B3 不受影响。
+    if (materialGraphP2Enabled()) return foldP2GraphToParams(g, out);
+    return false;
 }
 
 const char* slotNodeType(MGSlot s) {
@@ -114,9 +117,199 @@ const char* slotNodeType(MGSlot s) {
 MGValue defaultNodeValue(const std::string& type) {
     if (type == "ConstColor")  return MGValue::vec4(glm::vec4(1.0f));
     if (type == "ConstVec3")   return MGValue::vec3(glm::vec3(0.0f));
+    if (type == "ConstVec2") {
+        MGValue v;
+        v.type = MGType::Vec2;
+        v.f[0] = v.f[1] = 0.0f;
+        return v;
+    }
     if (type == "ConstString") return MGValue::text(std::string());
     if (type == "ConstBool")   return MGValue::boolean(false);
     return MGValue::scalar(0.0f);
+}
+
+namespace {
+
+MGValue typedZero(MGType t) {
+    MGValue v;
+    v.type = t;
+    if (t == MGType::Vec4) {
+        v.f[0] = v.f[1] = v.f[2] = v.f[3] = 0.0f;
+    }
+    return v;
+}
+
+MGValue vec3Value(float x, float y, float z) {
+    return MGValue::vec3(glm::vec3(x, y, z));
+}
+
+void setAt(std::vector<MGValue>& v, std::size_t i, float x) {
+    if (i < v.size()) v[i] = MGValue::scalar(x);
+}
+
+void setVec3(std::vector<MGValue>& v, std::size_t i,
+             float x, float y, float z) {
+    if (i < v.size()) v[i] = vec3Value(x, y, z);
+}
+
+}  // namespace
+
+std::vector<MGValue> defaultNodeParams(const std::string& type) {
+    const MGNodeDesc* d = findNodeDesc(type);
+    if (!d) return {defaultNodeValue(type)};
+
+    // 常量节点只有一个 params[0]；Output 没有可调参数。
+    if (isFoldableNodeType(type) || type == "ConstVec2")
+        return {defaultNodeValue(type)};
+    if (type == "Output") return {};
+
+    std::vector<MGValue> out;
+    out.reserve(d->inputs.size());
+    for (const MGPort& p : d->inputs) out.push_back(typedZero(p.type));
+
+    // Blender 的未连线输入直接就是节点上的数值框；下面给的是“新拖进来
+    // 就能看懂”的初值，全部可在属性面板里用滑条或键盘改写。
+    if (type == "MathMultiply")       setAt(out, 1, 1.0f);
+    else if (type == "MathDivide")    setAt(out, 1, 1.0f);
+    else if (type == "MathPower")     setAt(out, 1, 2.0f);
+    else if (type == "MathMin")       setAt(out, 1, 1.0f);
+    else if (type == "MathMax")       setAt(out, 1, 1.0f);
+    else if (type == "MathClamp") {
+        setAt(out, 1, 0.0f); setAt(out, 2, 1.0f);
+    } else if (type == "MathModulo")  setAt(out, 1, 1.0f);
+    else if (type == "MathLog")       setAt(out, 0, 1.0f);
+    else if (type == "MathSmoothstep") {
+        setAt(out, 0, 0.0f); setAt(out, 1, 1.0f); setAt(out, 2, 0.5f);
+    } else if (type == "MathMix") {
+        setAt(out, 1, 1.0f); setAt(out, 2, 0.5f);
+    } else if (type == "MathMapRange") {
+        setAt(out, 1, 0.0f); setAt(out, 2, 1.0f);
+        setAt(out, 3, 0.0f); setAt(out, 4, 1.0f);
+    } else if (type == "MathCompare") setAt(out, 2, 0.001f);
+    else if (type == "VectorScale")   setAt(out, 1, 1.0f);
+    else if (type == "VectorNormalize") setVec3(out, 0, 0.0f, 0.0f, 1.0f);
+    else if (type == "VectorReflect")   setVec3(out, 1, 0.0f, 0.0f, 1.0f);
+    else if (type == "SeparateXYZ")     setVec3(out, 0, 1.0f, 0.0f, 0.0f);
+    else if (type == "VectorMix" || type == "ColorMix") {
+        setVec3(out, 1, 1.0f, 1.0f, 1.0f); setAt(out, 2, 0.5f);
+    } else if (type == "ColorRamp") {
+        setAt(out, 0, 0.5f);
+        setVec3(out, 2, 1.0f, 1.0f, 1.0f);
+    } else if (type == "BrightContrast") setVec3(out, 0, 0.5f, 0.5f, 0.5f);
+    else if (type == "Gamma")        setAt(out, 1, 1.0f);
+    else if (type == "InvertColor")  setAt(out, 1, 1.0f);
+    else if (type == "HueSaturation") {
+        setVec3(out, 0, 0.5f, 0.5f, 0.5f);
+        setAt(out, 2, 1.0f); setAt(out, 3, 1.0f);
+    } else if (type == "NoiseTexture") {
+        setAt(out, 1, 4.0f); setAt(out, 2, 2.0f);
+    } else if (type == "WaveTexture") {
+        setAt(out, 1, 4.0f); setAt(out, 2, 0.5f);
+    } else if (type == "BrickTexture") {
+        setAt(out, 1, 4.0f); setAt(out, 2, 0.02f);
+    } else if (type == "CheckerTexture" || type == "GradientTexture" ||
+               type == "VoronoiTexture") {
+        setAt(out, 1, 4.0f);
+    } else if (type == "LightFalloff") {
+        setVec3(out, 0, 1.0f, 1.0f, 1.0f);
+        setAt(out, 1, 1.0f); setAt(out, 2, 1.0f);
+    } else if (type == "ColorRampMulti") {
+        out.resize(8);
+        out[0] = MGValue::scalar(0.5f);
+        out[1] = vec3Value(0.0f, 0.0f, 0.0f);
+        out[2] = MGValue::scalar(1.0f / 3.0f);
+        out[3] = vec3Value(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
+        out[4] = MGValue::scalar(2.0f / 3.0f);
+        out[5] = vec3Value(2.0f / 3.0f, 2.0f / 3.0f, 2.0f / 3.0f);
+        out[6] = MGValue::scalar(1.0f);
+        out[7] = vec3Value(1.0f, 1.0f, 1.0f);
+    } else if (type == "FloatCurve") {
+        out.resize(5);
+        out[0] = MGValue::scalar(0.5f);
+        out[1] = MGValue::scalar(0.0f);
+        out[2] = MGValue::scalar(1.0f / 3.0f);
+        out[3] = MGValue::scalar(2.0f / 3.0f);
+        out[4] = MGValue::scalar(1.0f);
+    } else if (type == "RgbCurve") {
+        out.resize(5);
+        out[0] = MGValue::scalar(0.5f);
+        out[1] = vec3Value(0.0f, 0.0f, 0.0f);
+        out[2] = vec3Value(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
+        out[3] = vec3Value(2.0f / 3.0f, 2.0f / 3.0f, 2.0f / 3.0f);
+        out[4] = vec3Value(1.0f, 1.0f, 1.0f);
+    } else if (type == "MenuSwitchFloat" || type == "IndexSwitchFloat") {
+        setAt(out, 4, 0.0f);
+    } else if (type == "Attribute") {
+        out[0] = MGValue::text("uv");
+    } else if (type == "PrincipledBsdf") {
+        out[0] = MGValue::vec4(glm::vec4(0.8f, 0.8f, 0.8f, 1.0f));
+        setAt(out, 1, 0.0f); setAt(out, 2, 0.5f); setAt(out, 5, 1.0f);
+    } else if (type == "GlossyBsdf" || type == "GlassBsdf") {
+        out[0] = MGValue::vec4(glm::vec4(1.0f));
+        setAt(out, 1, 0.2f);
+        if (type == "GlassBsdf") setAt(out, 2, 1.45f);
+    } else if (type == "TranslucentBsdf" || type == "EmissionBsdf") {
+        out[0] = MGValue::vec4(glm::vec4(1.0f));
+        if (type == "EmissionBsdf") setAt(out, 1, 1.0f);
+    } else if (type == "ToonBsdf") {
+        out[0] = MGValue::vec4(glm::vec4(1.0f));
+        setAt(out, 1, 0.5f); setAt(out, 2, 0.1f);
+    } else if (type == "MixShader") {
+        setAt(out, 2, 0.5f);
+    } else if (type == "VolumeAbsorption" || type == "VolumeScatter" ||
+               type == "PrincipledVolume") {
+        out[0] = MGValue::vec4(glm::vec4(1.0f));
+        setAt(out, 1, 1.0f);
+        if (type == "VolumeScatter") setAt(out, 2, 0.0f);
+        if (type == "PrincipledVolume") {
+            setAt(out, 2, 1.0f);
+            out[3] = MGValue::vec4(glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        }
+    } else if (type == "Background") {
+        out[0] = MGValue::vec4(glm::vec4(0.05f, 0.05f, 0.08f, 1.0f));
+        setAt(out, 1, 1.0f);
+    } else if (type == "Aov") {
+        out[0] = MGValue::text("Color");
+    } else if (type == "CurveAsset" || type == "RgbCurveAsset" ||
+               type == "ColorRampAsset") {
+        out[0] = MGValue::text("");
+        if (type == "CurveAsset") setAt(out, 1, 0.5f);
+    } else if (type == "MenuSwitchVec3" || type == "IndexSwitchColor") {
+        setVec3(out, 1, 1.0f, 1.0f, 1.0f);
+        setAt(out, 4, 0.0f);
+    } else if (type == "EnvironmentTexture" || type == "SkyTexture") {
+        setVec3(out, 0, 0.0f, 0.0f, 1.0f);
+    } else if (type == "IesTexture") {
+        setVec3(out, 0, 0.0f, 0.0f, 1.0f);
+    } else if (type == "MagicTexture" || type == "GaborTexture") {
+        setAt(out, 1, 5.0f);
+        if (type == "MagicTexture") setAt(out, 2, 2.0f);
+        if (type == "GaborTexture") setAt(out, 2, 2.0f);
+    } else if (type == "GroupNode") {
+        out[0] = MGValue::text("");
+    } else if (type == "ScriptNode") {
+        out[0] = MGValue::text("result = a + b;");
+    }
+    return out;
+}
+
+const char* nodeParamLabel(const MGNode& n, std::size_t index) {
+    const MGNodeDesc* d = findNodeDesc(n.type);
+    if (!d) return "Value";
+    if (isFoldableNodeType(n.type)) return "Value";
+    if (n.type == "ColorRampMulti") {
+        static const char* kLabels[] = {
+            "Fac", "Color 0", "Position 1", "Color 1",
+            "Position 2", "Color 2", "Position 3", "Color 3"};
+        return index < 8 ? kLabels[index] : "Value";
+    }
+    if (n.type == "FloatCurve" || n.type == "RgbCurve") {
+        static const char* kLabels[] = {
+            "Value", "Point 0", "Point 1", "Point 2", "Point 3"};
+        return index < 5 ? kLabels[index] : "Value";
+    }
+    if (index < d->inputs.size()) return d->inputs[index].label.c_str();
+    return "Value";
 }
 
 // ------------------------------------------------------------
@@ -167,10 +360,30 @@ bool removeNodes(MaterialGraph& g, const std::vector<std::uint32_t>& ids) {
 }
 
 bool setNodeParam(MaterialGraph& g, std::uint32_t id, const MGValue& v) {
+    // P1 的公开入口保持原样：只写常量节点的唯一参数。
     MGNode* n = findNode(g, id);
     if (!n || !isFoldableNodeType(n->type)) return false;
     if (n->params.size() != 1) return false;
     n->params[0] = v;
+    return true;
+}
+
+bool setNodeParamAt(MaterialGraph& g, std::uint32_t id,
+                    std::size_t index, const MGValue& v) {
+    MGNode* n = findNode(g, id);
+    if (!n || index >= n->params.size()) return false;
+    const MGNodeDesc* d = findNodeDesc(n->type);
+    if (!d) return false;
+    if (v.type != MGType::Bool && index < d->inputs.size() &&
+        d->inputs[index].type != v.type) {
+        // Float 允许喂给向量端口（GLSL 构造器会广播），反向不行。
+        if (!(v.type == MGType::Float &&
+              (d->inputs[index].type == MGType::Vec2 ||
+               d->inputs[index].type == MGType::Vec3 ||
+               d->inputs[index].type == MGType::Vec4)))
+            return false;
+    }
+    n->params[index] = v;
     return true;
 }
 
@@ -240,7 +453,10 @@ std::vector<std::uint32_t> duplicateNodes(
     std::uint32_t next = nextNodeId(g);
     for (std::uint32_t id : ids) {
         const MGNode* src = findNode(g, id);
-        if (!src || id == outId || !isFoldableNodeType(src->type)) continue;
+        if (!src || id == outId) continue;
+        if (!isFoldableNodeType(src->type) && !materialGraphP2Enabled())
+            continue;
+        if (!findNodeDesc(src->type)) continue;
         if (g.nodes.size() + made.size() >= kMaxNodes) break;
         MGNode n = *src;
         n.id = next++;

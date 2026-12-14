@@ -1,0 +1,33 @@
+[0/2] Re-checking globbed directories...
+[1/14] Copying scenes to binary dir
+[2/14] Copying scripts to binary dir
+[3/14] Copying data tables to binary dir
+[4/14] Copying locale overrides to binary dir
+[5/14] Copying shaders to binary dir
+[6/14] Installing VennAbi.h next to the executables
+[7/14] Copying templates to binary dir
+[8/14] Building CXX object CMakeFiles/VennEngine.dir/engine/render/MdiDraw.cpp.obj
+In file included from E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:4,
+                 from E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.h:110,
+                 from E:/code/cpp/venn-engin/engine/render/MdiDraw.cpp:9:
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl: In member function 'bool rhi::DescriptorAllocator::addPool()':
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:70:17: warning: unknown conversion type character 'z' in format [-Wformat=]
+   70 |     VK_LOG_WARN("DESCRIPTOR-POOL 扩容：原池已满（maxSets=%u），追加第 %zu 个池",
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:204:66: note: in definition of macro 'VK_LOG_WARN'
+  204 | #define VK_LOG_WARN(...)  core::logMessage(core::LogLevel::Warn, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:70:72: note: format string is defined here
+   70 |     VK_LOG_WARN("DESCRIPTOR-POOL 扩容：原池已满（maxSets=%u），追加第 %zu 个池",
+      |                                                                        ^
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:70:17: warning: too many arguments for format [-Wformat-extra-args]
+   70 |     VK_LOG_WARN("DESCRIPTOR-POOL 扩容：原池已满（maxSets=%u），追加第 %zu 个池",
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:204:66: note: in definition of macro 'VK_LOG_WARN'
+  204 | #define VK_LOG_WARN(...)  core::logMessage(core::LogLevel::Warn, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+[9/14] Copying readonly assets to binary dir
+[10/14] Linking CXX static library libVennEngine.a
+[11/14] Linking CXX executable bin\Launcher.exe
+[12/14] Linking CXX executable bin\Game.exe
+[13/14] Linking CXX executable bin\Editor.exe

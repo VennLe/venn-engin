@@ -153,10 +153,45 @@ def run_editor(panel=None, console_cmd=None, wait_tag=None, timeout=75.0,
     return proc, hwnd, tap
 
 
+def _usable_exe(path):
+    """这个 exe 能跑吗（存在且是 PE）。
+
+    ⚠ 2026-12-14：Debug 的链接会撞上 GNU ld 2.46 的静默崩溃（零诊断、
+    退出码 5/1/116 横跳），**失败的那次链接会把产物写成坏文件**（首 64 字节
+    全零 / Windows 报"文件或目录损坏"）。所以"文件存在"不等于"能用"，
+    这里按 MZ 魔数判一次。
+    """
+    try:
+        with open(path, "rb") as f:
+            return f.read(2) == b"MZ"
+    except OSError:
+        return False
+
+
+def resolve_game():
+    """挑一个能跑的 Game.exe：Debug 优先，坏了就退到 build-rel。
+
+    ⚠ 只换**二进制**，不换判据 —— 纯 CPU 自检在哪个构建上都该是同一套结果。
+    """
+    if os.environ.get("VENN_GAME_BIN"):
+        return os.path.join(os.environ["VENN_GAME_BIN"], "Game.exe")
+    if _usable_exe(GAME):
+        return GAME
+    alt = os.path.join(ROOT, "build-rel", "bin", "Game.exe")
+    if _usable_exe(alt):
+        print("[info] Debug Game.exe 不可用 → 回退到 %s" % alt)
+        return alt
+    return GAME
+
+
 def run_game_selftest(name="project", timeout=180.0):
-    proc = subprocess.run([GAME, "--selftest", name], cwd=BIN,
-                          capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=timeout)
+    exe = resolve_game()
+    try:
+        proc = subprocess.run([exe, "--selftest", name], cwd=os.path.dirname(exe),
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout)
+    except OSError as e:                                        # noqa: BLE001
+        return "[error] 无法运行 %s：%s" % (exe, e)
     return (proc.stdout or "") + (proc.stderr or "")
 
 

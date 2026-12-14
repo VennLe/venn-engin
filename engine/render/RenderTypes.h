@@ -244,15 +244,59 @@ struct FrameUBO {
     //       （勾了角色光的材质**不吃 IBL** —— 环境色污染是二次元脸崩的
     //        头号原因，也是这条通道存在的全部理由）
     glm::vec4 charLightColor;     // offset 784
+
+    // ============================================================
+    // 间接光探针体（GI-P0，见 render/IrradianceVolume.h）
+    //
+    // x = 总开关（1 开 / 0 关）。0 时 pbr.frag 整段跳过 —— 探针采样、
+    //     镜面遮挡都不发生，**基线逐像素不变**。
+    // y = 强度倍率（乘在探针辐照度上）
+    // z = 法线偏移（米）：采样点沿法线推出多远再取样。太小会漏光
+    //     （取到墙里的探针），太大则失去接触暗角。
+    // w = 镜面遮挡强度（0 = 探针完全不影响 IBL 镜面，1 = 按天空可见度压）
+    // ------------------------------------------------------------
+    glm::vec4 giParams;           // offset 800
+
+    // 这两个字段是**已经折好半纹素偏移**的换算系数，着色器直接
+    //     uvw = (p - giGridMin.xyz) * giGridInv.xyz
+    // 就能得到正确的 3D 纹理坐标（探针 i 落在第 i 个纹素中心）。
+    // 之所以不传 dims 让着色器自己算：多传一个 vec4 就为了做一次
+    // (g + 0.5) / dims，而这一步在 CPU 上是常量。
+    //
+    // xyz = (网格最小角 - 0.5 × 格距)；w = 保留
+    glm::vec4 giGridMin;          // offset 816
+    // xyz = 1 / (格距 × 各轴探针数)；w = 保留
+    glm::vec4 giGridInv;          // offset 832
+
+    // ---- 天空大气散射（2026-12-11，见 assets/shaders/sky_model.glsl）----
+    // x = 散射混合(0..1)  y = Mie 倍率  z = Rayleigh 倍率  w = 强度
+    //
+    // 为什么不在天空的 push constant 里：背景 pass 与主前向共用同一条
+    // set 0 绑定，push 范围必须与主前向逐字段一致（128 字节）。范围
+    // 一旦不同，验证层会把前向绑好的 set 0 判成"被 disturb"，整条前向
+    // 链刷 VUID-...-08600。烘焙路径（sky_cube.comp）不受影响，它照旧
+    // 从自己的 push 读这四个数。
+    glm::vec4 skyAtmo;            // offset 848
+
+    // ---- 植被风场（2026-12-11，见 assets/shaders/venn_foliage_wind.glsl）----
+    // xyz = 风向（单位向量，世界空间）  w = 时间（秒）
+    //
+    // 为什么走 UBO 而不是 push：`PushConstants` 已经是 128 字节且**逐字段
+    // 被前向 / 草 / 栅格三条管线共用**（VUID-08600，改一处全部要跟着改）。
+    // 与 skyAtmo 同一个理由。
+    glm::vec4 foliageWindDir;     // offset 864
+    // x = 强度（米，树梢最大位移） y = 布朗（高频抖动） z = 阻尼 w = 总开关
+    // 数学与 grass.vert / GrassField.h 的 windDisplacement **逐项一致**。
+    glm::vec4 foliageWindParams;  // offset 880
 };
-// 总 800 字节。std140 下 mat4 步长 16、vec4 对齐 16，与这里的自然布局一致。
+// 总 896 字节。std140 下 mat4 步长 16、vec4 对齐 16，与这里的自然布局一致。
 // ⚠ 追加字段只能放**末尾**：sky.vert / grid.vert / shadow.vert /
 //   cluster_build.comp 只声明前缀，尾部追加不影响它们的偏移。
 //
 // 关于 R6-1 粒子：它**不需要**在这里加字段 —— 全局倍率（尺寸 / 亮度 /
 // 软化距离）走粒子自己的 push 常量，发射器参数走 SSBO，存活数由间接
 // 命令的 instanceCount 承载（CPU 根本不需要知道）。
-static_assert(sizeof(FrameUBO) == 800, "FrameUBO 布局变了，必须同步所有声明它的着色器");
+static_assert(sizeof(FrameUBO) == 896, "FrameUBO 布局变了，必须同步所有声明它的着色器");
 
 // 阴影 Pass 专用的推送常量（std430 布局，共 96 字节）。
 //

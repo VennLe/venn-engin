@@ -81,10 +81,13 @@
 #include "ViewportPanel.h"
 #include "Workspace.h"
 #include "script/ScriptEngine.h"
+#include "script/HostCaps.h"           // P0-5：宿主能力矩阵
 // 四态 locomotion：与运行时共用同一份实现（P4）
 #include "animation/Locomotion.h"
 #include "animation/TransformClip.h"   // C5：实体 TRS 轨道的运行时消费者
 #include "animation/ExpressionDriver.h" // B6：表情预设 + 眨眼/口型驱动
+#include "animation/AnimSwitch.h"      // P0-5：脚本 playAnim 的引擎侧实现（两宿主共用）
+#include "scene/SpawnModel.h"          // P0-5：脚本 spawn 的引擎侧实现（两宿主共用）
 // 过场时间轴（C1）：编辑器侧走"直接写 scene::Camera"这条路
 #include "sequence/SequencerSystem.h"
 // 视口"以选中相机预览"：机位由引擎侧那一份反解装上去（反解只写一次）
@@ -94,6 +97,8 @@
 #include "ui/KeyCodes.h"
 
 #include "assets/AssetPath.h"
+#include "material/MaterialGraph.h"          // P4 活动材质图桥接
+#include "material/MaterialGraphProgram.h"
 
 #include <nlohmann/json.hpp>
 
@@ -588,6 +593,16 @@ std::vector<PanelDesc> EditorApp::buildPanelTable() {
         // "这一关哪儿能走"，是内容；调试（看网格形状、试一条路）只是用法之一。
         {"navigation", "Navigation", PanelGroup::Authoring, "", "route",
          false, true, kSlotNone, &EditorApp::panelDrawNavigation},
+        // 2026-12-14（P0-2）：行为树操作台。归 **Authoring** —— 它的产出是
+        // "这个敌人怎么行动"，是内容；调试（看激活路径 / 黑板）只是用法之一
+        // （与 Navigation 同一条理由）。
+        {"behavior", "Behavior Tree", PanelGroup::Authoring, "", "sitemap",
+         false, true, kSlotNone, &EditorApp::panelDrawBehaviorTree},
+        // 2026-12-14（P1-2）：交互清单。归 **Authoring** —— 它的产出是"这一关
+        // 的交互怎么连"，是内容；调试（看谁收谁发）只是用法之一（与
+        // Behavior Tree / Navigation 同一条理由）。
+        {"interaction", "Interaction", PanelGroup::Authoring, "", "sitemap",
+         false, true, kSlotNone, &EditorApp::panelDrawInteraction},
         // 2026-11-02（C8）：脚本断点调试。同样归 Debug —— 它是"停住看状态"
         // 的工具，与 Scripts 面板（看实例表）互补：那边看全局，这边看一行。
         {"scriptdbg", "Script debug", PanelGroup::Debug, "", "code",
@@ -769,6 +784,156 @@ void EditorApp::panelDrawNavigation(EditorApp& a) {
         [&a](bool save, const std::string& rel, nav::NavSystem& sys) {
             return a.navGridIo(save, rel, sys);
         });
+}
+
+void EditorApp::panelDrawBehaviorTree(EditorApp& a) {
+    if (!a.m_aiPanel) return;
+    a.m_aiPanel->draw(
+        a.m_ctx->activeScene(), a.m_ai, a.m_ctx->selection(),
+        [&a](bool save, const std::string& rel, ai::BtTree& tree) {
+            return a.behaviorTreeIo(save, rel, tree);
+        },
+        [&a](scene::Scene& sc, ecs::Entity e, const std::string& rel) {
+            return a.attachBehaviorTree(sc, e, rel);
+        });
+}
+
+// ---------------------------------------------------------------- P1-2 交互清单
+
+// 只读接线：让 `m_ia` 在**编辑态**也能查断链 / 出清单。
+//
+// ⚠ 为什么需要它：`tickInteraction` 只在 Play 里跑，编辑态下 `m_ia` 从没
+//   attach 过场景，于是 `ready()` 恒假 —— 面板与命令全部静默返回空。
+//   症状是"清单是空的、断链一条不报"，看起来像"没有断链"，其实是没查。
+//   这正是仓库纪律里"界面上能调、实际没接线"那类坑。
+//
+// ⚠ 刻意**只装读侧**：不 tick、不装输入 / 玩家 / 旗标 sink（那些会改状态，
+//   编辑态一律不许跑）。`setScripts` 是读侧（钩子表来自编译产物）。
+// ⚠ 名字表是加载期快照：场景换了要重建 → 用"场景指针 + 实体数"当版本。
+void EditorApp::ensureInteractionAttached() {
+    scene::Scene& sc = m_ctx->activeScene();
+    // ⚠ 早退条件必须带 `linkTablesBuilt()`：`m_ia.reset()` 会把名字表作废
+    //   （换场景 / 新一局 / Stop 都会调），而场景指针没变 —— 只比指针的话
+    //   面板会一直拿着上一局的旧名字表，症状是"清单是空的、断链一条不报"，
+    //   看起来像"没有断链"，其实是没查。
+    if (m_ia.ready() && m_iaLinkScene == &sc && m_ia.linkTablesBuilt()) return;
+    m_ia.attach(&sc);
+    m_ia.setScripts(m_scriptRuntime.get());
+    m_iaLinkScene = &sc;
+    // 重建一次名字表（`validateLinks` 内部会 `buildLinkTables`）。
+    m_ia.validateLinks();
+}
+
+void EditorApp::panelDrawInteraction(EditorApp& a) {
+    if (!a.m_iaPanel) return;
+    a.m_iaPanel->draw(a.m_ctx->activeScene(), a.m_ctx->selection());
+}
+
+// 断链查询：Inspector 与清单面板**共用**这一份。
+//
+// ⚠ 真正的名字解析全在 `InteractionRuntime::validateLinksOf` 里 —— 这里
+//   刻意**不**自己再攒一份名字表。两份跨实体名字解析必然漂移，而漂移的
+//   症状是"Inspector 说断了、清单面板说没断"这种最难查的错。
+//
+// ⚠⚠ **编辑态也必须能用**（P1-2 踩到的第一个坑）：`tickInteraction` 只在
+//   **Play** 里跑，所以编辑态下 `m_ia` 从没 attach 过场景 → `ready()` 假
+//   → 面板与命令一律返回空。症状是"清单面板打开是空的、控制台命令打
+//   `IA-WIRE none`"，而断链**一条都不报** —— 看起来像"没有断链"，其实是
+//   根本没查。这里把 attach + 脚本运行时补上（只读接线，不 tick、不改场景）。
+std::vector<interaction::LinkIssue> EditorApp::linkIssuesOf(ecs::Entity e) {
+    ensureInteractionAttached();
+    if (!m_ia.ready()) return {};
+    return m_ia.validateLinksOf(e);
+}
+
+// 事件连线表（清单面板的只读视图）。
+std::vector<editor::InteractionPanel::Wire> EditorApp::interactionWires() {
+    std::vector<editor::InteractionPanel::Wire> out;
+    ensureInteractionAttached();
+    if (!m_ia.ready()) return out;
+    const auto& lt = m_ia.linkTables();
+
+    // 事件名 → 收发两端。按名字排序，顺序固定（判据 / 截图都要确定性）。
+    std::map<std::string, editor::InteractionPanel::Wire> byName;
+    for (const auto& kv : lt.emitters) {
+        editor::InteractionPanel::Wire& w = byName[kv.first];
+        w.event = kv.first;
+        w.emitters.push_back(kv.second);
+    }
+    for (const auto& kv : lt.listeners) {
+        editor::InteractionPanel::Wire& w = byName[kv.first];
+        w.event = kv.first;
+        w.listeners.push_back(kv.second);
+    }
+    for (auto& kv : byName) {
+        // ⚠ 悬空 = 只有一端。**两端都没有**的事件名根本不会进这张表。
+        kv.second.orphan = kv.second.emitters.empty() || kv.second.listeners.empty();
+        out.push_back(std::move(kv.second));
+    }
+    return out;
+}
+
+// 行为树资产的存 / 取（`assets/<rel>`）。
+//
+// ⚠ 写盘失败要**报出来**：`ofstream` 打开失败时 `is_open()` 是唯一线索
+//   （与 `navGridIo` 同一条纪律）。
+// ⚠ 读失败时**不改 tree**：把半截内容写进去等于让作者丢掉正在编辑的树。
+std::string EditorApp::behaviorTreeIo(bool save, const std::string& rel, ai::BtTree& tree) {
+    const std::string full = assets::resolveAssetPath(rel);
+    if (!save) {
+        std::ifstream in(full, std::ios::binary);
+        if (!in.is_open()) {
+            char buf[300];
+            std::snprintf(buf, sizeof(buf), "AI-IO load=0 reason=open-failed path=%s",
+                          full.c_str());
+            return std::string(buf);
+        }
+        std::string text((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+        ai::BtTree parsed;
+        if (!ai::btFromJson(text, parsed)) {
+            char buf[300];
+            std::snprintf(buf, sizeof(buf), "AI-IO load=0 reason=parse-failed path=%s",
+                          full.c_str());
+            return std::string(buf);
+        }
+        tree = std::move(parsed);
+        char buf[300];
+        std::snprintf(buf, sizeof(buf), "AI-IO load=1 nodes=%zu path=%s", tree.nodes.size(),
+                      full.c_str());
+        return std::string(buf);
+    }
+
+    std::ofstream out(full, std::ios::binary);
+    if (!out.is_open()) {
+        char buf[300];
+        std::snprintf(buf, sizeof(buf), "AI-IO save=0 reason=open-failed path=%s",
+                      full.c_str());
+        return std::string(buf);
+    }
+    out << ai::btToJson(tree);
+    char buf[300];
+    std::snprintf(buf, sizeof(buf), "AI-IO save=1 nodes=%zu path=%s", tree.nodes.size(),
+                  full.c_str());
+    return std::string(buf);
+}
+
+// 给实体挂行为树组件（已有则只改路径）。返回一行 `AI-ATTACH …`。
+std::string EditorApp::attachBehaviorTree(scene::Scene& sc, ecs::Entity e,
+                                          const std::string& rel) {
+    if (!e.valid()) return "AI-ATTACH ok=0 reason=invalid-entity";
+    ecs::BehaviorTreeComponent* c = sc.world().get<ecs::BehaviorTreeComponent>(e);
+    if (!c) {
+        ecs::BehaviorTreeComponent fresh;
+        fresh.treePath = rel;
+        sc.world().add<ecs::BehaviorTreeComponent>(e, fresh);
+    } else {
+        c->treePath = rel;
+    }
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "AI-ATTACH ok=1 entity=%u tree=%s",
+                  static_cast<unsigned>(e.id), rel.c_str());
+    return std::string(buf);
 }
 
 // 网格资产存/取（`assets/<rel>`）。
@@ -1442,6 +1607,17 @@ EditorApp::~EditorApp() {
     }
 }
 
+// P4：AgentCommands / 材质面板通过这两个 public 方法把当前图送进 GPU。
+// renderer() 在基类里是 protected，只有本类能转发。
+std::uint32_t EditorApp::applyActiveMaterialGraph(
+    const materialgraph::MaterialGraph& graph, std::uint32_t mask) {
+    return renderer().setActiveGraphProgram(graph, mask);
+}
+
+void EditorApp::clearActiveMaterialGraph() {
+    renderer().clearActiveGraphProgram();
+}
+
 scene::Scene& EditorApp::activeScene() {
     if (m_ctx) return m_ctx->activeScene();
     // onInit 之前的兜底（理论上不会走到）
@@ -1616,6 +1792,14 @@ void EditorApp::onInit() {
     assets::AssetManager& am = assets();
 
     m_ctx = std::make_unique<EditorContext>(am);
+    // P4：把材质图 → GPU 活动程序的上传能力注入 Context。
+    // 面板/命令只认 Context，不反向依赖 Renderer。
+    m_ctx->setMaterialGraphApplyHook(
+        [this](const materialgraph::MaterialGraph& g) -> std::uint32_t {
+            return applyActiveMaterialGraph(g, 0);
+        });
+    m_ctx->setMaterialGraphClearHook(
+        [this]() { clearActiveMaterialGraph(); });
     // Engine 面板默认收起；自动化按需打开（MYVK_ENGINE_PANEL=1）：
     // 面板里的 View mode（R0-2）/ MSAA 下拉是"控件存在性"验证的对象
     // （VM-COMBO 标签）。不能用 automationRun() 一刀切 —— 面板里的
@@ -1704,6 +1888,61 @@ void EditorApp::onInit() {
         };
         svc.act.axis = [this](const std::string& a) {
             return m_ctx->inputMap().axis(a);
+        };
+
+        // ---- P0-5：编辑器 Play 补齐的脚本能力 ----
+        //
+        // 这四件以前**只有运行时装**（编辑器里脚本调它们直接报
+        // "not available in this host"），而"在编辑器里做游戏"这条迭代回路
+        // 缺的就是这一段。实现全部走**引擎侧同一份**（不是抄一份）：
+        //   · `playSequence` / `showDialogue` → 引擎的两个"函数内静态单例"，
+        //     编辑器本来就 tick 过场系统；对话是这一轮才补上 tick 的
+        //     （过场的 `kind=Line` 早就在 cue 对话，却没人推进它）。
+        //   · `playAnim` / `spawn` → `animation::playAnimOnEntity` /
+        //     `scene::spawnModelEntity`（从 RuntimeApp 提到引擎，日志前缀
+        //     换成 EDITOR-）。
+        //
+        // ⚠ 仍然**不装**的两件（保持明确报错，并在能力矩阵里登记为有意缺口）：
+        //   · `loadScene` —— 编辑器 Play 换场景要同时处理编辑场景 / undo 栈 /
+        //     面板状态，这一轮不做；装了半套比不装更糟。
+        //   · `openUI` —— 编辑器视口没有 Game UI 画布 / 绑定 / 输入那套。
+        svc.act.syncBodyFromScene = [this](ecs::Entity e) {
+            return syncBodyFromScene(e);
+        };
+        svc.act.playSequence = [this](const std::string& path) {
+            return sequence::activeSequencerSystem().cue(m_ctx->runtimeScene(),
+                                                         path);
+        };
+        svc.act.playAnim = [this](ecs::Entity e, const std::string& clip) {
+            return animation::playAnimOnEntity(m_ctx->runtimeScene(), e, clip,
+                                               "EDITOR");
+        };
+        svc.act.spawn = [this](const std::string& path, glm::vec3 pos) {
+            return scene::spawnModelEntity(m_ctx->runtimeScene(), m_ctx->assets(),
+                                           path, pos, "EDITOR");
+        };
+        svc.act.showDialogue = [this](const std::string& id) {
+            // 宿主取"第一个带角色控制器的实体"，与 `svc.act.player` 同一个
+            // 结构判据（对话本身不依赖宿主，host 无效一样能读）。
+            ecs::Entity host{};
+            m_ctx->runtimeScene().world().each<ecs::CharacterControllerComponent>(
+                [&](ecs::Entity e, ecs::CharacterControllerComponent&) {
+                    if (!host.valid()) host = e;
+                });
+            const bool ok = dialogue::activeDialogueSystem().cue(
+                m_ctx->runtimeScene(), host, id);
+            // ⚠ 诚实记账：对话逻辑会推进、语音会播，但编辑器视口**没有字幕
+            //   画布**（字幕是 Game.exe 的 `SubtitleBox`）。不说的话，
+            //   "我开了对话怎么什么都没看见"会变成一次排查。
+            static bool warned = false;
+            if (ok && !warned) {
+                warned = true;
+                VK_LOG_WARN("EDITOR-DLG-NOSUBTITLE id=%s（对话逻辑会推进、"
+                            "语音会播，但编辑器视口不画字幕 —— 字幕只在 "
+                            "Game.exe 里画）",
+                            id.c_str());
+            }
+            return ok;
         };
 
         // ---- 关节（J5-4）----
@@ -1938,15 +2177,20 @@ void EditorApp::onInit() {
 
         // ---- C7：对话的条件分支也要读同一张旗标表 ----
         //
-        // ⚠ 编辑器里 `DialogueSystem` **根本不 tick**（见 InspectorPanel 里
-        //   那句注释），所以这几行今天没有消费者 —— 但必须装：一旦有人给
-        //   编辑器加对话预览，缺了它就是"条件永远走 else"，而且一行错都没有。
-        //   代价只有一次装配。
+        // P0-5 之前编辑器里 `DialogueSystem` **根本不 tick**，所以这几行没有
+        // 消费者；现在 Play 里会 tick（过场的 `kind=Line` 早就在 cue 对话，
+        // 却没人推进它 —— 对话会永远停在第一句，而日志一行都没有）。
         dialogue::activeDialogueSystem().setFlagStore(
             [this](const std::string& n) { return m_flags.get(n); },
             [this](const std::string& n, double v) {
                 m_flags.set(n, v, "dialogue");
             });
+        // 语音钩子（D1）：与 RuntimeApp 同一套窄动作（`playVoice` /
+        // `voicePlaying`）。编辑器与运行时各持一份 `m_audio`，所以钩子不能
+        // 装进引擎里。⚠ 没装的话对话不设门（照常推进），只是没有语音。
+        dialogue::activeDialogueSystem().setVoiceHooks(
+            {[this](const std::string& p) { return m_audio.playVoice(p); },
+             [this] { return m_audio.voicePlaying(); }});
 
         // ---- P1-4：特效五件 ----
         //
@@ -2036,6 +2280,102 @@ void EditorApp::onInit() {
             return rt.lastDotCount();
         };
 
+        // ---- 阵营五件（P0-1，2026-12-14）----
+        //
+        // ⚠ 编辑器里也必须接（与卡牌两件同一条纪律）：不接的话脚本会走进
+        //   "is not available in this host" 那条报错分支，而症状是"编辑器
+        //   Play 里阵营永远是 0、Game.exe 里正常" —— 两端行为分叉。
+        svc.act.getTeam = [this](ecs::Entity e) { return gp().teamOf(e, 0); };
+        svc.act.setTeam = [this](ecs::Entity e, int team) -> bool {
+            scene::GameplayRuntime& rt = gp();
+            if (!rt.scene()) return false;
+            ecs::GameplayComponent* c =
+                rt.scene()->world().get<ecs::GameplayComponent>(e);
+            // 没有玩法组件 → 什么都不做（不凭空 add 一个不完整的玩法单位）。
+            if (!c) return false;
+            c->team = team;
+            return true;
+        };
+        svc.act.isEnemy = [this](ecs::Entity a, ecs::Entity b) {
+            return gp().isEnemyOf(a, b);
+        };
+        svc.act.enemyCount = [this](ecs::Entity e) {
+            return static_cast<int>(gp().enemiesOf(e).size());
+        };
+        svc.act.enemiesOf = [this](ecs::Entity e) {
+            return gp().enemiesOf(e);
+        };
+
+        // ---- 实时五件（P0-3，2026-12-14）----
+        //
+        // ⚠ 编辑器里也必须接（与阵营 / 卡牌同一条纪律）：不接的话脚本会走进
+        //   "is not available in this host" 那条报错分支，而症状是"编辑器
+        //   Play 里技能冷却 / 判定框不生效、Game.exe 里正常" —— 两端分叉。
+        // ⚠ `m_rt` 只在 `tickRealtime` 里 attach 场景，而脚本可能在那之前跑
+        //   （`hitStart` 要在这一帧生效），所以每次调用都重新 attach。
+        svc.act.cooldownStart = [this](ecs::Entity e, const std::string& id, float sec) {
+            m_rt.attach(&m_ctx->activeScene());
+            return m_rt.cooldownStart(e, id, sec);
+        };
+        svc.act.cooldownReady = [this](ecs::Entity e, const std::string& id) {
+            m_rt.attach(&m_ctx->activeScene());
+            return m_rt.cooldownReady(e, id);
+        };
+        svc.act.cooldownLeft = [this](ecs::Entity e, const std::string& id) {
+            m_rt.attach(&m_ctx->activeScene());
+            return m_rt.cooldownLeft(e, id);
+        };
+        svc.act.cooldownTotal = [this](ecs::Entity e, const std::string& id) {
+        m_rt.attach(&m_ctx->activeScene());
+        return m_rt.cooldownTotal(e, id);
+    };
+    svc.act.hitStart = [this](ecs::Entity e, const std::string& id) {
+            m_rt.attach(&m_ctx->activeScene());
+            return m_rt.hitStart(e, id);
+        };
+        svc.act.hitStop = [this](ecs::Entity e, const std::string& id) {
+            m_rt.attach(&m_ctx->activeScene());
+            return m_rt.hitStop(e, id);
+        };
+
+        // ---- 交互四件（P0-4，2026-12-14）----
+        //
+        // ⚠ 编辑器这一侧**必须**接：不接的话脚本在 Play 里会报
+        //   "not available in this host"，而那正是"在编辑器里做游戏"这条
+        //   回路断掉的地方（与 `setFlag` / 特效五件同一条教训）。
+        svc.act.interactState = [this](ecs::Entity e) {
+            m_ia.attach(&m_ctx->activeScene());
+            return m_ia.stateOf(e);
+        };
+        svc.act.setInteractState = [this](ecs::Entity e, const std::string& s) {
+            m_ia.attach(&m_ctx->activeScene());
+            return m_ia.setState(e, s);
+        };
+        svc.act.emitEvent = [this](const std::string& n) {
+            m_ia.attach(&m_ctx->activeScene());
+            m_ia.emit(n);
+            return true;
+        };
+        svc.act.setInteractable = [this](ecs::Entity e, bool on) {
+            m_ia.attach(&m_ctx->activeScene());
+            return m_ia.setEnabled(e, on);
+        };
+
+        // ---- 内建 tween 两件（P1-1，2026-12-14）----
+        //
+        // ⚠ 编辑器这一侧**必须**接（与上面交互四件同一条教训）：不接的话
+        //   脚本在 Play 里会报 "not available in this host"，而门 / 抽屉 /
+        //   升降台这些恰恰是作者在编辑器里摆的。
+        svc.act.tweenEntity = [this](ecs::Entity e, const std::string& channel, glm::vec3 to,
+                                     float sec, const std::string& ease) {
+            m_ia.attach(&m_ctx->activeScene());
+            return m_ia.tweenEntity(e, channel, to, sec, ease);
+        };
+        svc.act.stopTweens = [this](ecs::Entity e) {
+            m_ia.attach(&m_ctx->activeScene());
+            return m_ia.stopTweens(e);
+        };
+
         // ---- 卡牌两件（P3-4）----
         //
         // ⚠ 编辑器里也必须接：不接的话脚本会走进
@@ -2050,7 +2390,7 @@ void EditorApp::onInit() {
             scene::GameplayRuntime& rt = gp();
             if (!rt.ready() || !rt.deck(e)) return 0.0f;
             rt.clearCardFxEvents();
-            const ecs::Entity target = rt.firstOtherGameplayEntity(e);
+            const ecs::Entity target = rt.firstEnemyOf(e);
             rt.castCard(e, idx, target);
             const std::vector<scene::CardFxEvent> evs = rt.takeCardFxEvents();
             VK_LOG_INFO("ED-CARD-FX events=%d (editor play has no HUD layer, "
@@ -2112,6 +2452,12 @@ void EditorApp::onInit() {
         svc.act.tableRows = [](const std::string& name) {
             return project::tableRows(name);
         };
+
+        // ---- P0-5 能力矩阵 ----
+        // ⚠ 必须在 `std::move(svc)` **之前**打（move 之后是空壳，矩阵会全 0）。
+        if (std::getenv("MYVK_HOSTCAPS") != nullptr) {
+            vks::logHostCaps(vks::hostFromServices(svc), "editor");
+        }
 
         m_scriptRuntime->setServices(std::move(svc));
 
@@ -2203,6 +2549,16 @@ void EditorApp::onInit() {
     // C8：导航面板。它**不** attach 场景 —— 场景每帧由
     // `panelDrawNavigation` 现传（Play 期间要换成运行态副本）。
     m_navPanel = std::make_unique<editor::NavPanel>();
+    // P0-2：行为树面板。构造无副作用（不读盘），与 NavPanel 同一条。
+    m_aiPanel = std::make_unique<editor::BehaviorTreePanel>();
+    // P1-2：交互清单面板。同样不持有运行时 —— 数据靠回调注入。
+    m_iaPanel = std::make_unique<editor::InteractionPanel>();
+    m_iaPanel->setLinkQuery([this](ecs::Entity e) { return linkIssuesOf(e); });
+    m_iaPanel->setWires([this]() { return interactionWires(); });
+    // Inspector 用**同一个**断链回调 —— 两边红得不一样是最难查的那种错。
+    if (m_inspector) {
+        m_inspector->setLinkQuery([this](ecs::Entity e) { return linkIssuesOf(e); });
+    }
     // 种子先定下来：不设的话是构造默认值，而"默认种子是什么"必须写死
     // （否则不同构建的默认抽牌顺序可能不一样）。
     m_gameplay.setSeed(20261103u);
@@ -2913,6 +3269,10 @@ void EditorApp::onInit() {
 
     // 只编译、不执行：让 Scripts 面板能立刻报出脚本的语法/类型错误
     preloadScripts();
+    // P0-2：行为树资产。⚠ 只在开局读一次，**不**跟 `preloadScripts` 的
+    //   0.5 秒节流 —— `.vbt` 没有热重载链（改完要重开或重新 Load），
+    //   每半秒扫一遍磁盘只是白读。
+    preloadBehaviorTrees();
 
     // ---- 音频（G14-7/8）----
     //
@@ -2976,6 +3336,17 @@ bool skyEnvOverridePresent() {
         "MYVK_SKY_PRESET",  "MYVK_SKY_ZENITH",   "MYVK_SKY_HORIZON",
         "MYVK_SKY_GROUND",  "MYVK_SKY_CLOUD",    "MYVK_SKY_CLOUD_SCALE",
         "MYVK_SKY_CLOUD_COLOR", "MYVK_SKY_STAR", "MYVK_SKY_SUN",
+        // 2026-12-11：昼夜循环也是"环境变量要赢"的一种，而且比上面那些
+        // 更必须 —— 开了它之后场景里那份静态天色**每帧**都会被推回来，
+        // 与 Renderer::tickTimeOfDay 算出的时刻天色互相覆盖：结果是
+        // m_skyParams 每帧都变脏，IBL 每 6 帧白重烘一次（`dayLength=0`
+        // 停在某个时刻时天空根本没动，纯属浪费）。
+        //
+        // ⚠ 只加 CYCLE，**不加** MYVK_SKY_ATMO / MYVK_SKY_TOD：
+        //   · ATMO 是叠加在场景天色之上的（effectiveSkyParams），不冲突；
+        //   · TOD 不开 CYCLE 时 tickTimeOfDay 直接 return，加进来会让
+        //     场景天色被无故跳过。
+        "MYVK_SKY_CYCLE",
     };
     for (const char* n : kNames) {
         const char* v = std::getenv(n);
@@ -3307,6 +3678,11 @@ void EditorApp::onUpdate(float dt) {    if (m_ctx->quitRequested()) {
                             m_flags.size());
                 m_flags.clear();
             }
+            // ---- P0-5：新一局 = 过场 / 对话的运行态也归零 ----
+            // 与 RuntimeApp 换场景时同一对调用。不清的话上一段 Play 的
+            // 播放头 / 对话玩家会带进新一段（"一开播就停在半句台词上"）。
+            sequence::activeSequencerSystem().resetRuntime(m_ctx->runtimeScene());
+            dialogue::activeDialogueSystem().resetRuntime(m_ctx->runtimeScene());
         }
         m_scriptTableDropped = false;   // 下一段非运行态要重新丢一次
         // ---- 实体 TRS 轨道（C5）：本段 Play 的第一帧对齐一次 ----
@@ -3324,6 +3700,13 @@ void EditorApp::onUpdate(float dt) {    if (m_ctx->quitRequested()) {
         }
         m_ctx->advancePlayTime(simDt);
         runRuntimeScripts(simDt);
+        // ---- 行为树（P0-2）----
+        // ⚠ 必须排在 `m_nav.tick` **之前**：行为树这一帧设的 `goal` 要被
+        //   同一帧的 nav 推进。排在之后 = 代理永远晚一帧，追玩家时看得出
+        //   "跟着影子走"。
+        // ⚠ 只在 Play 里 tick：编辑态推进行为树会改编辑场景的 Transform
+        //   并进 undo 栈（与 `m_nav` 同一条理由）。
+        tickAi(simDt);
         // ---- 导航（C8）----
         // 排在脚本**之后**：本帧 `navGoto` 记下的目标当场求路，代理不会
         //   白等一帧；排在物理之前：无胶囊的代理写的是 `TransformComponent`，
@@ -3381,6 +3764,15 @@ void EditorApp::onUpdate(float dt) {    if (m_ctx->quitRequested()) {
             if (seq.hasPose())
                 sequence::applyPoseToSceneCamera(m_ctx->activeScene(), seq.pose());
         }
+        // ---- 对话 / 字幕（C2，P0-5 补上）----
+        //
+        // ⚠ 排在过场**之后**：`kind=Line` 的事件是在 `seq.tick` 里 `cue()`
+        // 出来的，排在它前面这一帧的对话就要等到下一帧才起步（起播晚一帧
+        // 在过场里是很明显的"嘴型对不上"）—— 与 RuntimeApp 同一位置。
+        //
+        // ⚠ 编辑器**不画字幕**（视口没有 Game UI 画布），但逻辑必须推进：
+        // 以前没人 tick，过场 cue 出来的对话会永远停在第一句，而日志干净。
+        dialogue::activeDialogueSystem().tick(m_ctx->activeScene(), simDt);
         // ---- R7-1 物理 ----
         // 世界在进入 Play 的第一帧建一次（`!m_physics` 就是"还没建"），
         // 之后每帧推进 + 把解算结果写回运行态 TransformComponent。
@@ -3392,9 +3784,19 @@ void EditorApp::onUpdate(float dt) {    if (m_ctx->quitRequested()) {
         //     位置，否则相机会卡在"已经移走了的箱子"里。
         if (!m_physics) buildPhysicsWorld();
         stepPhysics(simDt);
+        // ---- 实时玩法（P0-3）----
+        // ⚠ 排在**物理之后**：判定框要用写回之后的最终位置。
+        // ⚠ 排在**脚本之后**（`runRuntimeScripts` 在本块很前面）：脚本调的
+        //   `hitStart` 要在这一帧就生效。
+        // ⚠ 只在 Play 里 tick：编辑态推进冷却 / 判定框会**改编辑场景的血量**
+        //   并进 undo 栈（与 `m_nav` / `tickAi` 同一条理由）。
+        tickRealtime(simDt);
         // 碰撞必须在脚本**之后**：脚本负责让物体动，碰撞负责不让它们穿过去。
         // 反过来（先碰撞后脚本）等于每一帧结束时都留一次穿透。
         runCollision(simDt);
+        // ---- 交互（P0-4）----
+        // 排在碰撞之后：角色这一帧的最终位置已经写回，占用差分要用它。
+        tickInteraction(simDt);
     } else {
         // 回到编辑态/暂停态就把帧计数归零，这样每次重新 Run
         // 都会重新打一条脚本执行汇总
@@ -3427,6 +3829,13 @@ void EditorApp::onUpdate(float dt) {    if (m_ctx->quitRequested()) {
         if (!m_ctx->usingRuntime()) {
             destroyPhysicsWorld();
             m_physicsFrames = 0;
+            // P0-3：真正 Stop 才清判定框运行态（激活时刻 / 去重表）。
+            // ⚠ Pause 走的是同一个 else 分支，但暂停后恢复必须接着跑 ——
+            //   所以判据是 `usingRuntime()` 而不是 `isPlaying()`。
+            m_rt.reset();
+            // P0-4：真正 Stop 才清交互运行态（占用表 / 事件队列 / 告警去重）。
+            // ⚠ **不清组件里的状态与规则** —— 那是内容与这一局的进度。
+            m_ia.reset();
             // C5：真正 Stop 才允许下一段 Play 重新对齐轨道的播放头。
             m_clipPlaySynced = false;
             // 停止后四态动画的游标一并丢掉：下一次 Play 从头起算
@@ -4371,6 +4780,8 @@ void applyPlayCameraPose(scene::Camera& cam, const scene::CameraPose& p) {
 } // namespace
 
 void EditorApp::runPlayers(float dt) {
+    // 进程内只打一次"角色被挡"的锚点日志（避免每帧刷屏）。
+    static bool s_collBlockLogged = false;
     scene::Scene& sc = m_ctx->runtimeScene();
     ecs::World& w = sc.world();
 
@@ -4473,6 +4884,28 @@ void EditorApp::runPlayers(float dt) {
                                                       : static_cast<float>(rawDy);
             pc->yaw += dx * pc->lookSpeed;
             pc->pitch -= dy * pc->lookSpeed;
+
+            // ---- 第三人称：滚轮调相机远近（2026-11-25）----
+            // 只在"已接管鼠标"且确实是第三人称时生效：第一人称没有弹簧臂，
+            // 改一个用不上的数只会让下次按 V 切回来时镜头突然跳一下。
+            // ⚠ 必须读 raw 版：捕获态下 g_uiMouse=true，scrollDelta() 恒 0
+            //   （滚轮事件其实已经进了 g_scrollDelta，只是被门控吞了）。
+            if (pc->mode == ecs::PlayerMode::ThirdPerson) {
+                const double wheel = core::Input::scrollDeltaRaw();
+                if (wheel != 0.0) {
+                    constexpr float kDollyPerNotch = 0.4f;
+                    // 下限与下面相机段的 kArmMin 同值（0.60 m）；上限 12 m
+                    // 再远角色就只剩一个像素，弹簧臂的球扫掠也白付。
+                    constexpr float kMinArm = 0.60f;
+                    constexpr float kMaxArm = 12.0f;
+                    pc->camDistance = glm::clamp(
+                        pc->camDistance -
+                            static_cast<float>(wheel) * kDollyPerNotch,
+                        kMinArm, kMaxArm);
+                    VK_LOG_INFO("PLAYER-WHEEL dist=%.2f scroll=%.1f",
+                                static_cast<double>(pc->camDistance), wheel);
+                }
+            }
         }
         // 俯仰范围与运行时**同一口径**（见 scene/LookLimits.h 的单一来源）：
         // pc->pitch 是**视线仰角**（正 = 抬头），所以"仰 55° / 俯 70°"在这里是
@@ -4517,8 +4950,42 @@ void EditorApp::runPlayers(float dt) {
 
         if (moving) {
             const glm::vec2 dir2 = glm::normalize(wish);
-            tc->position +=
+            const glm::vec3 wishDelta =
                 (fwdH * dir2.x + rightH * dir2.y) * (speed * dt);
+
+            // ---- 水平碰撞（2026-12-04）：角色不再穿过场景物体 ----
+            // 编辑器 Play 的手写移动以前直接改 Transform，不查任何碰撞，
+            // 于是"游戏里角色穿过桌子/墙"在 Play 里也能复现。这里只在
+            // **水平**方向补一道胶囊扫掠：m_physics 在进入 Play 时由
+            // buildPhysicsWorld 建好，2026-12-04 起它也收了"只有
+            // CollisionComponent 的静态碰撞体"（见 ScenePhysics.cpp），
+            // 正好就是编辑器「Add Collision Body」加出来的那些。
+            // ⚠ 只取扫掠结果的 xy：z 仍由下面那套手写重力/贴地负责，
+            //   避免两套竖直逻辑打架（也保住跳跃抛物线手感不变）。
+            // ⚠ 忽略玩家自己的代理体（若以后补了）——这里 ignore 用
+            //   kInvalidBody，Play 玩家本来就没进物理世界。
+            float rad = 0.35f, hh = 0.55f;
+            if (const auto* cc =
+                    w.get<ecs::CharacterControllerComponent>(e)) {
+                rad = cc->radius;
+                hh = cc->halfHeight;
+            }
+            glm::vec3 dest = tc->position + wishDelta;
+            if (m_physics) {
+                const physics::CapsuleSweep sw = physics::sweepCapsule(
+                    *m_physics, rad, hh, tc->position, wishDelta);
+                dest.x = sw.position.x;
+                dest.y = sw.position.y;
+                if (sw.hit && !s_collBlockLogged) {
+                    s_collBlockLogged = true;   // 进程内只打一次，避免刷屏
+                    VK_LOG_INFO("EDIT-PLAY-COLLIDE blocked at (%.2f,%.2f) "
+                                "dist=%.2f",
+                                static_cast<double>(dest.x),
+                                static_cast<double>(dest.y),
+                                static_cast<double>(sw.moved));
+                }
+            }
+            tc->position = dest;
         }
 
         // ---- 竖直：跳跃 + 重力 + 贴地（2026-10-22）----
@@ -4530,10 +4997,11 @@ void EditorApp::runPlayers(float dt) {
         // `CharacterControllerComponent::jumpSpeed`，于是"编辑器里跳多高"
         // 与"出包后跳多高"不可能漂开。
         //
-        // 为什么不做成"编辑器里也跑 stepCharacter"：那需要给 Play 态建一个
-        // 完整的物理世界 + 运动学代理，而编辑器 Play 的移动本来就是直接改
-        // 变换（不走物理）——半条链接上去只会得到"跳跃被物理推、走路不被
-        // 推"的混合手感，比没有更糟。
+        // 2026-12-04：水平方向现在接了 sweepCapsule（见上面 4561 那段），
+        // 竖直仍走这套手写逻辑 —— 于是"跳跃手感"与运行时逐位一致（同一
+        // kGravity / jumpSpeed），而"走路撞墙"也能挡住。没有改成整段跑
+        // stepCharacter：那需要给 Play 玩家建运动学代理并接管竖直，风险
+        // 是两套重力打架；只接水平是"补上缺失、不动既有手感"的最小改动。
         // 足迹半径取胶囊半径（没有碰撞体组件就用出厂值）。
         float footR = 0.35f;
         if (const auto* cc = w.get<ecs::CharacterControllerComponent>(e))
@@ -5040,6 +5508,10 @@ void EditorApp::buildPhysicsWorld() {
 
     m_physics = std::move(binding.world);
     m_physicsEntityToBody = std::move(binding.entityToBody);
+    // P0-5：新世界 = 新刚体，去重集合必须清空（否则换了场景后同一个实体 id
+    // 不会再打 `PHYS-BODY-SYNC` / `PHYS-STATIC-MOVED`，验收锚点凭空消失）。
+    m_bodySynced.clear();
+    m_bodyStaticWarned.clear();
 
     m_physicsFrames = 0;
     m_physicsLogBudget = 60;
@@ -5141,8 +5613,20 @@ void EditorApp::destroyPhysicsWorld() {
     if (!m_physics) return;
     m_physics.reset();
     m_physicsEntityToBody.clear();
+    m_bodySynced.clear();
+    m_bodyStaticWarned.clear();
     // 面板不该在"世界已经没了"之后继续显示上一帧的步数
     m_ctx->setPhysicsRuntime(editor::PhysicsRuntimeInfo{});
+}
+
+// P0-5：脚本 / 交互 tween 改了实体变换 → 同一帧把刚体摆过去。
+// 与运行时走**同一份** `physics::syncBodyFromScene`（口径：碰撞体的世界
+// 矩阵；运动学体交给 `syncKinematicFromScene`，这里不摆）。
+bool EditorApp::syncBodyFromScene(ecs::Entity e) {
+    if (!m_physics) return false;   // 编辑态 / 场景关了物理：没有刚体可同步
+    return physics::syncBodyFromScene(m_ctx->runtimeScene(), *m_physics,
+                                      m_physicsEntityToBody, e, m_bodySynced,
+                                      m_bodyStaticWarned);
 }
 
 // 动画：直接在**编辑场景**上跑脚本（Play 走 / Pause 冻结 / Stop 恢复快照）
@@ -5155,7 +5639,183 @@ void EditorApp::runAnimScripts(float dt) {
                 m_animFrames);
 }
 
+// ---------------------------------------------------------------- 行为树（P0-2）
+
+void EditorApp::preloadBehaviorTrees() {
+    // 扫**运行态**场景（Play 时行为树作用在运行态副本上）。只读场景里真的
+    // 引用了的树，不把 `ai/` 目录整个扫一遍 —— 后者会让"删掉一棵树"之后
+    // 仍然加载它，症状是"改了行为但没生效"。
+    std::vector<std::string> paths;
+    m_ctx->activeScene().world().each<ecs::BehaviorTreeComponent>(
+        [&](ecs::Entity, ecs::BehaviorTreeComponent& c) {
+            if (c.treePath.empty()) return;
+            if (std::find(paths.begin(), paths.end(), c.treePath) == paths.end())
+                paths.push_back(c.treePath);
+        });
+    std::sort(paths.begin(), paths.end());
+
+    int loaded = 0;
+    int failed = 0;
+    for (const std::string& rel : paths) {
+        if (m_ai.treeLoaded(rel)) {
+            ++loaded;
+            continue;
+        }
+        const std::string resolved = assets::resolveAssetPath(rel);
+        std::ifstream in(resolved, std::ios::binary);
+        if (!in.is_open()) {
+            // ⚠ 读不到要报错：静默忽略的症状是"敌人站着不动，日志一行都没有"。
+            VK_LOG_WARN("EDITOR-AI path=%s resolved=%s status=read-failed", rel.c_str(),
+                        resolved.c_str());
+            ++failed;
+            continue;
+        }
+        std::string text((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+        std::string err;
+        if (m_ai.loadTree(rel, text, &err)) {
+            ++loaded;
+        } else {
+            ++failed;
+            VK_LOG_WARN("EDITOR-AI path=%s status=invalid err=%s", rel.c_str(), err.c_str());
+        }
+    }
+    if (!paths.empty()) {
+        VK_LOG_INFO("EDITOR-AI preload trees=%zu loaded=%d failed=%d", paths.size(), loaded,
+                    failed);
+    }
+}
+
+void EditorApp::tickAi(float dt) {
+    m_ai.setNav(&m_nav);
+    m_ai.setScripts(m_scriptRuntime.get());
+    m_ai.setGameplay(&m_gameplay);
+    m_ai.setRandom(&m_gameplay.streams());
+    m_ai.setPhysics(nullptr);   // 编辑器 Play 的物理世界由 `m_binding` 持有，
+                                // 这里不接 —— 遮挡判定退化为"只看视锥"，
+                                // 面板上会如实显示（不假装有遮挡）。
+    // 编辑器没有渲染帧号字段（`EditorContext` 只管编辑态），自己数一个。
+    // 它只给脚本的 `frame` 变量用，不参与任何确定性判据。
+    ++m_aiFrame;
+    m_ai.tick(m_ctx->activeScene(), dt, m_aiFrame);
+
+    // 遥测：与 `RuntimeApp::tickAi` 同一口径 —— 每帧一行会把日志刷爆，
+    // 只在跨过 1 秒时打一行（没有带行为树的实体就一个字都不打）。
+    // ⚠ 少了这行，`verify_behavior_tree.py` C 组等不到 "AI tick 遥测出现"，
+    //   而行为树其实在跑 —— 判据盯的是"宿主真的把 AI 接上了"，不是"树跑没跑"。
+    //
+    // ⚠ `m_ai.stats()` 是**每帧重置**的，而感知按 `senseInterval`（默认 0.1s）
+    //   节流：60fps 下约 5/6 的帧 `sensed=0`。1 秒打一行、采到的却是任意一帧，
+    //   于是"感知跑没跑 / 看得见吗"变成**掷骰子**。所以同时给一份**窗口累计**
+    //   （win*），判据必须读 win*，读每帧值等于在赌采样点。
+    static float acc = 0.0f;
+    static int wTicks = 0, wSensed = 0, wVisible = 0, wScript = 0;
+    acc += dt;
+    const scene::AiStats& s = m_ai.stats();
+    wTicks += s.ticked;
+    wSensed += s.sensed;
+    wVisible += s.visible;
+    wScript += s.scriptCalls;
+    if (acc >= 1.0f) {
+        acc = 0.0f;
+        if (s.agents > 0) {
+            VK_LOG_INFO("EDITOR-AI tick agents=%d ticked=%d sensed=%d visible=%d "
+                        "scriptCalls=%d navReq=%llu winTicks=%d winSensed=%d "
+                        "winVisible=%d winScriptCalls=%d",
+                        s.agents, s.ticked, s.sensed, s.visible, s.scriptCalls,
+                        static_cast<unsigned long long>(s.navRequests),
+                        wTicks, wSensed, wVisible, wScript);
+        }
+        wTicks = wSensed = wVisible = wScript = 0;
+    }
+}
+
 // ---------------------------------------------------------------- 脚本预编译
+
+void EditorApp::tickRealtime(float dt) {
+    scene::Scene* s = &m_ctx->activeScene();
+    m_rt.attach(s);
+    // 数值与敌我归 `m_gameplay`。⚠ 必须走 `gp()` 而不是直接取成员 ——
+    //   `gp()` 负责 attach 当前场景 + 重建队列；直接取成员的话 `m_gameplay`
+    //   还指着上一个场景（或 nullptr），伤害会打在**另一个场景的同名实体**上，
+    //   而症状是"判定框命中了却报目标没有玩法组件"。
+    m_rt.setGameplay(&gp());
+    m_rt.tick(dt);
+
+    // 遥测：与 `RuntimeApp::tickRealtime` 同一口径（1 秒一行 + 窗口累计）。
+    // ⚠ 少了这行，`verify_realtime.py` 的端到端组等不到"宿主真的把实时层
+    //   接上了"，而判定框其实在跑 —— 判据盯的是接线，不是判定框本身。
+    static float acc = 0.0f;
+    acc += dt;
+    if (acc >= 1.0f) {
+        acc = 0.0f;
+        const scene::RealtimeStats& st = m_rt.stats();
+        if (st.units > 0 || st.winTicks > 1) {
+            VK_LOG_INFO("EDITOR-RT tick units=%d ticked=%d cd=%d hits=%d "
+                        "overlaps=%d noGameplay=%d winTicks=%llu winHits=%llu "
+                        "winOverlaps=%llu winCd=%llu winNoGp=%llu winInvuln=%llu",
+                        st.units, st.ticked, st.cooldownsDone, st.hits,
+                        st.overlaps, st.noGameplay,
+                        static_cast<unsigned long long>(st.winTicks),
+                        static_cast<unsigned long long>(st.winHits),
+                        static_cast<unsigned long long>(st.winOverlaps),
+                        static_cast<unsigned long long>(st.winCooldowns),
+                        static_cast<unsigned long long>(st.winNoGameplay),
+                        static_cast<unsigned long long>(st.winInvuln));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 交互（P0-4）
+
+void EditorApp::tickInteraction(float dt) {
+    m_ia.attach(&m_ctx->activeScene());
+    m_ia.setGameplay(&gp());
+    m_ia.setScripts(m_scriptRuntime.get());
+    m_ia.setFlagSink([this](const std::string& n) { return m_flags.get(n); },
+                     [this](const std::string& n, double v) {
+                         m_flags.set(n, v, "interaction");
+                         return true;
+                     });
+    // 玩家：与 `svc.act.player` 同一个结构判据（场景里第一个带角色控制器的
+    // 实体）—— 编辑器没有 PlayerController，但交互必须认得"谁在门前"。
+    m_ia.setPlayerSink([this]() -> ecs::Entity {
+        ecs::Entity found{};
+        m_ctx->runtimeScene().world().each<ecs::CharacterControllerComponent>(
+            [&](ecs::Entity e, ecs::CharacterControllerComponent&) {
+                if (!found.valid()) found = e;
+            });
+        return found;
+    });
+    m_ia.setInputSink([this](const std::string& a) {
+        return m_ctx->inputMap().wasPressed(a);
+    });
+    // P0-5：tween 写完局部变换后同一帧把刚体摆过去（与脚本的
+    // `act.syncBodyFromScene` 是**同一个**实现，不是第二份）。
+    m_ia.setBodySink([this](ecs::Entity e) { return syncBodyFromScene(e); });
+    m_ia.setPromptSink([this](ecs::Entity e, const std::string& key) {
+        static std::string lastKey;
+        static unsigned lastId = 0xFFFFFFFFu;
+        if (key == lastKey && e.id == lastId) return;
+        lastKey = key;
+        lastId = e.id;
+        VK_LOG_INFO("EDITOR-IA-PROMPT entity=%u key=%s", static_cast<unsigned>(e.id),
+                    key.c_str());
+    });
+    m_ia.tick(dt);
+
+    // 遥测：与 `tickRealtime` 同一口径（1 秒一行 + 窗口累计）。
+    // ⚠ 少了这行，端到端验证等不到"宿主真的把交互层接上了"，而交互其实在跑。
+    static float acc = 0.0f;
+    acc += dt;
+    if (acc >= 1.0f) {
+        acc = 0.0f;
+        const scene::InteractionStats& st = m_ia.stats();
+        if (st.units > 0 || st.winTicks > 1) {
+            VK_LOG_INFO("EDITOR-IA %s", m_ia.stateLine().c_str());
+        }
+    }
+}
 
 void EditorApp::preloadScripts() {
     // 收集编辑态场景里引用到的脚本路径
@@ -5605,6 +6265,7 @@ void EditorApp::reloadAssets() {
     // AssetManager.h）：没有"整表重扫"这件事可做。真正需要的是**脚本**
     // 重编译，那由 EditorApp::preloadScripts 每帧节流做。
     preloadScripts();
+    preloadBehaviorTrees();
     m_ctx->notify(TR("Assets reloaded (scripts recompiled)"));
     VK_LOG_INFO("ASSETS-RELOAD requested (scripts recompiled)");
 }
@@ -6077,6 +6738,8 @@ void EditorApp::handleShortcuts() {
         if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) m_ctx->redo();
         // Ctrl+D = 复制选中项（UE5 也是这个键）
         if (ImGui::IsKeyPressed(ImGuiKey_D, false)) m_hierarchy->duplicateSelection();
+        // Ctrl+J = 合并多选物体（Blender 的 Join，一次撤销全回滚）
+        if (ImGui::IsKeyPressed(ImGuiKey_J, false)) m_hierarchy->joinSelection();
         // Ctrl+N = 新建空场景
         if (ImGui::IsKeyPressed(ImGuiKey_N, false)) m_toolbar->newScene();
         // Ctrl+Shift+R = 立刻扫一遍 .spv（等价于 Build ▸ Reload Shaders）
@@ -11005,6 +11668,23 @@ void EditorApp::registerConsoleCommands() {
     // ⚠ 每条命令都走面板上的**同一个**方法（`NavPanel::bakeInto` /
     //   `pathTest` / `attachAgent`）：按钮与命令分叉过一次，结果是"能点不能
     //   脚本化"，自动化一条都验不到。
+    // ---- P1-2 交互清单（与面板**同一条路**：`listLine` / `wiresLine`）----
+    con->addCommand("interaction.list",
+        "interaction.list  interactable count / rules / dead rules / broken links",
+        [this](const std::vector<std::string>&) -> std::string {
+            if (!m_iaPanel) return "interaction panel not ready";
+            const std::string s = m_iaPanel->listLine(m_ctx->activeScene());
+            VK_LOG_INFO("%s", s.c_str());
+            return s;
+        });
+    con->addCommand("interaction.wires",
+        "interaction.wires  who emits / listens for each event (read-only)",
+        [this](const std::vector<std::string>&) -> std::string {
+            if (!m_iaPanel) return "interaction panel not ready";
+            const std::string s = m_iaPanel->wiresLine();
+            VK_LOG_INFO("%s", s.c_str());
+            return s;
+        });
     con->addCommand("nav.bake", "nav.bake  bake a nav grid from the current scene's physics",
         [this](const std::vector<std::string>&) -> std::string {
             if (!m_navPanel) return "nav panel not ready";
@@ -12181,6 +12861,15 @@ const std::vector<EditorApp::PrefItem>& EditorApp::prefsTable() {
         {"toolbarHeight", "Toolbar height", "Interface", false, 46.0f, 42.0f,
          84.0f,
          [](EditorApp& a) -> void* { return &a.m_ctx->toolbarHeight(); }},
+        // ---- 框选遮挡（归在 Interface：不新增一页只有一个开关的分类）----
+        // def=1 与 EditorContext::m_boxIncludeOccluded 的构造默认一致 ——
+        // 默认保持引入本功能之前的旧行为（纯屏幕矩形相交，不看深度）。
+        // 视口工具菜单里的那颗勾选框写的是**同一份 bool**，不是第二份状态。
+        {"select.includeOccluded", "Include occluded objects", "Interface",
+         true, 1.0f, 0.0f, 0.0f,
+         [](EditorApp& a) -> void* {
+             return &a.m_ctx->boxIncludeOccludedRef();
+         }},
         // ---- Navigation ----
         {"navSensitivity", "Sensitivity", "Navigation", false, 1.0f,
          EditorContext::kMinSensitivity, EditorContext::kMaxSensitivity,

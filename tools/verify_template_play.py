@@ -10,6 +10,10 @@
       的日志：`lastPicked` 初值 -1、黑板初值 0，所以第一帧必然打一次）
   P4  全程没有运行期脚本错误（`Script runtime error` 零条）
 
+⚠ 2026-11-24 起起始场景从 `template.json.startScene` 读：第一人称模板
+  已经换成材质编辑器小屋，继续写死 `scenes/main.json` 会让这条用例
+  “通过”的却是用户根本不会看到的旧场景。第三人称仍读 main.json。
+
 ⚠ 这个脚本**不验证"创建流程"**（那是 verify_launcher_create.py /
   verify_launcher_project.py 的事），所以用 `kit.make_project` 直接铺一个
   工程——如果这里也走向导，一个失败要排查两件事。
@@ -24,6 +28,7 @@
 """
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -80,9 +85,18 @@ def main():
     substitute(root, name, args.type)
     kit.log("PROBE project=%s type=%s" % (root, args.type))
 
+    # 起始场景由模板清单决定，别再写死 main.json —— 第一人称已经换成小屋。
+    with open(os.path.join(root, "template.json"), encoding="utf-8") as f:
+        tpl_manifest = json.load(f)
+    start_scene = tpl_manifest.get("startScene", "scenes/main.json")
+    if not os.path.isfile(os.path.join(root, "assets", start_scene)):
+        kit.log("结果: FAIL: 模板起始场景不存在: %s" % start_scene)
+        return 1
+    kit.log("PROBE startScene=%s" % start_scene)
+
     env = kit.clean_env({
         "MYVK_ASSET_DIR": os.path.join(root, "assets"),
-        "MYVK_EDITOR_SCENE": "scenes/main.json",
+        "MYVK_EDITOR_SCENE": start_scene,
         "MYVK_LOG_SCRIPT_PRINT": "1",
     })
     proc = subprocess.Popen(

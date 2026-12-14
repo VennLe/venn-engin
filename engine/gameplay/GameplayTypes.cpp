@@ -1,5 +1,7 @@
 #include "gameplay/GameplayTypes.h"
 
+#include "gameplay/Realtime.h"   // P0-3：`realtimeStatus` / `kStatusInvulnerable`
+
 #include <algorithm>
 
 namespace gameplay {
@@ -28,10 +30,16 @@ StatusDef toStatusDef(const StatusState& s) {
     d.dotPerTurn = s.dotPerTurn;
     d.dotAttribute = s.dotAttribute.empty() ? "hp" : s.dotAttribute;
     d.dotElement = s.dotElement;
+    // P0-3：定义侧的两个秒级字段。⚠ `duration` 用 `s.duration`（定义），
+    // 不用 `s.secondsLeft`（进度）—— 拿进度当定义会让"读了 1 秒档的 5 秒
+    // buff"在读档后变成一个 1 秒的 buff。
+    d.duration = s.duration;
+    d.tickInterval = s.tickInterval;
     return d;
 }
 
-StatusState toStatusState(const StatusDef& d, int turnsLeft, int stacks) {
+StatusState toStatusState(const StatusDef& d, int turnsLeft, int stacks,
+                          float secondsLeft, float tickAccum) {
     StatusState s;
     s.id = d.id;
     s.name = d.name.empty() ? d.id : d.name;
@@ -50,6 +58,11 @@ StatusState toStatusState(const StatusDef& d, int turnsLeft, int stacks) {
     s.dotPerTurn = d.dotPerTurn;
     s.dotAttribute = d.dotAttribute.empty() ? "hp" : d.dotAttribute;
     s.dotElement = d.dotElement;
+    s.duration = d.duration;
+    s.tickInterval = d.tickInterval;
+    // 进度侧：调用方给什么就是什么（`toStateList` 从实例上取）。
+    s.secondsLeft = secondsLeft > 0.0f ? secondsLeft : 0.0f;
+    s.tickAccum = tickAccum > 0.0f ? tickAccum : 0.0f;
     return s;
 }
 
@@ -167,6 +180,21 @@ StatusDef presetVulnerable() {
     return d;
 }
 
+// P0-3：无敌帧（实时状态）。
+//
+// ⚠ 它与上面三条**不是一类**：上面三条改属性，这一条只被判定框查询
+//   （`RealtimeRuntime::tick` 查 `stacksOf(target, "invulnerable")`）。
+//   所以它**不挂任何修正器** —— 挂了的话"无敌"还要占一条属性，而属性名
+//   写错就是"无敌不生效"，多一个出错的地方。
+//
+// ⚠ 时长 1 秒是**示例值**：正式内容把数值写进配表，别改这里
+//   （与上面三条同一条纪律）。
+StatusDef presetInvulnerable() {
+    StatusDef d = realtimeStatus(kStatusInvulnerable, 1.0f);
+    d.name = "Invulnerable";
+    return d;
+}
+
 bool statusDefById(const std::string& id, StatusDef& out) {
     if (id == "poison") {
         out = presetPoison();
@@ -178,6 +206,15 @@ bool statusDefById(const std::string& id, StatusDef& out) {
     }
     if (id == "vulnerable" || id == "vuln") {
         out = presetVulnerable();
+        return true;
+    }
+    // P0-3：无敌帧。⚠ 它是**秒级**状态（`duration`），不是回合数 ——
+    //   回合制宿主里它等价于"无敌 1 回合"（`turns = 1`，见
+    //   `realtimeStatus()` 的注释），实时宿主里是"无敌 N 秒"。
+    //   判定框结算时会查这个 id（`RealtimeRuntime::tick`），拼错不会报错，
+    //   只会"无敌帧没生效" —— 所以这里认的别名也写全。
+    if (id == "invulnerable" || id == "invuln") {
+        out = presetInvulnerable();
         return true;
     }
     return false;

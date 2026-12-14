@@ -43,6 +43,10 @@ constexpr int kFormatVersion = kSceneFormatVersion;
 // 基础类型 <-> JSON
 // ============================================================
 
+// "非默认才写"用的比较。与 `nav/NavSerialize.cpp` 里那个同名同义 ——
+// 两处各自一份（那边是自检要单独跑的小翻译单元，这边是场景存盘）。
+inline bool near(float a, float b) { return std::fabs(a - b) < 1e-6f; }
+
 json vec3ToJson(const glm::vec3& v) { return json::array({v.x, v.y, v.z}); }
 json vec4ToJson(const glm::vec4& v) {
     return json::array({v.x, v.y, v.z, v.w});
@@ -192,6 +196,7 @@ json overridesToJson(const assets::Material::Params& p, std::uint32_t bits) {
     if (bits & M::kOvAlphaMode) j["alphaMode"] = alphaModeToStr(p.alphaMode);
     if (bits & M::kOvAlphaCutoff) j["alphaCutoff"] = p.alphaCutoff;
     if (bits & M::kOvDitherAlpha) j["ditherAlpha"] = p.ditherAlpha;
+    if (bits & M::kOvLeafMask) j["leafMask"] = p.leafMask;
     if (bits & M::kOvShadingModel)
         j["shadingModel"] = M::shadingModelName(p.shadingModel);
     if (bits & M::kOvDoubleSided) j["doubleSided"] = p.doubleSided;
@@ -262,6 +267,10 @@ std::uint32_t overridesFromJson(const json& jo, assets::Material::Params& p) {
     if (jo.contains("ditherAlpha")) {
         p.ditherAlpha = jo.value("ditherAlpha", p.ditherAlpha);
         bits |= M::kOvDitherAlpha;
+    }
+    if (jo.contains("leafMask")) {
+        p.leafMask = jo.value("leafMask", p.leafMask);
+        bits |= M::kOvLeafMask;
     }
     if (jo.contains("shadingModel")) {
         // 字符串 → 枚举走 Material 的同名函数：新增着色模型（如 Toon）
@@ -447,6 +456,8 @@ json materialToJson(const assets::Material* mat) {
     j["alphaBlend"] = (mat->alphaMode == assets::Material::AlphaMode::Blend);
     j["alphaCutoff"] = mat->alphaCutoff;
     j["ditherAlpha"] = mat->ditherAlpha;
+    // 叶卡裁切（P2）。缺席 = 老材质 = false = 逐像素不变。
+    j["leafMask"] = mat->leafMask;
     // 着色模型（R4-2 / A1）：写字符串。"default" 不写也能读（见 resolveMaterial），
     // 但显式写出让人一眼看得出这个材质走哪条漫反射路径。
     // 用 Material 的枚举→名字函数，新增模型（Toon）不必再回来改这里 ——
@@ -798,6 +809,8 @@ assets::Material* resolveMaterial(assets::AssetManager& am, const json& jm) {
         }
         mat->alphaCutoff = jm.value("alphaCutoff", 0.5f);
         mat->ditherAlpha = jm.value("ditherAlpha", false);
+        // 叶卡裁切（P2）。缺席 = 老材质 = false。
+        mat->leafMask = jm.value("leafMask", false);
         // 着色模型（R4-2 / A1）。缺席 = 老场景 = Default（逐像素不变）。
         // 走 Material 的字符串→枚举函数：这里曾经是
         // `== "skin" ? Skin : Default`，新增 Toon 时会**静默读丢** ——
@@ -910,8 +923,9 @@ json meshSourceToJson(const assets::Mesh* mesh) {
             j["size"] = s.size;
             // 细分参数：改了图元生成参数的网格，缓存键里带着这组值，
             // 重建时必须原样喂回去（0 = 用生成器默认值）
-            if (s.segments > 0) j["segments"] = s.segments;
-            if (s.rings > 0) j["rings"] = s.rings;
+        if (s.segments > 0) j["segments"] = s.segments;
+        if (s.rings > 0) j["rings"] = s.rings;
+        if (s.seed != 0) j["seed"] = s.seed;
             j["name"] = s.name;
             return j;
         case assets::MeshSource::Kind::OBJ:
@@ -931,6 +945,12 @@ json meshSourceToJson(const assets::Mesh* mesh) {
             j["modelKey"] = s.name;  // FBX 下 MeshSource.name 存模型键
             j["subMeshIndex"] = s.subMeshIndex;
             return j;
+        case assets::MeshSource::Kind::Runtime:
+            // 编辑器就地生成的网格（Ctrl+J 合并等）。没有磁盘来源，
+            // 只有 AssetManager 的缓存键；读回时按它找回同一份网格。
+            j["kind"] = "runtime";
+            j["key"] = s.name;
+            return j;
         default:
             // Unknown：没有来源信息就无法重建，调用方会计入 skipped
             return nullptr;
@@ -942,6 +962,20 @@ assets::Mesh* resolveMesh(assets::AssetManager& am, const json& jm) {
 
     const std::string kind = jm.value("kind", std::string());
 
+    // ---- 编辑器就地生成的网格（Ctrl+J 合并）----
+    // 场景快照 / 撤销 / 同会话存盘都靠这条把 Mesh* 接回来。跨进程重开时
+    // 缓存里没有这份网格（它是会话内资产），会退化成空网格并留一行 WARN
+    // —— 至少不是"什么都不说地丢掉一个物体"。
+    if (kind == "runtime") {
+        const std::string key = jm.value("key", std::string());
+        if (key.empty()) return nullptr;
+        assets::Mesh* m = am.findMesh(key);
+        if (!m)
+            VK_LOG_WARN("SceneSerializer: runtime mesh '%s' is not in this "
+                        "session's cache", key.c_str());
+        return m;
+    }
+
     if (kind == "builtin") {
         const std::string shape = jm.value("shape", std::string("cube"));
         const float size = jm.value("size", 1.0f);
@@ -950,6 +984,8 @@ assets::Mesh* resolveMesh(assets::AssetManager& am, const json& jm) {
         // 细分参数：省略时用生成器的默认档（老场景文件里没有这两个字段）
         const int segments = jm.value("segments", 48);
         const int rings = jm.value("rings", 24);
+        // 随机种子（rock）。老场景文件里没有这个字段 → 0 = 生成器默认值。
+        const int seed = jm.value("seed", 0);
         if (shape == "cube") return am.cube(size, name);
         if (shape == "plane") return am.plane(size, name);
         if (shape == "sphere") return am.sphere(size, name, segments, rings);
@@ -959,7 +995,8 @@ assets::Mesh* resolveMesh(assets::AssetManager& am, const json& jm) {
         if (shape == "grass") return am.grass(size, name);
         if (shape == "tree") return am.tree(size, name);
         if (shape == "flower") return am.flower(size, name);
-        if (shape == "rock") return am.rock(size, name);
+        if (shape == "bush") return am.bush(size, name);
+        if (shape == "rock") return am.rock(size, name, seed);
         VK_LOG_WARN("SceneSerializer: unknown builtin shape '%s'", shape.c_str());
         return nullptr;
     }
@@ -2311,6 +2348,16 @@ json gameplayToJson(const ecs::GameplayComponent& g) {
             e["dotAttr"] = s.dotAttribute;
             if (!s.dotElement.empty()) e["dotEl"] = s.dotElement;
         }
+        // 秒级时钟（P0-3）。**四个都存**：
+        //   · `dur` / `tickInt` 是定义（内容）—— 漏掉的话读档后实时宿主不知道
+        //     这个状态按秒算，`tickTime()` 不动它，症状是"读档后 buff 永不消失"；
+        //   · `secLeft` / `tickAcc` 是进度（真值）—— 漏掉的话读档后重新按满
+        //     时长算，症状是"读档后毒又跳满次数"。
+        // ⚠ 非零才写：既有 18 个场景一个秒级状态都没有，逐字节不变。
+        if (s.duration > 0.0f) e["dur"] = s.duration;
+        if (s.tickInterval > 0.0f) e["tickInt"] = s.tickInterval;
+        if (s.secondsLeft > 0.0f) e["secLeft"] = s.secondsLeft;
+        if (s.tickAccum > 0.0f) e["tickAcc"] = s.tickAccum;
         json jm = json::array();
         for (const gameplay::StatusModState& m : s.mods) {
             if (m.attribute.empty()) continue;
@@ -2362,6 +2409,11 @@ bool gameplayFromJson(const json& j, ecs::GameplayComponent& out) {
             s.dotPerTurn = e.value("dot", 0.0f);
             s.dotAttribute = e.value("dotAttr", std::string("hp"));
             s.dotElement = e.value("dotEl", std::string());
+            // 秒级时钟（P0-3）。缺字段 = 0 = 不按秒计时（既有存档逐字节不变）。
+            s.duration = e.value("dur", 0.0f);
+            s.tickInterval = e.value("tickInt", 0.0f);
+            s.secondsLeft = e.value("secLeft", 0.0f);
+            s.tickAccum = e.value("tickAcc", 0.0f);
             if (e.contains("mods") && e["mods"].is_array()) {
                 for (const json& me : e["mods"]) {
                     gameplay::StatusModState m;
@@ -3260,6 +3312,21 @@ bool entityToJsonImpl(const ecs::World& w, ecs::Entity e,
     const auto* matc = w.get<ecs::MaterialComponent>(e);
     je["mesh"] = meshSourceToJson(mc ? mc->mesh : nullptr);
     je["material"] = materialToJson(matc ? matc->material : nullptr);
+    // 材质槽（2026-11-25）：Ctrl+J 把几何拼成一份，但每个来源的面仍按
+    // 索引区间用自己原来的材质。刻意挂在**实体 JSON** 而不是 Runtime
+    // Mesh 上 —— 合并网格是会话内资产，槽表放实体层才能随存盘 / 撤销
+    // 快照独立恢复，跨进程重开时材质也能按 id / 路径重建。
+    if (matc && !matc->slots.empty()) {
+        json arr = json::array();
+        for (const auto& sl : matc->slots) {
+            json js;
+            js["firstIndex"] = sl.firstIndex;
+            js["indexCount"] = sl.indexCount;
+            js["material"] = materialToJson(sl.material);
+            arr.push_back(std::move(js));
+        }
+        je["materialSlots"] = std::move(arr);
+    }
     // 内置图元的生成参数（编辑器可回改，见 ecs::MeshComponent::primitive）
     if (mc) {
         json jp = primitiveParamsToJson(*mc);
@@ -3357,6 +3424,215 @@ bool entityToJsonImpl(const ecs::World& w, ecs::Entity e,
     //   它在 `hasNonMeshContent` 里只是"保险"，理由见那一行注释。
     if (const auto* na = w.get<ecs::NavAgentComponent>(e))
         je["nav"] = nav::navAgentToJson(*na);
+
+    // 行为树（P0-2，2026-12-14）。只写**配置 + 黑板（记忆）**，运行态
+    // （`BtState` / 感知计时 / 叶子私有数据）一律不写 —— 写进去会让
+    // "读档后接着上一次的冷却继续"，而那时的世界已经变了。
+    //
+    // ⚠ **黑板必须写**：AI 的记忆（上次在哪看见玩家）丢了的话，读档后敌人
+    //   立刻失忆，搜索节点会走回一个早已无关的位置。
+    // ⚠ 非默认才写（与 nav 同一条）：挂一个全默认的行为树不许长出多行 diff。
+    if (const auto* bt = w.get<ecs::BehaviorTreeComponent>(e)) {
+        json jb = json::object();
+        jb["tree"] = bt->treePath;
+        if (!near(bt->viewDistance, 12.0f)) jb["viewDist"] = bt->viewDistance;
+        if (!near(bt->viewHalfAngle, 60.0f)) jb["viewHalfAngle"] = bt->viewHalfAngle;
+        if (!near(bt->memorySeconds, 3.0f)) jb["memory"] = bt->memorySeconds;
+        if (!near(bt->proximity, 1.5f)) jb["proximity"] = bt->proximity;
+        if (!near(bt->verticalTolerance, 3.0f)) jb["vertical"] = bt->verticalTolerance;
+        if (!near(bt->senseInterval, 0.1f)) jb["senseInterval"] = bt->senseInterval;
+        if (!bt->enabled) jb["enabled"] = false;
+        // 黑板按 key 字典序输出（`std::map` 天然有序），存档 diff 才稳定。
+        if (!bt->bbNumbers.empty()) jb["bbNum"] = bt->bbNumbers;
+        if (!bt->bbBools.empty()) jb["bbBool"] = bt->bbBools;
+        if (!bt->bbVec3s.empty()) {
+            json arr = json::object();
+            for (const auto& kv : bt->bbVec3s) {
+                json v = json::array();
+                v.push_back(kv.second.x);
+                v.push_back(kv.second.y);
+                v.push_back(kv.second.z);
+                arr[kv.first] = std::move(v);
+            }
+            jb["bbVec3"] = std::move(arr);
+        }
+        if (!bt->bbEntities.empty()) {
+            json arr = json::object();
+            for (const auto& kv : bt->bbEntities) {
+                // 槽位 + 代际都存：只存槽位的话，实体被销毁复用后黑板会
+                // 静默指向别人（与 `ecs::Entity` 的 generation 同一理由）。
+                json v = json::array();
+                v.push_back(kv.second.id);
+                v.push_back(kv.second.generation);
+                arr[kv.first] = std::move(v);
+            }
+            jb["bbEntity"] = std::move(arr);
+        }
+        je["ai"] = std::move(jb);
+    }
+
+    // 实时玩法（P0-3，2026-12-14）：冷却 + 攻击判定框。
+    //
+    // ⚠ 与 ai / nav 不同，这里**挂了组件就写**（哪怕全默认）——
+    //   "这个实体有判定框 / 是受击体"本身就是配置。不写的话读档后受击体
+    //   直接消失，症状是"读档后敌人打不到玩家"，而日志一行错都没有。
+    //   （ai 那边敢"非默认才写"是因为它有一个非空的 `tree` 路径当锚点。）
+    if (const auto* rt = w.get<ecs::RealtimeComponent>(e)) {
+        json jb = json::object();
+        if (!rt->enabled) jb["enabled"] = false;
+        if (!rt->cooldowns.empty()) {
+            json arr = json::array();
+            for (const gameplay::CooldownState& c : rt->cooldowns) {
+                json o = json::object();
+                o["id"] = c.id;
+                // ⚠ `left` 与 `total` **都存**：只存 `left` 的话读档后读条会
+                //   变成 `left/left`（进度条直接满），而 UI 上看不出任何错。
+                o["left"] = c.remaining;
+                o["total"] = c.duration;
+                arr.push_back(std::move(o));
+            }
+            jb["cooldowns"] = std::move(arr);
+        }
+        if (!rt->hitboxes.empty()) {
+            json arr = json::array();
+            for (const gameplay::HitSpec& h : rt->hitboxes) {
+                json o = json::object();
+                o["id"] = h.id;
+                o["shape"] = gameplay::hitShapeName(h.shape);
+                o["radius"] = h.radius;
+                if (h.halfHeight != 0.0f) o["halfHeight"] = h.halfHeight;
+                if (h.offset.x != 0.0f || h.offset.y != 0.0f || h.offset.z != 0.0f) {
+                    json v = json::array();
+                    v.push_back(h.offset.x);
+                    v.push_back(h.offset.y);
+                    v.push_back(h.offset.z);
+                    o["offset"] = std::move(v);
+                }
+                if (!h.tag.empty()) o["tag"] = h.tag;
+                // 伤害规格。`amount` 恒写（0 也是配置），其余非默认才写。
+                o["dmg"] = h.damage.amount;
+                if (h.damage.type != gameplay::DamageType::Physical)
+                    o["type"] = gameplay::damageTypeName(h.damage.type);
+                if (h.damage.armorPen != 0.0f) o["pen"] = h.damage.armorPen;
+                if (h.damage.critChance != 0.0f) o["crit"] = h.damage.critChance;
+                if (h.damage.critMul != 1.5f) o["critMul"] = h.damage.critMul;
+                if (!h.damage.canCrit) o["canCrit"] = false;
+                if (!h.damage.source.empty()) o["source"] = h.damage.source;
+                // 窗口：两个都写。`end=0` 有语义（"不自动结束"），不能省。
+                o["start"] = h.startTime;
+                o["end"] = h.endTime;
+                o["repeat"] = gameplay::hitRepeatName(h.repeat);
+                if (h.repeatInterval != 0.0f) o["interval"] = h.repeatInterval;
+                if (!h.hostileOnly) o["hostile"] = false;
+                if (!h.enabled) o["enabled"] = false;
+                arr.push_back(std::move(o));
+            }
+            jb["hitboxes"] = std::move(arr);
+        }
+        je["realtime"] = std::move(jb);
+    }
+
+    // 受击体（P0-3）。与 `realtime` 同一条理由：挂了就要写。
+    if (const auto* hb = w.get<ecs::HurtboxComponent>(e)) {
+        json jb = json::object();
+        jb["shape"] = gameplay::hitShapeName(hb->shape);
+        jb["radius"] = hb->radius;
+        if (hb->halfHeight != 0.0f) jb["halfHeight"] = hb->halfHeight;
+        if (hb->offset.x != 0.0f || hb->offset.y != 0.0f || hb->offset.z != 0.0f) {
+            json v = json::array();
+            v.push_back(hb->offset.x);
+            v.push_back(hb->offset.y);
+            v.push_back(hb->offset.z);
+            jb["offset"] = std::move(v);
+        }
+        if (!hb->acceptTag.empty()) jb["tag"] = hb->acceptTag;
+        if (!hb->enabled) jb["enabled"] = false;
+        je["hurtbox"] = std::move(jb);
+    }
+
+    // 交互（P0-4，2026-12-14）。与 `realtime` / `hurtbox` 同一条理由：挂了就要写。
+    // ⚠ `state` **必须**写：它是这一局的进度（"这扇门开着"），漏写的话读档后
+    //   门立刻回到默认状态，而日志一行错都没有。
+    if (const auto* ia = w.get<ecs::InteractableComponent>(e)) {
+        json jb = json::object();
+        jb["shape"] = interaction::volumeShapeName(ia->volume.shape);
+        jb["radius"] = ia->volume.radius;
+        if (ia->volume.halfHeight != 0.0f) jb["halfHeight"] = ia->volume.halfHeight;
+        if (ia->volume.offset.x != 0.0f || ia->volume.offset.y != 0.0f ||
+            ia->volume.offset.z != 0.0f) {
+            json v = json::array();
+            v.push_back(ia->volume.offset.x);
+            v.push_back(ia->volume.offset.y);
+            v.push_back(ia->volume.offset.z);
+            jb["offset"] = std::move(v);
+        }
+        if (!ia->volume.enabled) jb["enabled"] = false;
+        if (!ia->promptKey.empty()) jb["prompt"] = ia->promptKey;
+        // 输入动作恒写：`Interact` 是默认值，但"作者特意选了别的动作"与
+        // "没配"在读回来之后必须一致 —— 省略它等于把作者的选择丢掉。
+        jb["input"] = ia->inputAction;
+        if (ia->autoTrigger) jb["auto"] = true;
+        if (ia->cooldown != 0.0f) jb["cooldown"] = ia->cooldown;
+        if (!ia->state.empty()) jb["state"] = ia->state;
+        if (!ia->rules.empty()) {
+            json arr = json::array();
+            for (const interaction::Rule& r : ia->rules) {
+                json o = json::object();
+                o["on"] = interaction::eventKindName(r.on);
+                if (r.on == interaction::EventKind::Event) o["event"] = r.eventName;
+                if (!r.from.empty()) o["from"] = r.from;
+                if (!r.to.empty()) o["to"] = r.to;
+                if (!r.callHook.empty()) o["call"] = r.callHook;
+                if (!r.conditions.empty()) {
+                    json cs = json::array();
+                    for (const interaction::Condition& c : r.conditions) {
+                        json co = json::object();
+                        co["kind"] = interaction::condKindName(c.kind);
+                        co["key"] = c.key;
+                        if (!c.op.empty()) co["op"] = c.op;
+                        co["value"] = c.value;
+                        cs.push_back(std::move(co));
+                    }
+                    o["conditions"] = std::move(cs);
+                }
+                if (!r.actions.empty()) {
+                    json as = json::array();
+                    for (const interaction::Action& a : r.actions) {
+                        json ao = json::object();
+                        ao["kind"] = interaction::actionKindName(a.kind);
+                        switch (a.kind) {
+                            case interaction::ActionKind::Tween:
+                                ao["channel"] = interaction::tweenChannelName(a.channel);
+                                {
+                                    json v = json::array();
+                                    v.push_back(a.to.x);
+                                    v.push_back(a.to.y);
+                                    v.push_back(a.to.z);
+                                    ao["to"] = std::move(v);
+                                }
+                                ao["sec"] = a.seconds;
+                                ao["ease"] = interaction::easeName(a.ease);
+                                break;
+                            case interaction::ActionKind::SetFlag:
+                                ao["key"] = a.key;
+                                ao["value"] = a.value;
+                                break;
+                            case interaction::ActionKind::Emit:
+                            case interaction::ActionKind::Call:
+                                ao["name"] = a.name;
+                                if (!a.target.empty()) ao["target"] = a.target;
+                                break;
+                        }
+                        as.push_back(std::move(ao));
+                    }
+                    o["actions"] = std::move(as);
+                }
+                arr.push_back(std::move(o));
+            }
+            jb["rules"] = std::move(arr);
+        }
+        je["interactable"] = std::move(jb);
+    }
 
     // 动画器（角色链 A1）。挂在同一个模型根实体上，紧跟 skinned 之后。
     // 存盘顺序 = 读档顺序，所以 animatorFromJson 里的 modelFromSource
@@ -3739,7 +4015,7 @@ static const char* const kEntityKeys[] = {
     "name", "guid", "parent", "parentGuid", "children", "visible",
     "castShadow", "locked", "folder",
     // 变换与外观
-    "transform", "mesh", "material", "primitive",
+    "transform", "mesh", "material", "primitive", "materialSlots",
     // 渲染附属
     "terrain", "water", "decal", "probe", "particleEmitter",
     "pointLight", "spotLight", "directionalLight",
@@ -3752,6 +4028,8 @@ static const char* const kEntityKeys[] = {
     "camera", "cameraPath", "sequencer", "dialogue",
     // 玩法
     "gameStart", "player", "playerLimb", "gameplay", "cards", "nav",
+    // P0-2 行为树 / P0-3 实时玩法与受击体 / P0-4 交互
+    "ai", "realtime", "hurtbox", "interactable",
     // 音频 / 脚本 / 预制体
     "audio", "audioListener", "script", "prefab",
 };
@@ -3800,7 +4078,34 @@ bool entityApplyComponentsImpl(Scene& scene, assets::AssetManager& assets,
         if (auto* matc = w.get<ecs::MaterialComponent>(e))
             matc->material = mat;
         else
-            w.add<ecs::MaterialComponent>(e, ecs::MaterialComponent{mat});
+            w.add<ecs::MaterialComponent>(e, ecs::MaterialComponent{mat, {}});
+    }
+
+    // ---- 材质槽（2026-11-25）----
+    // 几何由上面的 resolveMesh 按 runtime 缓存键找回；槽表独立从实体
+    // JSON 还原，逐段走 resolveMaterial（与单材质同一套来源描述）。
+    if (je.contains("materialSlots") && je["materialSlots"].is_array()) {
+        std::vector<ecs::MaterialSlot> slots;
+        slots.reserve(je["materialSlots"].size());
+        for (const auto& js : je["materialSlots"]) {
+            ecs::MaterialSlot sl;
+            sl.firstIndex = js.value("firstIndex", 0u);
+            sl.indexCount = js.value("indexCount", 0u);
+            sl.material = resolveMaterial(
+                assets, js.value("material", json(nullptr)));
+            slots.push_back(sl);
+        }
+        if (auto* matc = w.get<ecs::MaterialComponent>(e)) {
+            matc->slots = std::move(slots);
+        } else {
+            ecs::MaterialComponent fresh;
+            fresh.slots = std::move(slots);
+            w.add<ecs::MaterialComponent>(e, std::move(fresh));
+        }
+    } else if (auto* matc = w.get<ecs::MaterialComponent>(e)) {
+        // 合并**之前**的快照没有这个键。必须清掉旧槽表：否则 Ctrl+Z 撤销
+        // 回单网格状态后，渲染层还会按不存在的索引区间去画 → 越界 / 丢面。
+        matc->slots.clear();
     }
 
     // ---- 蒙皮 / 骨骼动画（A0-2）----
@@ -3864,6 +4169,293 @@ bool entityApplyComponentsImpl(Scene& scene, assets::AssetManager& assets,
         } else {
             VK_LOG_WARN("SCENE-NAV entity=%u ok=0 reason=not-an-object",
                         static_cast<unsigned>(e.id));
+        }
+    }
+
+    // ---- 行为树（P0-2，2026-12-14）----
+    // 缺字段 = 用默认值。⚠ 不是 object 时**不建组件**并打 WARN ——
+    // 静默忽略的症状是"AI 站着不动，日志一行都没有"。
+    if (je.contains("ai")) {
+        if (!je["ai"].is_object()) {
+            VK_LOG_WARN("SCENE-AI entity=%u ok=0 reason=not-an-object",
+                        static_cast<unsigned>(e.id));
+        } else {
+            const json& jb = je["ai"];
+            ecs::BehaviorTreeComponent bt;
+            if (jb.contains("tree") && jb["tree"].is_string())
+                bt.treePath = jb["tree"].get<std::string>();
+            if (jb.contains("viewDist") && jb["viewDist"].is_number())
+                bt.viewDistance = jb["viewDist"].get<float>();
+            if (jb.contains("viewHalfAngle") && jb["viewHalfAngle"].is_number())
+                bt.viewHalfAngle = jb["viewHalfAngle"].get<float>();
+            if (jb.contains("memory") && jb["memory"].is_number())
+                bt.memorySeconds = jb["memory"].get<float>();
+            if (jb.contains("proximity") && jb["proximity"].is_number())
+                bt.proximity = jb["proximity"].get<float>();
+            if (jb.contains("vertical") && jb["vertical"].is_number())
+                bt.verticalTolerance = jb["vertical"].get<float>();
+            if (jb.contains("senseInterval") && jb["senseInterval"].is_number())
+                bt.senseInterval = jb["senseInterval"].get<float>();
+            if (jb.contains("enabled") && jb["enabled"].is_boolean())
+                bt.enabled = jb["enabled"].get<bool>();
+            if (jb.contains("bbNum") && jb["bbNum"].is_object()) {
+                for (auto it = jb["bbNum"].begin(); it != jb["bbNum"].end(); ++it) {
+                    if (it.value().is_number()) bt.bbNumbers[it.key()] = it.value().get<float>();
+                }
+            }
+            if (jb.contains("bbBool") && jb["bbBool"].is_object()) {
+                for (auto it = jb["bbBool"].begin(); it != jb["bbBool"].end(); ++it) {
+                    if (it.value().is_boolean()) bt.bbBools[it.key()] = it.value().get<bool>();
+                }
+            }
+            if (jb.contains("bbVec3") && jb["bbVec3"].is_object()) {
+                for (auto it = jb["bbVec3"].begin(); it != jb["bbVec3"].end(); ++it) {
+                    if (!it.value().is_array() || it.value().size() != 3) continue;
+                    bt.bbVec3s[it.key()] = glm::vec3(it.value()[0].get<float>(),
+                                                    it.value()[1].get<float>(),
+                                                    it.value()[2].get<float>());
+                }
+            }
+            if (jb.contains("bbEntity") && jb["bbEntity"].is_object()) {
+                for (auto it = jb["bbEntity"].begin(); it != jb["bbEntity"].end(); ++it) {
+                    if (!it.value().is_array() || it.value().size() != 2) continue;
+                    ecs::BehaviorTreeComponent::BbEntity be;
+                    be.id = it.value()[0].get<uint32_t>();
+                    be.generation = it.value()[1].get<uint32_t>();
+                    bt.bbEntities[it.key()] = be;
+                }
+            }
+            if (auto* p = w.get<ecs::BehaviorTreeComponent>(e))
+                *p = bt;
+            else
+                w.add<ecs::BehaviorTreeComponent>(e, bt);
+            // ⚠ `%zu` 不被 `VK_LOG_*` 认（MinGW 下报 "unknown conversion type
+            //   character 'z'"），统一用 `%d` + 显式 int 转换。
+            VK_LOG_INFO("SCENE-AI entity=%u tree=%s enabled=%d bb=%d ok=1",
+                        static_cast<unsigned>(e.id), bt.treePath.c_str(),
+                        bt.enabled ? 1 : 0,
+                        static_cast<int>(bt.bbNumbers.size() + bt.bbBools.size() +
+                                         bt.bbVec3s.size() + bt.bbEntities.size()));
+        }
+    }
+
+    // ---- 实时玩法（P0-3，2026-12-14）----
+    // 缺字段 = 用默认值。⚠ 不是 object 时**不建组件**并打 WARN ——
+    // 静默忽略的症状是"技能冷却 / 判定框配了没反应，日志一行都没有"。
+    if (je.contains("realtime")) {
+        if (!je["realtime"].is_object()) {
+            VK_LOG_WARN("SCENE-RT entity=%u ok=0 reason=not-an-object",
+                        static_cast<unsigned>(e.id));
+        } else {
+            const json& jb = je["realtime"];
+            ecs::RealtimeComponent rt;
+            if (jb.contains("enabled") && jb["enabled"].is_boolean())
+                rt.enabled = jb["enabled"].get<bool>();
+            if (jb.contains("cooldowns") && jb["cooldowns"].is_array()) {
+                for (const json& o : jb["cooldowns"]) {
+                    if (!o.is_object() || !o.contains("id") || !o["id"].is_string())
+                        continue;
+                    gameplay::CooldownState c;
+                    c.id = o["id"].get<std::string>();
+                    if (o.contains("left") && o["left"].is_number())
+                        c.remaining = o["left"].get<float>();
+                    if (o.contains("total") && o["total"].is_number())
+                        c.duration = o["total"].get<float>();
+                    rt.cooldowns.push_back(std::move(c));
+                }
+            }
+            if (jb.contains("hitboxes") && jb["hitboxes"].is_array()) {
+                for (const json& o : jb["hitboxes"]) {
+                    if (!o.is_object()) continue;
+                    gameplay::HitSpec h;
+                    if (o.contains("id") && o["id"].is_string()) h.id = o["id"].get<std::string>();
+                    if (o.contains("shape") && o["shape"].is_string())
+                        gameplay::parseHitShape(o["shape"].get<std::string>(), h.shape);
+                    if (o.contains("radius") && o["radius"].is_number())
+                        h.radius = o["radius"].get<float>();
+                    if (o.contains("halfHeight") && o["halfHeight"].is_number())
+                        h.halfHeight = o["halfHeight"].get<float>();
+                    if (o.contains("offset") && o["offset"].is_array() && o["offset"].size() == 3)
+                        h.offset = glm::vec3(o["offset"][0].get<float>(),
+                                             o["offset"][1].get<float>(),
+                                             o["offset"][2].get<float>());
+                    if (o.contains("tag") && o["tag"].is_string())
+                        h.tag = o["tag"].get<std::string>();
+                    if (o.contains("dmg") && o["dmg"].is_number())
+                        h.damage.amount = o["dmg"].get<float>();
+                    if (o.contains("type") && o["type"].is_string())
+                        gameplay::parseDamageType(o["type"].get<std::string>(), h.damage.type);
+                    if (o.contains("pen") && o["pen"].is_number())
+                        h.damage.armorPen = o["pen"].get<float>();
+                    if (o.contains("crit") && o["crit"].is_number())
+                        h.damage.critChance = o["crit"].get<float>();
+                    if (o.contains("critMul") && o["critMul"].is_number())
+                        h.damage.critMul = o["critMul"].get<float>();
+                    if (o.contains("canCrit") && o["canCrit"].is_boolean())
+                        h.damage.canCrit = o["canCrit"].get<bool>();
+                    if (o.contains("source") && o["source"].is_string())
+                        h.damage.source = o["source"].get<std::string>();
+                    if (o.contains("start") && o["start"].is_number())
+                        h.startTime = o["start"].get<float>();
+                    if (o.contains("end") && o["end"].is_number())
+                        h.endTime = o["end"].get<float>();
+                    if (o.contains("repeat") && o["repeat"].is_string())
+                        gameplay::parseHitRepeat(o["repeat"].get<std::string>(), h.repeat);
+                    if (o.contains("interval") && o["interval"].is_number())
+                        h.repeatInterval = o["interval"].get<float>();
+                    if (o.contains("hostile") && o["hostile"].is_boolean())
+                        h.hostileOnly = o["hostile"].get<bool>();
+                    if (o.contains("enabled") && o["enabled"].is_boolean())
+                        h.enabled = o["enabled"].get<bool>();
+                    rt.hitboxes.push_back(std::move(h));
+                }
+            }
+            rt.hitRuntime.resize(rt.hitboxes.size());
+            if (auto* p = w.get<ecs::RealtimeComponent>(e))
+                *p = rt;
+            else
+                w.add<ecs::RealtimeComponent>(e, rt);
+            VK_LOG_INFO("SCENE-RT entity=%u cooldowns=%d hitboxes=%d enabled=%d ok=1",
+                        static_cast<unsigned>(e.id), static_cast<int>(rt.cooldowns.size()),
+                        static_cast<int>(rt.hitboxes.size()), rt.enabled ? 1 : 0);
+        }
+    }
+
+    // ---- 受击体（P0-3）----
+    if (je.contains("hurtbox")) {
+        if (!je["hurtbox"].is_object()) {
+            VK_LOG_WARN("SCENE-HURTBOX entity=%u ok=0 reason=not-an-object",
+                        static_cast<unsigned>(e.id));
+        } else {
+            const json& jb = je["hurtbox"];
+            ecs::HurtboxComponent hb;
+            if (jb.contains("shape") && jb["shape"].is_string())
+                gameplay::parseHitShape(jb["shape"].get<std::string>(), hb.shape);
+            if (jb.contains("radius") && jb["radius"].is_number())
+                hb.radius = jb["radius"].get<float>();
+            if (jb.contains("halfHeight") && jb["halfHeight"].is_number())
+                hb.halfHeight = jb["halfHeight"].get<float>();
+            if (jb.contains("offset") && jb["offset"].is_array() && jb["offset"].size() == 3)
+                hb.offset = glm::vec3(jb["offset"][0].get<float>(),
+                                      jb["offset"][1].get<float>(),
+                                      jb["offset"][2].get<float>());
+            if (jb.contains("tag") && jb["tag"].is_string())
+                hb.acceptTag = jb["tag"].get<std::string>();
+            if (jb.contains("enabled") && jb["enabled"].is_boolean())
+                hb.enabled = jb["enabled"].get<bool>();
+            if (auto* p = w.get<ecs::HurtboxComponent>(e))
+                *p = hb;
+            else
+                w.add<ecs::HurtboxComponent>(e, hb);
+            VK_LOG_INFO("SCENE-HURTBOX entity=%u shape=%s radius=%.3f tag=%s ok=1",
+                        static_cast<unsigned>(e.id), gameplay::hitShapeName(hb.shape),
+                        static_cast<double>(hb.radius), hb.acceptTag.c_str());
+        }
+    }
+
+    // ---- 交互（P0-4，2026-12-14）----
+    // 缺字段 = 用默认值。⚠ 不是 object 时**不建组件**并打 WARN ——
+    // 静默忽略的症状是"交互区配了没反应，日志一行都没有"。
+    // ⚠ 读端认得这个键必须与 `kEntityKeys` 一起登记（漏了只刷
+    //   `SCENE-LOST … reason=reader-ignores`，而"写了没读"是静默丢组件）。
+    if (je.contains("interactable")) {
+        if (!je["interactable"].is_object()) {
+            VK_LOG_WARN("SCENE-INTERACT entity=%u ok=0 reason=not-an-object",
+                        static_cast<unsigned>(e.id));
+        } else {
+            const json& jb = je["interactable"];
+            ecs::InteractableComponent ia;
+            if (jb.contains("shape") && jb["shape"].is_string())
+                interaction::parseVolumeShape(jb["shape"].get<std::string>(), ia.volume.shape);
+            if (jb.contains("radius") && jb["radius"].is_number())
+                ia.volume.radius = jb["radius"].get<float>();
+            if (jb.contains("halfHeight") && jb["halfHeight"].is_number())
+                ia.volume.halfHeight = jb["halfHeight"].get<float>();
+            if (jb.contains("offset") && jb["offset"].is_array() && jb["offset"].size() == 3)
+                ia.volume.offset = glm::vec3(jb["offset"][0].get<float>(),
+                                             jb["offset"][1].get<float>(),
+                                             jb["offset"][2].get<float>());
+            if (jb.contains("enabled") && jb["enabled"].is_boolean())
+                ia.volume.enabled = jb["enabled"].get<bool>();
+            if (jb.contains("prompt") && jb["prompt"].is_string())
+                ia.promptKey = jb["prompt"].get<std::string>();
+            if (jb.contains("input") && jb["input"].is_string())
+                ia.inputAction = jb["input"].get<std::string>();
+            if (jb.contains("auto") && jb["auto"].is_boolean())
+                ia.autoTrigger = jb["auto"].get<bool>();
+            if (jb.contains("cooldown") && jb["cooldown"].is_number())
+                ia.cooldown = jb["cooldown"].get<float>();
+            if (jb.contains("state") && jb["state"].is_string())
+                ia.state = jb["state"].get<std::string>();
+            if (jb.contains("rules") && jb["rules"].is_array()) {
+                for (const json& o : jb["rules"]) {
+                    if (!o.is_object()) continue;
+                    interaction::Rule r;
+                    if (o.contains("on") && o["on"].is_string())
+                        interaction::parseEventKind(o["on"].get<std::string>(), r.on);
+                    if (o.contains("event") && o["event"].is_string())
+                        r.eventName = o["event"].get<std::string>();
+                    if (o.contains("from") && o["from"].is_string())
+                        r.from = o["from"].get<std::string>();
+                    if (o.contains("to") && o["to"].is_string())
+                        r.to = o["to"].get<std::string>();
+                    if (o.contains("call") && o["call"].is_string())
+                        r.callHook = o["call"].get<std::string>();
+                    if (o.contains("conditions") && o["conditions"].is_array()) {
+                        for (const json& co : o["conditions"]) {
+                            if (!co.is_object()) continue;
+                            interaction::Condition c;
+                            if (co.contains("kind") && co["kind"].is_string())
+                                interaction::parseCondKind(co["kind"].get<std::string>(), c.kind);
+                            if (co.contains("key") && co["key"].is_string())
+                                c.key = co["key"].get<std::string>();
+                            if (co.contains("op") && co["op"].is_string())
+                                c.op = co["op"].get<std::string>();
+                            if (co.contains("value") && co["value"].is_number())
+                                c.value = co["value"].get<double>();
+                            r.conditions.push_back(std::move(c));
+                        }
+                    }
+                    if (o.contains("actions") && o["actions"].is_array()) {
+                        for (const json& ao : o["actions"]) {
+                            if (!ao.is_object()) continue;
+                            interaction::Action a;
+                            if (ao.contains("kind") && ao["kind"].is_string())
+                                interaction::parseActionKind(ao["kind"].get<std::string>(), a.kind);
+                            if (ao.contains("channel") && ao["channel"].is_string())
+                                interaction::parseTweenChannel(ao["channel"].get<std::string>(),
+                                                               a.channel);
+                            if (ao.contains("to") && ao["to"].is_array() && ao["to"].size() == 3)
+                                a.to = glm::vec3(ao["to"][0].get<float>(),
+                                                  ao["to"][1].get<float>(),
+                                                  ao["to"][2].get<float>());
+                            if (ao.contains("sec") && ao["sec"].is_number())
+                                a.seconds = ao["sec"].get<float>();
+                            if (ao.contains("ease") && ao["ease"].is_string())
+                                interaction::parseEase(ao["ease"].get<std::string>(), a.ease);
+                            if (ao.contains("key") && ao["key"].is_string())
+                                a.key = ao["key"].get<std::string>();
+                            if (ao.contains("value") && ao["value"].is_number())
+                                a.value = ao["value"].get<double>();
+                            if (ao.contains("name") && ao["name"].is_string())
+                                a.name = ao["name"].get<std::string>();
+                            if (ao.contains("target") && ao["target"].is_string())
+                                a.target = ao["target"].get<std::string>();
+                            r.actions.push_back(std::move(a));
+                        }
+                    }
+                    ia.rules.push_back(std::move(r));
+                }
+            }
+            if (auto* p = w.get<ecs::InteractableComponent>(e))
+                *p = ia;
+            else
+                w.add<ecs::InteractableComponent>(e, ia);
+            VK_LOG_INFO("SCENE-INTERACT entity=%u shape=%s radius=%.3f state=%s rules=%d ok=1",
+                        static_cast<unsigned>(e.id),
+                        interaction::volumeShapeName(ia.volume.shape),
+                        static_cast<double>(ia.volume.radius), ia.state.c_str(),
+                        static_cast<int>(ia.rules.size()));
         }
     }
 

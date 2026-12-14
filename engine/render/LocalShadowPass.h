@@ -32,6 +32,7 @@
 
 #include "ecs/Entity.h"      // MorphSlotFn 的入参，30 行、只依赖 <cstdint>
 #include "render/RenderTypes.h"
+#include "render/ShadowCasterSet.h"
 #include "rhi/VulkanCommon.h"
 
 #include <glm/glm.hpp>
@@ -105,13 +106,15 @@ public:
 
     // 在独立的 depth-only render pass 内渲染**第 layer 层**。
     //   clip == nullptr → 本层未使用：只清深度，不提交几何。
-    // 蒙皮网格的 jointBase 由 pass 自己按实体沿父链取（逐实体，见
-    // SkinnedMeshComponent::jointBase）。
+    // `casters` 是本帧的投影体快照（见 render/ShadowCasterSet.h）：
+    // 与级联阴影共用同一份 —— 世界矩阵每帧只算一次，BVH 剪枝。
+    // 蒙皮网格的 jointBase 取自快照。
     // morph 槽位提供者（§15）。语义与 ShadowPass 的同名回调完全一致 ——
     // 两个 pass 共用 shadow.vert，形变必须用同一套数据。
     using MorphSlotFn = std::function<std::uint32_t(scene::Scene&, ecs::Entity,
                                                     const assets::Mesh&)>;
     void render(VkCommandBuffer cmd, scene::Scene& scene,
+                const ShadowCasterSet& casters,
                 VkDescriptorSet frameSet, uint32_t frameIndex, uint32_t layer,
                 const glm::mat4* clip, MorphSlotFn morphSlot = {});
 
@@ -152,6 +155,8 @@ private:
     // 本帧各层的剔除统计（render 时填）
     uint32_t m_submitted[kMaxLayers] = {};
     uint32_t m_considered[kMaxLayers] = {};
+    // 各层共用的候选缓冲
+    std::vector<uint32_t> m_candidateScratch;
 };
 
 } // namespace render

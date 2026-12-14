@@ -40,6 +40,19 @@ public:
         kRecord,      // recordFrame（命令录制 + 各 pass 的 CPU 侧准备）
         kSubmit,      // vkQueueSubmit
         kPresent,     // vkQueuePresentKHR
+        // ---- kRecord 的细分（2026-12-10 规模层压测加）----
+        //
+        // 为什么加：规模层压测量到 5 万实体时 `record=31.7ms` 而 GPU 只要
+        // 9.2ms —— CPU 录制是瓶颈，这点是清楚的；但**record 里面是谁**不清楚，
+        // 于是"该优化阴影还是该优化前向"只能靠猜。这四段把 record 拆开，
+        // 让"规模上去之后 CPU 时间花在哪"能被直接读出来。
+        //
+        // ⚠ 这四段**互不重叠**，加起来 ≤ kRecord（差值 = recordFrame 里
+        //   不属于任何 pass 的准备：beginCommandBuffer / 时戳复位 / 收尾）。
+        kRecShadow,   // recordShadowPasses + recordLocalShadowPasses
+        kRecDepthPre, // recordDepthPrePass
+        kRecForward,  // 前向 Pass（几何提交的主体）
+        kRecPost,     // 后处理链 + 收尾
         kCount
     };
 

@@ -318,6 +318,21 @@ const ApiEntry kApi[] = {
      "关节类型；没有关节返回 nil", ""},
     {"game", "jointTarget", 1, 1, "entity -> entity",
      "关节的另一端；没有则返回空句柄（`engine.valid()` 为假）", ""},
+    {"game", "team", 1, 1, "entity -> number",
+     "读阵营编号（没有玩法组件 → 0）",
+     "阵营语义：team **不同**即敌对、相同即友方。全场景 team 都相同时没有"
+     "阵营区分，此时「除自己以外的都是敌人」（旧行为，保证既有场景不变）"},
+    {"game", "setTeam", 2, 2, "entity, integer -> boolean",
+     "改阵营，返回是否成功",
+     "目标没有玩法组件 → **false 且什么都不做**（不会凭空造一个玩法单位）"},
+    {"game", "isEnemy", 2, 2, "entity, entity -> boolean",
+     "第二个实体是不是第一个的敌人",
+     "自己永远不是自己的敌人"},
+    {"game", "enemyCount", 1, 1, "entity -> integer",
+     "敌方数量（不含自己）", ""},
+    {"game", "enemies", 1, 1, "entity -> entity[]",
+     "敌方实体列表（不含自己）",
+     "没有敌人 → **空表**（不是 nil）：\"场上没有敌人\"是正常结果"},
 };
 
 } // namespace

@@ -101,7 +101,7 @@ std::string CardsPanel::cast(ecs::Entity e, int idx) {
     //   整条效果被算成 missed，症状是"这张牌打出去一点伤害都没有"，
     //   而 `ok=1`、牌也正常进弃牌堆 —— 看起来像"伤害公式坏了"。
     //   场上只有自己一个时，退化成打自己（技能/护盾那类仍然能验）。
-    ecs::Entity target = m_rt->firstOtherGameplayEntity(e);
+    ecs::Entity target = m_rt->firstEnemyOf(e);
     if (!target.valid()) target = e;
     return m_rt->castCard(e, idx, target);
 }

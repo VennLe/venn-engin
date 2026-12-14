@@ -31,6 +31,7 @@
 
 #include <glm/glm.hpp>
 
+#include <string>
 #include <vector>
 
 namespace assets {
@@ -64,6 +65,19 @@ bool refreshHullGeometry(const assets::Mesh& mesh, ecs::CollisionComponent& cc);
 // AABB），position = AABB 中心。
 bool setupCapsuleCollider(const assets::Mesh& mesh,
                           ecs::CollisionComponent& cc);
+
+// 智能选形（2026-12-04，右键「智能添加碰撞」用）：
+// 按网格几何自动挑 Capsule 还是 ConvexHull，理由写进 reason（可为空）。
+// 判据全用现成几何量，无新阈值魔法：
+//   · AABB 有维度厚度 < 2cm（薄板）或凸包退化 → Capsule（buildHullCollider
+//     的薄板兜底阈值 0.02f）；
+//   · 胶囊拟合 halfHeight >= 2×radius（细长体 / 角色）→ Capsule；
+//   · 顶点数 > 1150（ConvexHull.h 的 UV 球量级）→ Capsule（避免点一次卡住）；
+//   · 其余 → ConvexHull（贴合最紧）。
+// 返回 false 仅表示网格为空（连胶囊都拟合不了）。
+bool chooseColliderShape(const assets::Mesh& mesh,
+                         ecs::ColliderShape& shape,
+                         std::string* reason = nullptr);
 
 // 低层版本：直接给出 ConvexShape（内部复用 / 将来别的用途）
 bool buildHullCollider(const assets::Mesh& mesh, ConvexShape& shape,

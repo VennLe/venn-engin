@@ -164,8 +164,17 @@ void ClusteredLighting::uploadLights(
 
     uint32_t n = static_cast<uint32_t>(lights.size());
     if (n > kMaxLights) {
-        VK_LOG_WARN("ClusteredLighting: %u lights exceeds capacity %u, clamped",
-                    n, kMaxLights);
+        // ⚠ 限频：这条每帧都会走到，不限频就是每帧一条 WARN —— 压测时
+        //   1024 灯的夹具会把日志刷成几万行，反而把别的告警淹掉。
+        //   首次必打（否则"曾经超限过"这件事在长跑里查不到），之后每
+        //   600 帧重复一次。
+        static uint32_t s_warnTick = 0;
+        if (s_warnTick++ % 600 == 0) {
+            VK_LOG_WARN(
+                "ClusteredLighting: %u lights exceeds capacity %u, clamped"
+                " —— 超出的 %u 盏灯**不会进画面**（静默少灯，不是性能问题）",
+                n, kMaxLights, n - kMaxLights);
+        }
         n = kMaxLights;
     }
     m_uploadedLights = n;
@@ -187,7 +196,17 @@ void ClusteredLighting::uploadLightExt(
     if (!f.lightExt || !f.lightExtMapped) return;
 
     uint32_t n = static_cast<uint32_t>(ext.size());
-    if (n > kMaxLights) n = kMaxLights;
+    if (n > kMaxLights) {
+        // 与 uploadLights 同样的截断，但那条**有**告警、这条原先没有 ——
+        // 两条路径的灯数不一致时（只有 ext 超限），画面会少灯却一行日志
+        // 都不留。补上同样的限频告警。
+        static uint32_t s_extWarnTick = 0;
+        if (s_extWarnTick++ % 600 == 0) {
+            VK_LOG_WARN("ClusteredLighting: %u light-ext exceeds capacity %u, "
+                        "clamped", n, kMaxLights);
+        }
+        n = kMaxLights;
+    }
     // 未提供的尾部显式清零：灯数减少时不能读到上一帧残留的修饰。
     auto* dst = static_cast<scene::LightExtInstance*>(f.lightExtMapped);
     for (uint32_t i = 0; i < kMaxLights; ++i) {

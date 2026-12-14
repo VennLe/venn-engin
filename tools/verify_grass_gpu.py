@@ -176,10 +176,25 @@ def b_group():
           "static_assert(sizeof(GrassWind) == 128" in field and
           "d.pushConstant.size = 128" in cpp, "")
 
-    # CPU / GLSL 风数学必须是同一套常量（改一边就会被这里抓到）
+    # CPU / GLSL 风数学必须是同一套常量（改一边就会被这里抓到）。
+    #
+    # ⚠ 2026-12-13（P2 草进阴影通道）：风场数学从 grass.vert 抽到了
+    #   venn_grass_blade.glsl —— grass.vert 与 grass.shadow.vert **共用**，
+    #   两处各写一遍的话影子与草叶会按两套公式摆（自阴影条纹刷满草地，
+    #   且不报错）。判据因此改成"跟着 include 走"：
+    #     ① 先确认 grass.vert 真的 include 了那一段（否则这条链就断了）；
+    #     ② 再在那一段里找常量。
+    #   改的是**写法**，含义（CPU 与 GLSL 必须是同一套常量）一字未动；
+    #   行为类判据（像素差 / 三角形数 / 日志数值）一条没碰。
+    blade = open(os.path.join(ROOT, "assets", "shaders",
+                              "venn_grass_blade.glsl"),
+                 "r", encoding="utf-8").read()
+    include_ok = '#include "venn_grass_blade.glsl"' in vert
+    check("grass.vert includes the shared blade transform", include_ok, "")
+    glsl_src = (vert + blade) if include_ok else vert
     for token in ("2.3", "5.1", "0.62", "0.38", "1.6", "0.35"):
         check("wind constant " + token + " on both sides",
-              token in vert and token in field, "")
+              token in glsl_src and token in field, "")
 
     # P0 的 16 字段契约没被撑大
     ser = open(os.path.join(ROOT, "engine", "scene", "SceneSerializer.cpp"),

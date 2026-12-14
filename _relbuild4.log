@@ -1,0 +1,290 @@
+[0/2] Re-checking globbed directories...
+[1/15] Copying shaders to binary dir
+[2/15] Copying scenes to binary dir
+[3/15] Copying scripts to binary dir
+[4/15] Copying data tables to binary dir
+[5/15] Copying locale overrides to binary dir
+[6/15] Building CXX object CMakeFiles/VennEngine.dir/engine/render/MdiDraw.cpp.obj
+In file included from E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:4,
+                 from E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.h:110,
+                 from E:/code/cpp/venn-engin/engine/render/MdiDraw.cpp:9:
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl: In member function 'bool rhi::DescriptorAllocator::addPool()':
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:70:17: warning: unknown conversion type character 'z' in format [-Wformat=]
+   70 |     VK_LOG_WARN("DESCRIPTOR-POOL 扩容：原池已满（maxSets=%u），追加第 %zu 个池",
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:204:66: note: in definition of macro 'VK_LOG_WARN'
+  204 | #define VK_LOG_WARN(...)  core::logMessage(core::LogLevel::Warn, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:70:72: note: format string is defined here
+   70 |     VK_LOG_WARN("DESCRIPTOR-POOL 扩容：原池已满（maxSets=%u），追加第 %zu 个池",
+      |                                                                        ^
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:70:17: warning: too many arguments for format [-Wformat-extra-args]
+   70 |     VK_LOG_WARN("DESCRIPTOR-POOL 扩容：原池已满（maxSets=%u），追加第 %zu 个池",
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:204:66: note: in definition of macro 'VK_LOG_WARN'
+  204 | #define VK_LOG_WARN(...)  core::logMessage(core::LogLevel::Warn, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+[7/15] Copying templates to binary dir
+[8/15] Installing VennAbi.h next to the executables
+[9/15] Copying readonly assets to binary dir
+[10/15] Building CXX object CMakeFiles/VennEngine.dir/engine/render/Renderer.cpp.obj
+In file included from E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:4,
+                 from E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.h:110,
+                 from E:/code/cpp/venn-engin/engine/render/Renderer.h:73,
+                 from E:/code/cpp/venn-engin/engine/render/Renderer.cpp:1:
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl: In member function 'bool rhi::DescriptorAllocator::addPool()':
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:70:17: warning: unknown conversion type character 'z' in format [-Wformat=]
+   70 |     VK_LOG_WARN("DESCRIPTOR-POOL 扩容：原池已满（maxSets=%u），追加第 %zu 个池",
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:204:66: note: in definition of macro 'VK_LOG_WARN'
+  204 | #define VK_LOG_WARN(...)  core::logMessage(core::LogLevel::Warn, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:70:72: note: format string is defined here
+   70 |     VK_LOG_WARN("DESCRIPTOR-POOL 扩容：原池已满（maxSets=%u），追加第 %zu 个池",
+      |                                                                        ^
+E:/code/cpp/venn-engin/engine/rhi/DescriptorSet.inl:70:17: warning: too many arguments for format [-Wformat-extra-args]
+   70 |     VK_LOG_WARN("DESCRIPTOR-POOL 扩容：原池已满（maxSets=%u），追加第 %zu 个池",
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:204:66: note: in definition of macro 'VK_LOG_WARN'
+  204 | #define VK_LOG_WARN(...)  core::logMessage(core::LogLevel::Warn, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp: In member function 'void render::Renderer::collectJointGizmos(scene::Scene&, bool)':
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:1351:21: warning: unknown conversion type character 'z' in format [-Wformat=]
+ 1351 |         VK_LOG_INFO("RENDER joint-gizmos n=%d dangling=%d missing-body=%d "
+      |                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 1352 |                     "verts=%zu",
+      |                     ~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:1352:29: note: format string is defined here
+ 1352 |                     "verts=%zu",
+      |                             ^
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:1351:21: warning: too many arguments for format [-Wformat-extra-args]
+ 1351 |         VK_LOG_INFO("RENDER joint-gizmos n=%d dangling=%d missing-body=%d "
+      |                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 1352 |                     "verts=%zu",
+      |                     ~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp: In member function 'void render::Renderer::recordProbeCapture(scene::Scene&)':
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2116:29: warning: unknown conversion type character 'z' in format [-Wformat=]
+ 2116 |                 VK_LOG_INFO("PROBE-FACE f=%u fwd=(%.2f,%.2f,%.2f) right=(%.2f,"
+      |                             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 2117 |                             "%.2f,%.2f) up=(%.2f,%.2f,%.2f) opaque=%zu",
+      |                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2117:69: note: format string is defined here
+ 2117 |                             "%.2f,%.2f) up=(%.2f,%.2f,%.2f) opaque=%zu",
+      |                                                                     ^
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2116:29: warning: too many arguments for format [-Wformat-extra-args]
+ 2116 |                 VK_LOG_INFO("PROBE-FACE f=%u fwd=(%.2f,%.2f,%.2f) right=(%.2f,"
+      |                             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 2117 |                             "%.2f,%.2f) up=(%.2f,%.2f,%.2f) opaque=%zu",
+      |                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp: In member function 'void render::Renderer::setSubviewCount(size_t)':
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2192:21: warning: unknown conversion type character 'z' in format [-Wformat=]
+ 2192 |         VK_LOG_INFO("SUBVIEW: count -> %zu (targets=%zu)", m_subviews.size(),
+      |                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2192:41: note: format string is defined here
+ 2192 |         VK_LOG_INFO("SUBVIEW: count -> %zu (targets=%zu)", m_subviews.size(),
+      |                                         ^
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2192:21: warning: unknown conversion type character 'z' in format [-Wformat=]
+ 2192 |         VK_LOG_INFO("SUBVIEW: count -> %zu (targets=%zu)", m_subviews.size(),
+      |                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2192:54: note: format string is defined here
+ 2192 |         VK_LOG_INFO("SUBVIEW: count -> %zu (targets=%zu)", m_subviews.size(),
+      |                                                      ^
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2192:21: warning: too many arguments for format [-Wformat-extra-args]
+ 2192 |         VK_LOG_INFO("SUBVIEW: count -> %zu (targets=%zu)", m_subviews.size(),
+      |                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2208:17: warning: unknown conversion type character 'z' in format [-Wformat=]
+ 2208 |     VK_LOG_INFO("SUBVIEW: count -> %zu (targets=%zu)", m_subviews.size(),
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2208:37: note: format string is defined here
+ 2208 |     VK_LOG_INFO("SUBVIEW: count -> %zu (targets=%zu)", m_subviews.size(),
+      |                                     ^
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2208:17: warning: unknown conversion type character 'z' in format [-Wformat=]
+ 2208 |     VK_LOG_INFO("SUBVIEW: count -> %zu (targets=%zu)", m_subviews.size(),
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2208:50: note: format string is defined here
+ 2208 |     VK_LOG_INFO("SUBVIEW: count -> %zu (targets=%zu)", m_subviews.size(),
+      |                                                  ^
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:2208:17: warning: too many arguments for format [-Wformat-extra-args]
+ 2208 |     VK_LOG_INFO("SUBVIEW: count -> %zu (targets=%zu)", m_subviews.size(),
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp: In member function 'void render::Renderer::syncTerrains(scene::Scene&)':
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:3311:26: warning: unknown conversion type character 'z' in format [-Wformat=]
+ 3311 |             VK_LOG_ERROR("TERRAIN-DEGRADED failed=%zu/%zu retryEvery=%d frames",
+      |                          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:205:67: note: in definition of macro 'VK_LOG_ERROR'
+  205 | #define VK_LOG_ERROR(...) core::logMessage(core::LogLevel::Error, __VA_ARGS__)
+      |                                                                   ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:3311:52: note: format string is defined here
+ 3311 |             VK_LOG_ERROR("TERRAIN-DEGRADED failed=%zu/%zu retryEvery=%d frames",
+      |                                                    ^
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:3311:26: warning: unknown conversion type character 'z' in format [-Wformat=]
+ 3311 |             VK_LOG_ERROR("TERRAIN-DEGRADED failed=%zu/%zu retryEvery=%d frames",
+      |                          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:205:67: note: in definition of macro 'VK_LOG_ERROR'
+  205 | #define VK_LOG_ERROR(...) core::logMessage(core::LogLevel::Error, __VA_ARGS__)
+      |                                                                   ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:3311:56: note: format string is defined here
+ 3311 |             VK_LOG_ERROR("TERRAIN-DEGRADED failed=%zu/%zu retryEvery=%d frames",
+      |                                                        ^
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:3311:26: warning: format '%d' expects argument of type 'int', but argument 3 has type 'std::vector<render::{anonymous}::TerrainItem>::size_type' {aka 'long long unsigned int'} [-Wformat=]
+ 3311 |             VK_LOG_ERROR("TERRAIN-DEGRADED failed=%zu/%zu retryEvery=%d frames",
+      |                          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 3312 |                          items.size() - m_terrainEntities.size(), items.size(),
+      |                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                       |
+      |                                       std::vector<render::{anonymous}::TerrainItem>::size_type {aka long long unsigned int}
+E:/code/cpp/venn-engin/engine/core/Logger.h:205:67: note: in definition of macro 'VK_LOG_ERROR'
+  205 | #define VK_LOG_ERROR(...) core::logMessage(core::LogLevel::Error, __VA_ARGS__)
+      |                                                                   ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:3311:71: note: format string is defined here
+ 3311 |             VK_LOG_ERROR("TERRAIN-DEGRADED failed=%zu/%zu retryEvery=%d frames",
+      |                                                                      ~^
+      |                                                                       |
+      |                                                                       int
+      |                                                                      %lld
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:3311:26: warning: too many arguments for format [-Wformat-extra-args]
+ 3311 |             VK_LOG_ERROR("TERRAIN-DEGRADED failed=%zu/%zu retryEvery=%d frames",
+      |                          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:205:67: note: in definition of macro 'VK_LOG_ERROR'
+  205 | #define VK_LOG_ERROR(...) core::logMessage(core::LogLevel::Error, __VA_ARGS__)
+      |                                                                   ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp: In member function 'void render::Renderer::syncWaters(scene::Scene&)':
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:3392:21: warning: unknown conversion type character 'z' in format [-Wformat=]
+ 3392 |         VK_LOG_INFO("WATER-SYNC bodies=%u entities=%zu",
+      |                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:3392:53: note: format string is defined here
+ 3392 |         VK_LOG_INFO("WATER-SYNC bodies=%u entities=%zu",
+      |                                                     ^
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:3392:21: warning: too many arguments for format [-Wformat-extra-args]
+ 3392 |         VK_LOG_INFO("WATER-SYNC bodies=%u entities=%zu",
+      |                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp: In static member function 'static const char* render::Renderer::viewModeName(ViewMode)':
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:5487:12: warning: enumeration value 'Count' not handled in switch [-Wswitch]
+ 5487 |     switch (m) {
+      |            ^
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp: In member function 'void render::Renderer::drawFrame(scene::Scene&)':
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:7549:17: warning: unknown conversion type character 'z' in format [-Wformat=]
+ 7549 |                 "CLUSTER-STATS lights=%zu grid=%ux%ux%u clusters=%u "
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 7550 |                 "max=%u cap=%u overflow=%u assignments=%u empty=%u avg=%.2f "
+      |                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 7551 |                 "cull=%d slices=%u",
+      |                 ~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:7549:40: note: format string is defined here
+ 7549 |                 "CLUSTER-STATS lights=%zu grid=%ux%ux%u clusters=%u "
+      |                                        ^
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:7549:17: warning: format '%u' expects argument of type 'unsigned int', but argument 3 has type 'std::vector<scene::LightInstance>::size_type' {aka 'long long unsigned int'} [-Wformat=]
+ 7549 |                 "CLUSTER-STATS lights=%zu grid=%ux%ux%u clusters=%u "
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 7550 |                 "max=%u cap=%u overflow=%u assignments=%u empty=%u avg=%.2f "
+      |                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 7551 |                 "cull=%d slices=%u",
+      |                 ~~~~~~~~~~~~~~~~~~~
+ 7552 |                 m_lightScratch.size(), cs.clusterX, cs.clusterY, cs.clusterZ,
+      |                 ~~~~~~~~~~~~~~~~~~~~~
+      |                                    |
+      |                                    std::vector<scene::LightInstance>::size_type {aka long long unsigned int}
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:7549:49: note: format string is defined here
+ 7549 |                 "CLUSTER-STATS lights=%zu grid=%ux%ux%u clusters=%u "
+      |                                                ~^
+      |                                                 |
+      |                                                 unsigned int
+      |                                                %llu
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:7549:17: warning: format '%f' expects argument of type 'double', but argument 12 has type 'unsigned int' [-Wformat=]
+ 7549 |                 "CLUSTER-STATS lights=%zu grid=%ux%ux%u clusters=%u "
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 7550 |                 "max=%u cap=%u overflow=%u assignments=%u empty=%u avg=%.2f "
+      |                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 7551 |                 "cull=%d slices=%u",
+      |                 ~~~~~~~~~~~~~~~~~~~
+......
+ 7555 |                 cs.totalAssignments, cs.emptyClusters,
+      |                                      ~~~~~~~~~~~~~~~~
+      |                                         |
+      |                                         unsigned int
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:7550:75: note: format string is defined here
+ 7550 |                 "max=%u cap=%u overflow=%u assignments=%u empty=%u avg=%.2f "
+      |                                                                        ~~~^
+      |                                                                           |
+      |                                                                           double
+      |                                                                        %.2d
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:7549:17: warning: format '%d' expects argument of type 'int', but argument 13 has type 'double' [-Wformat=]
+ 7549 |                 "CLUSTER-STATS lights=%zu grid=%ux%ux%u clusters=%u "
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 7550 |                 "max=%u cap=%u overflow=%u assignments=%u empty=%u avg=%.2f "
+      |                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 7551 |                 "cull=%d slices=%u",
+      |                 ~~~~~~~~~~~~~~~~~~~
+......
+ 7556 |                 static_cast<double>(cs.avgLightsPerCluster()),
+      |                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                 |
+      |                 double
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:7551:24: note: format string is defined here
+ 7551 |                 "cull=%d slices=%u",
+      |                       ~^
+      |                        |
+      |                        int
+      |                       %f
+E:/code/cpp/venn-engin/engine/render/Renderer.cpp:7549:17: warning: too many arguments for format [-Wformat-extra-args]
+ 7549 |                 "CLUSTER-STATS lights=%zu grid=%ux%ux%u clusters=%u "
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 7550 |                 "max=%u cap=%u overflow=%u assignments=%u empty=%u avg=%.2f "
+      |                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 7551 |                 "cull=%d slices=%u",
+      |                 ~~~~~~~~~~~~~~~~~~~
+E:/code/cpp/venn-engin/engine/core/Logger.h:203:66: note: in definition of macro 'VK_LOG_INFO'
+  203 | #define VK_LOG_INFO(...)  core::logMessage(core::LogLevel::Info, __VA_ARGS__)
+      |                                                                  ^~~~~~~~~~~
+[11/15] Linking CXX static library libVennEngine.a
+[12/15] Linking CXX executable bin\Launcher.exe
+[13/15] Linking CXX executable bin\Game.exe
+[14/15] Linking CXX executable bin\Editor.exe

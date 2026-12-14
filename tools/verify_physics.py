@@ -84,6 +84,12 @@ REQUIRED = [
     # 确定性：同场景两次运行逐位相同。
     "determinism.bitwise_identical",
     "determinism.max_diff",
+    # 角色 vs 静态碰撞体（2026-12-04 角色穿墙根因）：
+    # 静态体在 PhysicsWorld 里时 stepCharacter 必须把它挡住（停在墙前
+    # x=-0.60），这条钉住"求解器本身支持、接线别断"。
+    "character.wall_blocks",
+    "character.wall_stop_x",
+    "character.wall_slide_y",
 ]
 
 

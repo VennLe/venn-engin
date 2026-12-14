@@ -122,10 +122,60 @@ def probe_dependencies():
 
 DEFAULT = [
     "verify_frustum_cull", "verify_bvh", "verify_lod", "verify_ibl",
+    # 2026-12-11：大气散射 + 昼夜循环。判据压在 SKY-REBUILD / SKY-BAKED /
+    # SKY-TOD 三条遥测上（截图亮度会被 tonemap 与自动曝光抵消，不可靠）。
+    # 它与 verify_ibl 是一对：ibl 盯"背景/反射一致"，sky 盯"散射进了
+    # 烘焙链 / 时刻真的驱动了方向光"。
+    "verify_sky",
+    # 2026-12-11：GI-P0 间接光探针体。判据压在 GI-STATS 的
+    # irrUp / skyUp / ratio 上 —— 反弹光会把"室内变暗"抵消掉，
+    # 截图亮度当判据会得出相反结论（实测带反弹时截图反而更亮）。
+    "verify_gi",
+    # 2026-12-11：植被风场（树 / 灌木 / 花 / 草网格）。判据是**逐像素**的：
+    # 风开/关两轮之间树明显变、石头**一个像素都不许变**、地面树影跟着摆。
+    # 时钟用 MYVK_FOLIAGE_WIND_TIME 钉死，否则两轮之间的差异会混进时间噪声。
+    "verify_foliage_wind",
+    # 2026-12-11：植被 LOD 链 + 草距离减面（P1）。判据压在 LOD-BUILD 的
+    # 三角形阶梯、LOD-STATS 的 tris/noLod 之比、以及 GRASS-GPU 的 tris 上。
+    # ⚠ 截图当不了判据：远处换成低模**看起来就该不一样**，像素差异分不清
+    #   "LOD 生效" 与 "LOD 出错"，只有三角形数是硬的。
+    "verify_foliage_lod",
+    # 2026-12-13：草进阴影通道（P2）。判据是"草影开/关两轮之间地面变暗、
+    # 且没有草的对照组逐像素不变"，外加"阴影与前向用同一个风相位"。
+    # ⚠ 探针里草叶被**刻意放大**：6 mm 的真实草叶在 2 cm 的阴影纹素里基本
+    #   落不上（实测两轮逐像素相同）。
+    "verify_grass_shadow",
+    # 2026-12-13：叶卡 alpha mask（P2）。判据是"材质 leafMask 关/开两轮之间
+    # 叶卡轮廓变化"+"没有卡的树（uv2 恒 0）零像素差"+"变体真的路由到
+    # leaf-mask"。
+    "verify_leaf_mask",
+    # 2026-12-14：阵营 / 目标选择（P0-1）。判据是"有阵营区分时友军不是敌人"
+    # + "无阵营区分时退化成'除自己以外都是敌人'"（后者是既有场景的回归护栏）。
+    "verify_team",
+    # 2026-12-14：行为树 + 感知（P0-2）。判据钉在三处"错了也不报错"的
+    # 行为：Running 被跳过时必须收尾、记忆不污染 visible、坏树必须拒绝。
+    "verify_behavior_tree",
+    # 2026-12-14：实时时间单位 + 判定框（P0-3）。判据钉在三处"错了也不报错"
+    # 的行为：跳伤必须帧率无关（while 不是 if）、无敌帧不记去重、读档后
+    # 冷却总时长不被覆盖（读条不变 1/1）。
+    "verify_realtime",
+    # 2026-12-14：交互骨架（P0-4）。判据钉在三处"错了也不报错"的行为：
+    # 占用表顺序变化不能算事件（否则门反复开关）、emit 的事件必须下一帧
+    # 才派发（否则互相触发成死循环）、没有规则命中必须计数（否则"配了没反应"）。
+    "verify_interaction",
+    # 2026-12-14：宿主一致性（P0-5）。判据钉在三处"错了也不报错"的行为：
+    # 能力表漏登记一条回调（两个宿主里都查不到，而 diff 会报"一致"）、
+    # 变换改了刚体没跟上（门板动了碰撞体留在原地）、编辑器 Play 与
+    # Game.exe 跑同一份脚本说出不一样的话。
+    "verify_hostcaps",
     "verify_csm", "verify_local_shadow", "verify_shadow_hardening",
     "verify_volumetric_fog", "verify_light_modifiers",
     "verify_water", "verify_water_motion",
     "verify_template_scene", "verify_gamestart_edit",
+    # 2026-11-25 四项编辑器功能的静态契约闸门（框选遮挡 / Ctrl+J Join /
+    # 统一添加角色入口 / 第三人称滚轮）。秒级纯文件检查，不跑 GUI，
+    # 专盯"改错了不崩、只静默失效"的那几处接线。
+    "verify_editor_feat_2026_11_25",
     "verify_shader_variants",
     "verify_shader_hotreload", "verify_fxaa", "verify_instancing",
     # R4-1：AlphaMode::Mask（alpha 裁切）+ 抖动裁切
@@ -1616,8 +1666,15 @@ RENDER_MODULES = [
     # #472 草实例化：F 组要求 engine/render 下每个文件都要有人认领，
     # 它同时挂进泄漏门（verify_collision_play 的列表是 RENDER_MODULES 拼出来的）。
     "engine/render/GrassGpuPass.*",
+    # P3/P4 材质图指令流 SSBO（2026-11-24）：F 组要求 engine/render 下每个
+    # 文件都要有人认领，故登记在此（保守触发，与其他 render 模块同待遇）。
+    "engine/render/GraphProgramStore.*",
     "engine/render/HdrTarget.*",
     "engine/render/HiZOcclusion.*",
+    # GI-P0 间接光探针体（2026-12-11）。F 组要求 engine/render 下每个文件
+    # 都要有人认领；它同时决定 pbr.frag 的环境光**替换**（不是叠加），
+    # 改了必须跑 verify_gi（判据在 GI-STATS 的 irrUp/skyUp/ratio）。
+    "engine/render/IrradianceVolume.*",
     "engine/render/LightTextureLibrary.*",
     "engine/render/LocalShadowPass.*",
     "engine/render/MdiDraw.*",
@@ -1634,6 +1691,11 @@ RENDER_MODULES = [
     "engine/render/ScreenSpaceSettings.h",
     "engine/render/ShaderHotReload.*",
     "engine/render/ShadowCull.h",
+    # 阴影投影体缓存 + BVH 剪枝（2026-12-11）。5 万实体时 recShadow
+    # 34.19 → 6.07 ms 就靠它；改了要跑 verify_csm / verify_local_shadow /
+    # verify_shadow_hardening（后两例的 TRIGGERS 里已经点名了它，
+    # 这里补的是 F 组的"每个 render 文件都有人认领"）。
+    "engine/render/ShadowCasterSet.*",
     "engine/render/ShadowPass.*",
     # 2026-11-02：11-01 的天空参数表漏登记（`check_regression_map` 的 F 组
     # 当场查出来）。它决定天空/云/星空的**几何与光照输入**，
@@ -1665,6 +1727,42 @@ RENDER_MODULES = [
 #     verify_textures     —— Texture/AssetManager 在 engine/assets/**
 #     verify_shader_variants —— 变体表由 ShaderKeywords/CMakeLists 生成
 TRIGGERS = {
+    # ---- 2026-12-05 属性重置按钮（静态契约 + 端到端闸门）----
+    # Inspector 是横切文件（已能触发面板块全家族），这里登记是为了让
+    # 单独改验证脚本本身也能定点重跑。不进 DEFAULT：避免把 197 例的
+    # check_component_schema 连锁带进来。
+    "verify_property_reset": [
+        "editor/InspectorPanel.*", "engine/ecs/Components.h",
+        "engine/ecs/ComponentSchema.h", "engine/i18n/ZhTable.cpp",
+        "tools/verify_property_reset.py",
+        "tools/verify_i18n_coverage.py", "tools/check_font_coverage.py",
+    ],
+    # ---- 2026-12-04 碰撞四项功能（静态契约闸门）----
+    # 角色穿墙根因 / 编辑器 Play 水平碰撞 / 创建即碰撞 / 右键智能碰撞。
+    # 只登记 TRIGGERS（单独跑）—— 不进 DEFAULT 是为了不触发
+    # check_component_schema.py 的 197 例硬断言连锁。
+    # ScenePhysics / PhysicsWorld / CharacterController 属横切，已在
+    # GLOBAL_GLOBS，按表格纪律不重复登记。
+    "verify_collision_feat_2026_12_04": [
+        "editor/EditorScene.*", "editor/SceneHierarchy.*",
+        "editor/ViewportPanel.*", "engine/physics/CollisionWorld.*",
+        "engine/physics/ScenePhysics.*", "engine/physics/PhysicsSelfTest.*",
+        "engine/i18n/ZhTable.cpp",
+        "tools/verify_collision_feat_2026_12_04.py",
+        "tools/verify_physics.py",
+    ],
+    # ---- 2026-11-25 四项编辑器功能（静态契约闸门）----
+    # engine/core/Input.* 在 GLOBAL_GLOBS（横切），按表格纪律不重复登记：
+    # 改它本来就会触发全量。其余落点逐条列全，避免 --narrow 假跳过。
+    "verify_editor_feat_2026_11_25": [
+        "editor/EditorContext.*", "editor/EditorApp.*",
+        "editor/ViewportPanel.*", "editor/SceneHierarchy.*",
+        "editor/CharacterWindow.*", "editor/InspectorPanel.*",
+        "engine/i18n/ZhTable.cpp", "engine/assets/Mesh.h",
+        "engine/scene/SceneSerializer.*",
+        "runtime/PlayerController.*", "tools/verify_player.py",
+        "tools/verify_editor_feat_2026_11_25.py",
+    ],
     # ---- 引擎成熟度审视 P0（2026-11-12）----
     # 见 tools/verify_engine_p0.py 的四组判据。这里**刻意连共享文件一起登记**：
     # P0 改了 EditorApp / ContentBrowser / Toolbar / SceneSerializer /
@@ -1744,14 +1842,19 @@ TRIGGERS = {
                               "assets/shaders/occlusion_test.comp"],
     "verify_bindless":       ["engine/render/Bindless.*"],
     # ---- 阴影 ----
+    # 2026-12-11：两个阴影通道的投影体收集抽到 ShadowCasterSet ——
+    # 改动它等于改动"提交了哪些投影体"，必须触发这两个用例。
     "verify_csm":            ["engine/render/ShadowPass.*",
+                              "engine/render/ShadowCasterSet.*",
                               "engine/render/ShadowCull.h",
                               "assets/shaders/shadow.vert",
                               "assets/shaders/shadow.frag"],
     "verify_local_shadow":   ["engine/render/LocalShadowPass.*",
+                              "engine/render/ShadowCasterSet.*",
                               "assets/shaders/grid.frag",
                               "assets/shaders/grid.vert"],
     "verify_shadow_hardening": ["engine/render/ShadowPass.*",
+                                "engine/render/ShadowCasterSet.*",
                                 "assets/shaders/shadow.vert"],
     # ---- 环境 / IBL / 雾 ----
     "verify_ibl":            ["engine/render/Environment.*",
@@ -1765,10 +1868,106 @@ TRIGGERS = {
                               # "四角背景必须逐像素相同"、"天顶色见
                               # sky_model.glsl"、"IBL 关了背景也不变色"。
                               # 之前漏登记 → 改这两个文件会触发全量兜底。
-                              # ⚠ 注释里提过的 `verify_sky` **不存在**，
-                              #   别照着它登记。
+                              # ⚠ 2026-12-11 起 `verify_sky` **已经存在**
+                              #   （大气散射 + 昼夜循环），改这三个天空文件
+                              #   现在会同时命中 verify_ibl 与 verify_sky ——
+                              #   两者都要跑：ibl 盯"背景/反射一致"，
+                              #   sky 盯"散射进了烘焙链 / 时刻驱动方向光"。
                               "assets/shaders/sky.frag",
                               "assets/shaders/sky_model.glsl"],
+    # ---- 天空：大气散射 + 昼夜循环（2026-12-11）----
+    # 判据见 tools/verify_sky.py 顶上那段。核心是"背景与烘焙链一致"：
+    # 散射最初只同步到了背景（FrameUBO 的 skyAtmo），烘焙链读的还是
+    # m_skyParams 里那份没被写过的 atmosphere —— 于是"背景变蓝了、球面
+    # 反射还是灰的"，**不报错**，只是画面悄悄对不上。
+    # ⚠ `engine/render/Renderer.*` / `RenderTypes.h` / `pbr.frag` 都是
+    #   横切文件，改它们本来就会全量；这里只登记**专属于**天空的那几处。
+    "verify_sky":            ["engine/render/SkyParams.h",
+                              "assets/shaders/sky_model.glsl",
+                              "assets/shaders/sky.frag",
+                              "assets/shaders/sky_cube.comp",
+                              "tools/verify_sky.py"],
+    # ---- GI-P0 间接光探针体（2026-12-11）----
+    # 之前漏登记：改 IrradianceVolume / pbr.frag 的 GI 段不会触发它。
+    # ⚠ pbr.frag 本身是横切的，所以真正靠这条兜住的是 IrradianceVolume.*。
+    "verify_gi":             ["engine/render/IrradianceVolume.*",
+                              "tools/verify_gi.py"],
+    # ---- 植被风场（2026-12-11）----
+    # 只登记**独有**新文件：FoliageMesh.cpp / Mesh.h 落在 `engine/assets/**`、
+    # pbr.vert 在横切清单里、Renderer.* / FeatureRegistry.* 也是横切 ——
+    # 重复登记会破坏 check_regression_map 的「期望 affected 集合精确相等」。
+    "verify_foliage_wind":   ["assets/shaders/venn_foliage_wind.glsl",
+                              "tools/verify_foliage_wind.py"],
+    # ---- 植被 LOD 链 + 草距离减面（2026-12-11，P1）----
+    # 只登记**独有**新文件：FoliageMesh.cpp / Mesh.h / AssetManager.h 落在
+    # `engine/assets/**`（GLOBAL_GLOBS，横切）；GrassField.h / GrassGpuPass.*
+    # 已被 verify_grass_gpu 认领；main.cpp 也是横切。重复登记会破坏
+    # check_regression_map 的「期望 affected 集合精确相等」。
+    "verify_foliage_lod":    ["tools/verify_foliage_lod.py"],
+    # ---- 草进阴影通道（P2，2026-12-13）----
+    # 只登记**独有**新文件：GrassGpuPass.* / GrassField.h 已被 verify_grass_gpu
+    # 认领、ShadowPass.* 与 Renderer.* 是横切、venn_grass_blade.glsl 只此一处。
+    "verify_grass_shadow":   ["assets/shaders/grass.shadow.vert",
+                              "assets/shaders/venn_grass_blade.glsl",
+                              "tools/verify_grass_shadow.py"],
+    # ---- 叶卡 alpha mask（P2，2026-12-13）----
+    # ShaderKeywords.* / VariantPipelines.* / Material.h / SceneSerializer.cpp /
+    # pbr.vert / pbr.frag 都是横切或已被别的用例认领，这里只登记独有文件。
+    "verify_leaf_mask":      ["tools/verify_leaf_mask.py"],
+    # ---- 阵营 / 目标选择（P0-1，2026-12-14）----
+    # 只登记**独有**新文件：GameplayRuntime.* / GameplaySelfTest.* / Components.h
+    # / ScriptEngine.* / LuaBackend.* / ApiTable.* / InspectorPanel.* 都已被
+    # verify_cards / verify_gameplay / verify_script 认领。
+    "verify_team":           ["engine/gameplay/Team.*",
+                              "tools/verify_team.py"],
+    # ---- 行为树（P0-2）----
+    # 内核 / 感知 / 桥 / 组件 / 面板全在这一条里。
+    # ⚠ `engine/script/ScriptRuntime.cpp` **不**登记在这里：它已被
+    #   `verify_script` 认领（回归映射是独占的），而具名钩子的解析与调用
+    #   已经由 `verify_script` 的脚本层用例覆盖。
+    "verify_behavior_tree":  ["engine/ai/BehaviorTree.*",
+                              "engine/ai/Perception.*",
+                              "engine/ai/AiSelfTest.*",
+                              "engine/scene/AiRuntime.*",
+                              "editor/BehaviorTreePanel.*",
+                              "tools/verify_behavior_tree.py"],
+    # ---- 实时时间单位 + 判定框（P0-3，2026-12-14）----
+    # ⚠ 只登记**独有**文件：`engine/gameplay/Stats.*` / `GameplayTypes.*` /
+    #   `engine/scene/GameplayRuntime.*` / `engine/ecs/Components.h` /
+    #   `engine/script/ScriptEngine.*` / `LuaBackend.*` /
+    #   `engine/scene/SceneSerializer.cpp` 都已被 `verify_gameplay` /
+    #   `verify_cards` / `verify_script` / `verify_guid` 认领（回归映射是
+    #   **独占**的）。本轮对它们的改动由那几条用例兜底。
+    "verify_realtime":       ["engine/gameplay/Realtime.*",
+                              "engine/scene/RealtimeRuntime.*",
+                              "tools/verify_realtime.py"],
+    # ---- 交互骨架（P0-4，2026-12-14）----
+    # ⚠ 同样只登记**独有**文件：`engine/ecs/Components.h` /
+    #   `engine/ecs/ComponentSchema.h` / `engine/scene/SceneSerializer.cpp` /
+    #   `engine/script/ScriptEngine.*` / `runtime/*` / `editor/*` 都已被别的
+    #   用例认领（回归映射是**独占**的），本轮对它们的改动由那些用例兜底。
+    #   P1-2（2026-12-14）新增的两份编辑器文件此前不存在，所以只有这一条认领：
+    #   `editor/InteractableView.*`（视口交互体积线框）、
+    #   `editor/InteractionPanel.*`（只读交互清单 + 事件连线）。
+    #   `editor/InspectorPanel.*` / `editor/ViewportPanel.*` / `editor/EditorApp.*`
+    #   本轮改动由既有认领它们的用例兜底，不重复登记。
+    "verify_interaction":    ["engine/interaction/Interaction.*",
+                              "engine/scene/InteractionRuntime.*",
+                              "engine/scene/InteractionSelfTest.*",
+                              "editor/InteractableView.*",
+                              "editor/InteractionPanel.*",
+                              "tools/verify_interaction.py"],
+    # ---- 宿主一致性（P0-5，2026-12-14）----
+    # ⚠ 只登记**独有**文件：`engine/script/ScriptEngine.*` / `runtime/RuntimeApp.*` /
+    #   `editor/EditorApp.*` / `engine/physics/**`（横切）/ `engine/scene/Scene.*`
+    #   （横切）都已被别的用例认领或进了 GLOBAL_GLOBS，本轮对它们的改动由那些
+    #   用例兜底。`engine/animation/AnimSwitch.*` 与 `engine/scene/SpawnModel.*`
+    #   是这一轮从 RuntimeApp **提到引擎**的两份共享实现（编辑器 Play 与
+    #   Game.exe 共用），它们此前不存在，所以只有这一条用例认领。
+    "verify_hostcaps":       ["engine/script/HostCaps.*",
+                              "engine/animation/AnimSwitch.*",
+                              "engine/scene/SpawnModel.*",
+                              "tools/verify_hostcaps.py"],
     "verify_volumetric_fog": ["engine/render/VolumetricFog.*",
                               "assets/shaders/fog_inject.comp",
                               "assets/shaders/fog_integrate.comp"],
@@ -1991,10 +2190,13 @@ TRIGGERS = {
                               "engine/gameplay/GameplaySelfTest.*",
                               # P3-4：伤害数字层（O 组）+ 卡牌表现模板（P 组）。
                               # ⚠ 这两个文件一改，`--selftest gameplay` 的条数
-                              #   就会变 —— 而 A 组断言的是 `pass=243`，
+                              #   就会变 —— 而 A 组断言的是 `pass=255`，
                               #   所以必须点名（否则"少跑一组"看不出来）。
+                              # P0-1：阵营（Q 组）同理 —— `gameplay/Team.*` 改了
+                              #   也会让条数变。
                               "engine/gameplay/DamageNumbers.*",
                               "engine/gameplay/CardFx.*",
+                              "engine/gameplay/Team.*",
                               "engine/scene/GameplayRuntime.*",
                               "engine/scene/SceneSerializer.*",
                               "editor/CardsPanel.*",
@@ -3090,6 +3292,16 @@ TRIGGERS = {
     "verify_material_graph_p2": [
         "engine/material/MaterialGraphCompile.*",
         "tools/verify_material_graph_p2.py",
+    ],
+    # ---- 第一人称模板起始场景（封闭小屋，2026-11-24）----
+    # 专项按纪律不进 196 例 DEFAULT，只登记生成器与专项脚本。
+    # `templates/**` 已由 verify_template_scene / verify_launcher_project
+    # 认领，`gen_templates.py` 亦已登记给前者 —— 重复登记无害，但别把
+    # 模板目录整层再写一遍，那会把"改一份场景"放大成所有模板用例全跑。
+    "verify_first_person_house_start": [
+        "tools/gen_material_editor_house_demo.py",
+        "tools/gen_templates.py",
+        "tools/verify_first_person_house_start.py",
     ],
     # ---- #318：曲线编辑器 ----
     # 登记五类**非横切**的实现主体：

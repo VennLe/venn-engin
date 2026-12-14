@@ -28,6 +28,9 @@
 4. 门把手是否真的做出来了，而不是一句描述；
 5. 屋顶灯是不是可见灯具 + 真实点光，而不是纯贴图。
 
+> 2026-11-24 追加：这套场景现在也是**第一人称新建工程的初始场景**，
+> 启动器建完工程按 Play 就会从门内侧出生。见文末 §6。
+
 ---
 
 ## 1 · 本案例用到的引擎能力
@@ -398,11 +401,82 @@ assets/data/tutorial_house/materials/           8 个 .vmat
 assets/scenes/tutorial_house/                  13 份场景
 
 docs/screenshots/material_editor_house_demo/   19 张分步截图
+
+assets/scenes/tutorial_house/first_person_start.json  第一人称模板起始场景
+templates/first_person/assets/scenes/tutorial_house/  同一场景的模板副本
+templates/first_person/assets/data/tutorial_house/    8 个 .vmat 模板副本
+templates/first_person/assets/textures/materials/tutorial_house/  8 张贴图副本
+tools/verify_first_person_house_start.py             起始场景专项验收
 ```
 
 ---
 
-## 6 · 边界说明
+## 6 · 作为第一人称新建工程的初始场景资产
+
+2026-11-24 追加：小屋不再只是"打开某个示例 JSON 看一眼"，而是
+**启动器 → 新建工程 → First person** 出来后看到的第一个场景。
+
+### 6.1 改了哪些入口
+
+| 文件 | 改动 |
+| --- | --- |
+| `tools/gen_material_editor_house_demo.py` | 在 36 个小屋实体后面追加 `GameStart` 与地面物理，产出 `assets/scenes/tutorial_house/first_person_start.json` |
+| `tools/gen_templates.py` | 第一人称模板的 `template.json.startScene` 与 `assets/game.json.scene` 同时改为该场景；场景 + 8 材质 + 8 贴图拷进模板 `files[]`；README 说明出生点与替换方式 |
+| `templates/first_person/` | 生成器重新产出；原来的 `assets/scenes/main.json`（二次元小镇）**保留为备用场景**，没有被删除 |
+| `tools/verify_template_play.py` | 起始场景改为从 `template.json.startScene` 读取，不再写死 `scenes/main.json` |
+
+### 6.2 出生点怎么摆的
+
+```json
+{
+  "name": "GameStart",
+  "transform": {
+    "position": [0.0, -1.85, 0.0],
+    "rotation": [0.0, 0.0, 1.5707963267948966]
+  },
+  "gameStart": {
+    "mode": "first",
+    "enabled": true,
+    "spawnOnRun": true,
+    "fovFirst": 55.0,
+    "hideBodyInFirstPerson": true
+  },
+  "script": { "path": "scripts/main.vks", "enabled": true }
+}
+```
+
+- `(0, -1.85, 0)` 是**门洞里往屋内两步**：门在 `y=-2.94`，桌子在原点，
+  不会插进桌腿，也不会被门框挡住；
+- `yaw = π/2` 才是 `+Y`（正对桌子与屋顶灯），`0` 是 `+X`；
+- `mode: "first"` 必须写，漏掉会被解析成第三人称，一按 Play 就变成背后跟相机；
+- `fovFirst: 55` 与本案例截图同一视角；不写这个字段时引擎默认 80；
+- `main.vks` 仍然挂在出生点上，所以模板脚本照常编译、热重载。
+
+### 6.3 怎么验证
+
+```bash
+# 资产同源 + 场景结构 + 模板清单 + 整目录拷贝，23 项，纯 Python 不建窗
+python tools/verify_first_person_house_start.py
+# HOUSE-START-SUMMARY pass=23 fail=0
+
+# 模板生成器自校验（确认 templates/ 没有手改漂移）
+python tools/gen_templates.py --check
+
+# 启动器工程创建自检（含 K33 四种 gameType 的 startScene 存在性）
+MYVK_PROJECT_TEST=1 build/bin/Launcher.exe
+# CREATE-TEST SUMMARY pass=54 fail=0
+
+# 模板同步到构建产物后再建工程
+cmake --build build --target VennTemplatesCopy
+```
+
+⚠ 这条专项按既有纪律**不进 196 例 DEFAULT**，只在 `run_regression.py`
+登记影响面；改了 `gen_material_editor_house_demo.py` / `gen_templates.py`
+才会被 `--narrow` 叫醒。
+
+---
+
+## 7 · 边界说明
 
 - 本案例是**离线/参数化材质演示**：没有修改 `pbr.frag`、没有生成 `.spv`、没有启用 P2 运算节点。
 - 屋顶灯是场景 JSON 里的实体点光，不是引擎新增光源类型；门把手是内置 cube + sphere 的组合，不是外部模型。

@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "name": "Pickup",
+  "//": "拾取物：**走进去就拿**（autoTrigger，不按键）。拿走后状态变 taken。⚠ 三点如实说明：① 规则动作里**没有**「关掉体积」这个 kind（ActionKind 只有 tween / setFlag / emit / call），所以拿走后体积还在 —— 要彻底关掉请挂脚本：`on call taken { setInteractable(false) }` 并在规则上加 `\"call\": \"taken\"`。② 第二条规则（taken→taken）是**刻意**加的「吸收」规则：没有它，玩家走出去再走回来会命中一次无规则事件、引擎记一行 `IA-NORULE`；它有 `to` 所以不会被死规则校验判成 `no-effect`。③ 缩放通道**不同步物理形状**，缩到 0 只是视觉消失，不影响判定。",
+  "entities": [
+    {
+      "localId": "pickup",
+      "parent": -1,
+      "name": "Pickup",
+      "transform": {
+        "position": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "interactable": {
+        "shape": "sphere",
+        "radius": 0.8,
+        "auto": true,
+        "state": "idle",
+        "cooldown": 0.1,
+        "rules": [
+          {
+            "on": "interact",
+            "from": "idle",
+            "to": "taken",
+            "actions": [
+              { "kind": "emit", "name": "pickup.taken" },
+              { "kind": "setFlag", "key": "pickup_taken", "value": 1.0 },
+              { "kind": "tween", "channel": "scale", "to": [0.0, 0.0, 0.0], "sec": 0.15, "ease": "inQuad" }
+            ]
+          },
+          {
+            "on": "interact",
+            "from": "taken",
+            "to": "taken",
+            "actions": []
+          }
+        ]
+      }
+    }
+  ]
+}

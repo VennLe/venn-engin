@@ -91,10 +91,12 @@
 #include "render/ClusteredLighting.h"
 #include "render/Environment.h"
 #include "render/ReflectionProbe.h"
+#include "render/IrradianceVolume.h"
 #include "fx/ParticleSystem.h"
 #include "render/HiZOcclusion.h"
 #include "render/MdiDraw.h"
 #include "render/Bindless.h"
+#include "render/GraphProgramStore.h"   // P3/P4：材质图指令流 SSBO
 #include "render/DecalBuffer.h"
 
 #include "ui/ImGuiManager.h"
@@ -495,6 +497,62 @@ public:
     const render::ReflectionProbeSystem* probes() const { return m_probes.get(); }
     // 立刻重捕全部探针（Inspector 的 Capture 按钮 / console 的 probe.capture）
     void requestProbeCapture() { m_probeCaptureRequested = true; }
+
+    // ============================================================
+    // 间接光探针体（GI-P0，见 render/IrradianceVolume.h）
+    //
+    // 总开关默认**关**：关着时不分配 3D 图以外的任何资源、不发射任何
+    // 射线，binding 29/30/31 绑的是构造期建的 1×1×1 缺省图，
+    // pbr.frag 里 giParams.x == 0 → 整段跳过 → **基线逐像素不变**。
+    //
+    // 烘焙是显式的：`requestGiBake()` 置位，下一帧在场景就绪后烘一次。
+    // 静态场景烘一次就够；改了布局要再点一次。
+    // ============================================================
+    render::GiSettings& giSettings() { return m_giSettings; }
+    const render::GiSettings& giSettings() const { return m_giSettings; }
+    const render::IrradianceVolume* giVolume() const { return m_gi.get(); }
+    void requestGiBake() { m_giBakeRequested = true; }
+    // 昼夜循环：按时刻生成天空参数并对好方向光（见 .cpp 的说明）。
+    void tickTimeOfDay(scene::Scene& scene);
+    float timeOfDay() const { return m_timeOfDay; }
+    // 实际执行烘焙（两条渲染路径都会调）。
+    void maybeBakeGi(scene::Scene& scene);
+
+    // ============================================================
+    // 大气散射的"生效副本"（2026-12-11）
+    //
+    // 散射四项（atmosphere / mie / rayleigh / intensity）是**注册表参数**，
+    // 走 `m_skyAtmosphere` 这几个成员，不经过 `setSkyParams()`。于是它们
+    // 有两条互不相干的消费路径：
+    //   · 背景 pass 读 FrameUBO 的 `skyAtmo` —— 每帧从成员直接写；
+    //   · 烘焙链（sky_cube.comp 的第 9 个 vec4、GI 的 skyRadianceCpu）
+    //     读的是 **SkyParams 里的同名字段**。
+    // 只同步前一条，就会出现"背景变蓝了、球面反射还是灰的"——不报错、
+    // 只是悄悄对不上。所以凡是要把天空参数交给烘焙/GI 的地方，一律走
+    // 这个函数拿副本，不要直接用 `m_skyParams`。
+    // ============================================================
+    render::SkyParams effectiveSkyParams() const;
+
+    // ============================================================
+    // P3/P4 材质图程序：编辑器编译一张图后上传，得到 program 槽号；
+    // 材质通过 slot 让 pbr.frag 的 VM 执行它。返回 0 = 上传失败。
+    // ============================================================
+    render::GraphProgramStore* graphPrograms() { return m_graphPrograms.get(); }
+    uint32_t uploadGraphProgram(const std::vector<render::GpuGraphInstr>& instr,
+                                const char* sign);
+    // 一步到位：编译材质图 → 上传指令 → 绑定到材质（editor 编译后调用）。
+    // 返回 program 槽号，0 = 失败（未开 bindless / 图不可编译 / 超额）。
+    uint32_t bindGraphToMaterial(const assets::Material* mat,
+                                 const materialgraph::MaterialGraph& graph,
+                                 uint32_t mask = 0);
+
+    // 编辑器活动图：编译后上传为「没有专属 program 的材质」的默认程序。
+    // 视口里正在编辑的材质图因此立即生效，不需要先拿到 Material*。
+    // 传空图（或 clearActiveGraphProgram）即关闭预览，回到逐像素基线。
+    uint32_t setActiveGraphProgram(const materialgraph::MaterialGraph& graph,
+                                   uint32_t mask = 0);
+    void clearActiveGraphProgram();
+    render::BindlessTextures* bindless() { return m_bindless.get(); }
 
     // ============================================================
     // GPU 粒子（R6-1，见 fx/ParticleSystem.h）
@@ -1065,7 +1123,10 @@ private:
     void drawMesh(VkCommandBuffer cmd, VkPipelineLayout layout,
                   const glm::mat4& model, const assets::Material& mat,
                   const assets::Mesh& mesh, uint32_t instanceCount = 1,
-                  uint32_t firstInstance = 0, int jointBase = -1);
+                  uint32_t firstInstance = 0, int jointBase = -1,
+                  // 材质槽分段（2026-11-25）：indexCount == 0 = 整块绘制。
+                  // 非 0 时只画 [firstIndex, firstIndex + indexCount)。
+                  uint32_t firstIndex = 0, uint32_t indexCount = 0);
     // set 1..6（albedo / normal / orm / roughness / metallic / emissive）的
     // 绑定，缺省时用中性贴图。drawMesh 与 MDI 路径共用 —— 两处的贴图
     // 顺序/缺省规则必须完全一致，否则同一材质会在两条路径下长得不一样。
@@ -1156,6 +1217,12 @@ private:
         // （绝大多数网格），着色器按顶点的 morphCount == 0 直接跳过。
         MorphBases morph;
         std::uint32_t morphSlot = 0;      // MorphInstances 的下标
+        // ---- 材质槽分段（2026-11-25）----
+        // 带 MaterialComponent::slots 的实体会在 buildDrawLists 里展开成
+        // 多条 DrawItem，每条只画索引缓冲的一段、用该段的材质。
+        // indexCount == 0 = 整块绘制（所有既有项，逐位不变）。
+        std::uint32_t firstIndex = 0;
+        std::uint32_t indexCount = 0;
     };
 
     // 构建本帧绘制列表。isMain 为 true 时累积 RenderStats（预览场景是
@@ -1295,6 +1362,47 @@ private:
     // instanceCount（距离 LOD），不会触发实例缓冲重建。
     void collectGrassFields(scene::Scene& scene, const glm::vec3& camPos);
 
+    // ---- 植被风场（2026-12-11，见 assets/shaders/venn_foliage_wind.glsl）----
+    // 树 / 灌木 / 花 / 草网格的风摆。**不是**草通道那套（草走 GrassGpuPass
+    // 自己的 push 常量），只是数学与它逐项一致 —— 同一片风里节奏相同。
+    //
+    // 默认开：这是被明确要求的画面特性（水面动画同理，m_waterTime 也是
+    // 默认在走）。"老场景逐像素不变"由**顶点色 alpha 的语义**保证：只有
+    // 内置植被生成器写了 alpha 梯度，其余网格 alpha 恒 1 → 位移恒 0。
+    bool m_foliageWindEnabled = true;
+    // 树梢最大位移（米）。全局值 —— 每种植被按自己的 sway 系数分摊
+    // （树 0.60 / 灌木 0.35 / 花 0.35 / 草 0.30，见 FoliageMesh.cpp）。
+    float m_foliageWindStrength = 0.14f;
+    // 布朗（高频抖动）与阻尼：与 GrassField.h::makeWind 的口径一致，
+    // 阻尼 1 = 高频项消失、幅度减半。
+    float m_foliageWindBrownian = 0.35f;
+    float m_foliageWindDamping = 0.55f;
+    // 风向默认与草一致（normalize(3,0,2)），否则树和草会朝两个方向倒。
+    glm::vec3 m_foliageWindDir{0.83205f, 0.0f, 0.55470f};
+    // 风场时钟（秒）。与 m_waterTime 同理累加 m_frameDt：暂停 / 逐帧调试
+    // 时树跟着停，重放同一段录像也是同一个相位。
+    // ⚠ 与 GrassGpuPass::m_time 是**两个**时钟（都从 0 起累加同一份 dt）。
+    //   没有草的场景里草的时钟不走，两者会慢慢错开 —— 相位差对观感无影响
+    //   （频率一致才是"同一片风"的实质），不去为它改草通道。
+    float m_foliageWindTime = 0.0f;
+    // MYVK_FOLIAGE_WIND_TIME：把风场时钟**钉死**在某个秒数（验证钩子）。
+    // 刻意不进注册表 —— 它不是"设置"，是一次性的对照手段。
+    // 为什么要它：风是时间的函数，"风开 / 风关"两轮截图之间树本来就在动，
+    // 判据会被噪声淹没。冻结时间之后两轮之间**没有任何噪声源**，于是
+    // "石头 / 地面逐像素相同"这类断言才成立（见 tools/verify_foliage_wind.py）。
+    bool m_foliageWindTimeFrozen = false;
+
+    // ---- 草投影（P2，2026-12-13）----
+    // 草进阴影通道。**默认关**：草是顶点密集的（65536 根 × 10 顶点），
+    // 每级级联都要再画一遍，开销按场景差异很大 —— 所以做成显式开关，
+    // 由场景作者按"低角度阳光下的草地"这种收益场景决定。
+    // 关着时 GrassGpuPass::recordShadow 一条命令都不录，阴影通道与老行为
+    // 逐字节一致。
+    bool m_grassCastShadow = false;
+    // MYVK_GRASS_TIME：把草通道的风相位钉死（<0 = 不钉）。验证钩子，
+    // 刻意不进注册表 —— 与 MYVK_FOLIAGE_WIND_TIME 同理。
+    float m_grassTimeOverride = -1.0f;
+
     // ---- 前向渲染管线：按关键字掩码的**变体族**（都绑在 HdrTarget 的 render pass 上）----
     // 这里原来是 4 条手写成员（不透明 / 双面 / 透明 / 透明双面）＋ 三处
     // if 阶梯，再加一个材质特性就要变成 8 条。现在交给掩码自动派生：
@@ -1340,6 +1448,14 @@ private:
     std::vector<VkSemaphore> m_renderFinished;  // 每交换链图像一个
     std::unique_ptr<render::ShadowPass> m_shadowPass;
     std::unique_ptr<render::LocalShadowPass> m_localShadowPass;
+    // 本帧的投影体快照（见 render/ShadowCasterSet.h）：级联阴影与局部阴影
+    // **共用一份** —— 世界矩阵每帧只算一次，BVH 剪枝。
+    // 2026-12-11 规模实测：50000 实体时 record 的 87% 在阴影通道，
+    // 而其中 79% 的遍历是白跑的。
+    render::ShadowCasterSet m_shadowCasters;
+    // 每次 recordSceneInto 自增 —— 同一帧内级联阴影与局部阴影靠它共用
+    // 同一份投影体快照（见 ShadowCasterSet::beginFrame 的 stamp 参数）。
+    uint64_t m_shadowCasterStamp = 0;
     // ---- 通用离屏目标（见 render/RenderTarget.h）----
     // m_targets 拥有全部目标；下面三个是**非拥有**的便捷句柄：
     //   [0] 主视口（常驻）  [1] 角色预览（懒建）  [2] 额外视角（env）
@@ -1372,6 +1488,38 @@ private:
     // m_probeCaptureRequested 是"这一帧重捕一次"的一次性请求（Inspector
     // 的 Capture 按钮 / console 命令），消费后立刻清掉。
     std::unique_ptr<render::ReflectionProbeSystem> m_probes;
+    // ---- GI-P0 间接光探针体（见 render/IrradianceVolume.h）----
+    // 懒建：只有 m_giSettings.enabled（或 MYVK_GI_BAKE）时才分配。
+    std::unique_ptr<render::IrradianceVolume> m_gi;
+    render::GiSettings m_giSettings;
+    bool m_giBakeRequested = false;
+    // 启动后"还没烘过"的一次性标记（由 MYVK_GI_BAKE 置位）。
+    bool m_giBakePending = false;
+    // 已经烘过（避免每帧重烘）。
+    bool m_giBaked = false;
+    // 面板 / env 可调的几项（其余在 m_giSettings 里）。
+    bool m_giEnabled = false;
+    // ---- 天空：大气散射 + 昼夜（2026-12-11）----
+    float m_skyAtmosphere = 0.0f;
+    float m_skyMie = 1.0f;
+    float m_skyRayleigh = 1.0f;
+    float m_skyAtmoIntensity = 22.0f;
+    // 上一次**真正交给烘焙链**的散射四元组。散射参数不走 setSkyParams()，
+    // 改动时不会置 m_skyDirty —— 靠这个成员在 tickSkyRebuild 里比对，
+    // 否则拖散射滑条时 IBL 永远不重烘（背景变了反射不变）。
+    glm::vec4 m_bakedAtmo{-1.0f, -1.0f, -1.0f, -1.0f};
+    float m_timeOfDay = 12.0f;      // 小时，0..24
+    float m_dayLength = 0.0f;       // 一昼夜的秒数；0 = 停在当前时刻
+    bool m_skyAutoCycle = false;    // 总开关：关着时面板手调的天空原样保留
+    std::chrono::steady_clock::time_point m_lastTodStamp{};
+    float m_giAutoRebakeTimer = 0.0f;
+    uint32_t m_todLogTick = 0;
+    float m_giRays = 64.0f;
+    float m_giBounces = 2.0f;
+    float m_giNormalBias = 0.35f;
+    float m_giSpecOcc = 1.0f;
+    // P3/P4：材质图指令流。常驻 SSBO（set0/binding28），默认无程序。
+    std::unique_ptr<render::GraphProgramStore> m_graphPrograms;
     render::ProbeSettings m_probeSettings;
     bool m_probeCaptureRequested = false;
     // 上一帧下发给 shader 的探针数（用来判断"数量变了 → 需要重捕"）。
@@ -1760,6 +1908,11 @@ private:
         int32_t jointBase = -1;
         uint32_t firstInstance = 0;  // 全局 SSBO 槽基址
         uint32_t count = 0;          // 实例数
+        // 材质槽分段：一条间接命令只有一个 firstIndex，所以不同段必须
+        // 分到不同批（排序键与聚合键都要带上 firstIndex）。
+        // indexCount == 0 = 整块绘制。
+        uint32_t firstIndex = 0;
+        uint32_t indexCount = 0;
         // 这一批是不是"编辑器选中的物体"。进聚合键：深度预通道只能每批
         // 推一次 push.pbr.x，混在一起就没法只标记其中几个（见选中描边）。
         // 常态全 false，批的切分与引入前完全一致。
