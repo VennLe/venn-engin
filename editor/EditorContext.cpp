@@ -502,6 +502,26 @@ void EditorContext::onSceneReplaced() {
     m_dirty = false;
     // 新场景的相机是刚从一个 JSON 读出来的（轨道模式）—— 重新设回编辑态相机
     applyEditorCameraMode();
+
+    // 浮空岛场景：编辑器自带的 120×120 地板与参考栅格都是**编辑辅助**，
+    // 不属于场景内容。岛体顶面正好盖在 z=0，两者会直接糊在草甸上 ——
+    // 作者看到的是"米黄色编辑器地板 + 网格"，导出到 Game 里却是绿的，
+    // 而且不报任何错。有 authored island 时自动收起，避免这种视觉误导。
+    bool hasIsland = false;
+    activeScene().world().each<ecs::MeshComponent>(
+        [&](ecs::Entity, ecs::MeshComponent& mc) {
+            if (mc.params.primitive == ecs::MeshPrimitive::Island)
+                hasIsland = true;
+        });
+    if (hasIsland) {
+        const ecs::Entity ground = activeScene().find("Ground");
+        if (auto* vis = activeScene().world().get<ecs::VisibilityComponent>(ground)) {
+            vis->visible = false;
+            vis->castShadow = false;
+        }
+        m_showGrid = false;
+        VK_LOG_INFO("EDITOR-ISLAND ground-hidden=1 grid=0");
+    }
 }
 
 // ---------------------------------------------------------------- 选择

@@ -11,8 +11,10 @@
 #include "assets/ModelOrientation.h"
 #include "core/Logger.h"
 #include "project/GameFile.h"   // 工程的 player 块（模型 / 起始 clip）
+#include <cstdlib>              // std::getenv（MYVK_GAME_JSON 测试钩子）
 #include "character/MannequinSkeleton.h"  // UE5 标准骨架（35 根骨）
 #include "character/ViewRig.h"   // 眼位 / 藏身体 / 身体度量（与运行时同一份）
+#include "character/WingVariants.h"  // 翼两态默认态（星蚀浮岛阶段③）
 #include "ecs/Components.h"
 #include "physics/CollisionWorld.h"   // setupCapsuleCollider：创建即带碰撞
 #include "scene/Camera.h"
@@ -334,9 +336,16 @@ void bindDefaultCharacter(scene::Scene& scene, assets::AssetManager& am,
     ecs::World& w = scene.world();
 
     // ---- 读工程的玩家配置（读不到就一路退回默认）----
+    // MYVK_GAME_JSON：自动化验证可注入替代配置（相对 assets 根，同
+    // MYVK_EDITOR_IMPORT 一类的测试钩子）。出厂默认换成《星蚀浮岛》主角
+    // （无骨架 blockout）后，动画装配验收（verify_char_locomotion）仍需要
+    // 一份带骨架动画的玩家配置来钉住装配链 —— verify 自备
+    // game.animtest.json，判据一字不改。不设 = 与从前逐字相同。
     project::GameSettings settings;
+    const char* gameJsonOverride = std::getenv("MYVK_GAME_JSON");
     const project::GameFileIo gio =
-        project::loadGameFile(assets::resolveAssetPath("game.json"), settings);
+        project::loadGameFile(assets::resolveAssetPath(
+            gameJsonOverride ? gameJsonOverride : "game.json"), settings);
     std::string relPath = pickDefaultCharacterPath();
     if (gio.ok && settings.player.present && !settings.player.model.empty())
         relPath = settings.player.model;
@@ -618,6 +627,12 @@ ecs::Entity spawnPlayerAtGameStart(scene::Scene& scene,
             pc.eyeOffset = g->eyeOffset;
             pc.hideBodyFirstPerson = g->hideBodyInFirstPerson;
             pc.viewBlendSeconds = g->viewBlendSeconds;
+            // 风帆滑翔艇（星蚀浮岛）：飞行配置 + 解锁旗标从出生点抄过来。
+            // 与运行时 `spawnPlayerFromGameStart` 同一组字段；解锁门在
+            // EditorApp::runPlayers 每帧按 GameFlags 写 setFlightUnlocked。
+            pc.flightEnabled = g->flightEnabled;
+            pc.flight = g->flight;
+            pc.flightUnlockFlag = g->flightUnlockFlag;
         }
     }
     // 朝向口径（UE：两个模板各一个 Pawn 类，各写各的）。与
@@ -668,6 +683,11 @@ ecs::Entity spawnPlayerAtGameStart(scene::Scene& scene,
                         static_cast<double>(eye.position.z));
         }
     }
+
+    // 翼两态默认态（星蚀浮岛阶段③）：**必须排在 applyBodyVisibility 之后**
+    // —— 视角装具把玩家子网格整批重置可见性（不分翼变体），排在它前面
+    // 会被重新点亮，首帧闪一下琥珀展开翼。逐帧切换在 runPlayers。
+    character::updateWingVariants(scene, e, /*flying=*/false);
 
     VK_LOG_INFO("PLAYER-SPAWN at GameStart feet=(%.2f,%.2f,%.2f) yaw=%.3f "
                 "mode=%s visual=%s",

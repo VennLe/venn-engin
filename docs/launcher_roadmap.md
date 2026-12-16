@@ -288,7 +288,7 @@ templates/
   "name": "MyGame",
   "template": "third_person",
   "gameType": "third_person",
-  "startScene": "scenes/main.json",
+  "startScene": "",
   "code": {
     "mode": "vks",
     "root": "scripts",
@@ -306,7 +306,7 @@ templates/
 | `format` | 整数。**只增不改**；读不懂的高版本 → 拒绝打开并给一句人话 |
 | `template` | 创建时用的模板 id（用于"重新应用模板"） |
 | `gameType` | `first_person` / `third_person`。**展示用**，权威是场景里的 `player.mode` |
-| `startScene` | 相对 `assets/` 的正斜杠路径 |
+| `startScene` | 相对 `assets/` 的正斜杠路径；**空串 = 无初始场景**（2026-12-16 起模板创建的工程都是空串） |
 | `code.root` | 相对 `assets/` 的路径，**或绝对路径**（外置时） |
 | `code.linked` | `true` = `assets/scripts` 是指向 `code.root` 的 junction |
 | `engine.*` | **只记录不校验**（启动器不做引擎版本管理，§9） |
@@ -952,9 +952,15 @@ GameType gameTypeAt(int index);   // 越界 → ThirdPerson
 
 ### 13.6 验收
 
+> 2026-12-16 契约变更：四种模板都不再携带 `assets/scenes/*`，新建工程
+> `startScene` / `game.json.scene` 为空，编辑器与运行时从空白开始；编辑器
+> 无工程时也不再自动打开示例小镇。下表 K33 / C11 / C16 的含义按新契约
+> 改写（K33 现在查 `no-start-scene`，C11 查两处字段为空且无场景文件，
+> C16 查"没有模板相机可继承"）；下方文字保留当时的历史记录。
+
 | 用例 | 结果 |
 |---|---|
-| `Game.exe --selftest project` → **K33** | 每个 id 四条（`manifest-load` / `manifest-gametype` / `start-scene-declared` / `start-scene-exists`）；`CREATE-TEST SUMMARY pass=48 fail=0` |
+| `Game.exe --selftest project` → **K33** | 每个 id 三条（`manifest-load` / `manifest-gametype` / `no-start-scene`）；`CREATE-TEST SUMMARY` 随自检实际条数 |
 | `verify_launcher_create.py` | 每种类型各跑一整轮四步向导（4 轮）+ 重名被拒 + 默认目录，**全绿** |
 
 ⚠ 两处"记账过时"在这一轮被抓出来（都是**测试错了，不是产品错了**）：

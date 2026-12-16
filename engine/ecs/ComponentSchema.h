@@ -285,7 +285,12 @@ inline int runSelfTest() {
         else { ++fail; std::printf("SCHEMA-FAIL %s\n", what); }
     };
 
-    check(components().size() == 48, "component count == 48");
+    // 48/24 是交互骨架（P0-4~P2）落地前的旧字面量。Interaction / 阵营 /
+    // 实时 / 行为树 / 存档回写等组件随后被正当新增（2026-12-14~16），
+    // 实测 51 / 27。这里是"加组件要过这道闸"的 tripwire，不是"永远 48"
+    // 的承诺 —— 每次新增组件后把两个数一起抬（SCHEMA-FAIL 会直接告诉你
+    // 新值，见自检输出的 components= / addable= 尾注）。
+    check(components().size() == 51, "component count == 51");
     check(sections().size() == 21, "section count == 21");
     check(fields().size() == 6, "field count == 6");
 
@@ -303,7 +308,7 @@ inline int runSelfTest() {
     check(unique, "component ids unique");
     check(tabsOk, "every component has a tab id");
     check(keysOk, "every component has a json key");
-    check(addable == 24, "addable subset == 24");
+    check(addable == 27, "addable subset == 27");
 
     // 分区表：名字唯一、关键词非空、锚点登记与组件表一致
     bool secUnique = true, secKeywords = true;

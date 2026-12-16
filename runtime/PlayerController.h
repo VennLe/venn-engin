@@ -27,6 +27,7 @@
 #include "core/InputMap.h"
 #include "character/ViewRig.h"
 #include "ecs/Entity.h"
+#include "flight/FlightModel.h"
 #include "physics/CharacterController.h"
 #include "physics/RigidBody.h"
 #include "scene/CameraSystem.h"
@@ -87,6 +88,15 @@ public:
     //   那会把"落地/踏空"也当成起跳。
     bool justJumped() const { return m_justJumped; }
 
+    // 滑翔艇遥测（星蚀浮岛，验证脚本读它）
+    bool flying() const { return m_flightInitialized; }
+    glm::vec3 flightVelocity() const { return m_flight.velocity; }
+    float flightYaw() const { return m_flight.yaw; }
+    float flightPitch() const { return m_flight.pitch; }
+    // progression 门：宿主每帧从旗标把"是否已解锁滑翔"写进来。
+    // 未设（默认 true）= 场景没配解锁门，开局即可飞（老语义）。
+    void setFlightUnlocked(bool v) { m_flightUnlocked = v; }
+
     void setTrace(bool on) { m_trace = on; }
 
     // 对话/过场期间把**跳跃**挡掉。
@@ -145,6 +155,15 @@ private:
     // 它们是"这一帧正在发生的事"。
     character::EyeDamp m_eyeDamp;
     character::ViewTransition m_viewBlend;
+
+    // ---- 风帆滑翔艇（星蚀浮岛）----
+    // 只在玩家带 PlayerComponent 且 flightEnabled 时启用；否则地面路径逐位不变。
+    flight::FlightState m_flight;
+    bool m_flightInitialized = false;
+    bool m_flightUnlocked = true;  // 见 setFlightUnlocked()；默认不设门
+    void updateFlight(scene::Scene& scene, physics::PhysicsWorld* world,
+                      ecs::TransformComponent* tc, float dt,
+                      const flight::FlightConfig& cfg);
 
     float m_travelled = 0.0f;
     glm::vec3 m_lastCenter{0.0f};

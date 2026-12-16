@@ -10,9 +10,10 @@
       的日志：`lastPicked` 初值 -1、黑板初值 0，所以第一帧必然打一次）
   P4  全程没有运行期脚本错误（`Script runtime error` 零条）
 
-⚠ 2026-11-24 起起始场景从 `template.json.startScene` 读：第一人称模板
-  已经换成材质编辑器小屋，继续写死 `scenes/main.json` 会让这条用例
-  “通过”的却是用户根本不会看到的旧场景。第三人称仍读 main.json。
+⚠ 2026-12-16 起模板**不再带场景**，`template.json.startScene` 是空串。
+  本用例验的是"模板脚本编译 + Play 真跑"，所以显式从引擎夹具装一张
+  带 `GameStart` / `main.vks` 的场景（等价于作者自己建的第一张场景）：
+  第三人称用旧小镇，第一人称用旧小屋。模板本身保持无场景。
 
 ⚠ 这个脚本**不验证"创建流程"**（那是 verify_launcher_create.py /
   verify_launcher_project.py 的事），所以用 `kit.make_project` 直接铺一个
@@ -85,14 +86,12 @@ def main():
     substitute(root, name, args.type)
     kit.log("PROBE project=%s type=%s" % (root, args.type))
 
-    # 起始场景由模板清单决定，别再写死 main.json —— 第一人称已经换成小屋。
-    with open(os.path.join(root, "template.json"), encoding="utf-8") as f:
-        tpl_manifest = json.load(f)
-    start_scene = tpl_manifest.get("startScene", "scenes/main.json")
-    if not os.path.isfile(os.path.join(root, "assets", start_scene)):
-        kit.log("结果: FAIL: 模板起始场景不存在: %s" % start_scene)
-        return 1
-    kit.log("PROBE startScene=%s" % start_scene)
+    # 模板清单的 startScene 现在是空串（无初始场景）；这里装的是**测试
+    # 夹具**，不是模板产物 —— 断言不依赖"模板里恰好有场景"。
+    fixture = ("scenes/house_fixture.json" if args.type == "first_person"
+               else "scenes/template_main_fixture.json")
+    start_scene = kit.install_fixture_scene(root, fixture)
+    kit.log("PROBE fixture=%s startScene=%s" % (fixture, start_scene))
 
     env = kit.clean_env({
         "MYVK_ASSET_DIR": os.path.join(root, "assets"),

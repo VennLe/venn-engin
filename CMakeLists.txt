@@ -1172,6 +1172,16 @@ function(myvk_copy_runtime_assets target)
                     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets/game.json
             )
         endif()
+        # 动画装配验收的替代出厂配置（verify_char_locomotion 经
+        # MYVK_GAME_JSON 注入）。⚠ 忘了这行的症状：verify 在编辑器里装配的
+        # 还是出厂 skyset_boy（无骨架），C5e 系判据全红，看着像"资产没提交"。
+        if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/assets/game.animtest.json)
+            list(APPEND always_asset_cmds
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    ${CMAKE_CURRENT_SOURCE_DIR}/assets/game.animtest.json
+                    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets/game.animtest.json
+            )
+        endif()
         # P1：运行时 Retarget 节点读的 UE 源包（9.6 MB）。整个 `assets/ue`
         # 有 37 MB（含源 glb，运行时用不到），所以只按文件内容变化拷这一个
         # JSON —— `copy_if_different` 未变时零写入，不拖慢每次构建。
@@ -1309,6 +1319,12 @@ function(myvk_copy_runtime_assets target)
     #   清单见 `tools/gen_templates.py` 的 `STALE_TEMPLATE_FILES`。
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/templates AND NOT TARGET VennTemplatesCopy)
         add_custom_target(VennTemplatesCopy ALL
+            # `copy_directory` 只增不减：模板里删掉的文件（2026-12-16 起
+            # 所有 assets/scenes/*.json）会永远留在输出目录，启动器照样
+            # 拷进新工程 —— "模板移除了初始场景"只做了一半且零报错。
+            # 输出目录是构建产物，整体重建是安全的。
+            COMMAND ${CMAKE_COMMAND} -E remove_directory
+                ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/templates
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 ${CMAKE_CURRENT_SOURCE_DIR}/templates
                 ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/templates

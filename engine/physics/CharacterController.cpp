@@ -408,6 +408,23 @@ CharacterStepResult stepCharacter(const PhysicsWorld& world,
             }
         }
 
+        // ---- ①′ 再问岛面圆盘（星蚀浮岛，IslandGround）----
+        // 顶面是水平圆盘 → nz = 1，恒可站。与高度场同一语义：只看胶囊中心
+        // 正下方这一点（足迹外扩交给上层：编辑器 editorGroundHeight /
+        // PlayerController 的足迹取最高）。场景没有岛（表空）时整段不跑
+        // → 既有 A~F 组用例逐位不变。
+        // dist < 0（中心在顶面之下：岛底下飞过 / 走进岛体）**不支撑**也不
+        // 把人传上去 —— 圆盘只回答"正下方多远有岛面"。
+        float discDist = -1.0f;
+        if (!world.islandDiscs().empty()) {
+            float top = 0.0f;
+            if (islandTopZAt(world.islandDiscs(), origin.x, origin.y, 0.0f,
+                             top)) {
+                const float dist = origin.z - top;
+                if (dist >= 0.0f && dist <= maxD) discDist = dist;
+            }
+        }
+
         // ---- ② 再问物理世界 ----
         for (int i = 0; i < 4; ++i) {
             const RayHit h = world.raycast(origin, glm::vec3(0.0f, 0.0f, -1.0f),
@@ -425,16 +442,26 @@ CharacterStepResult stepCharacter(const PhysicsWorld& world,
             // 于是它不算地面 → 重力继续作用 → 沿坡滑下去。
             if (nz >= cosSlope) {
                 const float dist = travelled + h.distance;
-                // 地形比这个体更近 → 真正支撑角色的是地形（站在山脚下的
-                // 木箱上时，箱面才是支撑面；反过来站在山坡上、脚下 10 m 处
-                // 有个箱子，箱子不该把角色拽下去）。
-                if (hfDist >= 0.0f && hfDist < dist) break;
+                // 地形 / 岛面比这个体更近 → 真正支撑角色的是更近的那一层
+                // （站在山脚下的木箱上时，箱面才是支撑面；反过来站在山坡
+                // 上、脚下 10 m 处有个箱子，箱子不该把角色拽下去）。
+                if ((hfDist >= 0.0f && hfDist < dist) ||
+                    (discDist >= 0.0f && discDist < dist)) {
+                    break;
+                }
                 tryGround(dist, nz);
             }
             break;
         }
-        // ---- ③ 物理侧没有可站的面（或地形更近）→ 用高度场 ----
-        if (!onGround && hfDist >= 0.0f) tryGround(hfDist, hfNz);
+        // ---- ③ 物理侧没有可站的面 → 高度场 / 岛面取更近者 ----
+        if (!onGround) {
+            if (discDist >= 0.0f &&
+                (hfDist < 0.0f || discDist < hfDist)) {
+                tryGround(discDist, 1.0f);
+            } else if (hfDist >= 0.0f) {
+                tryGround(hfDist, hfNz);
+            }
+        }
     }
 
     state.position = pos;
@@ -683,6 +710,54 @@ int runCharacterSelfTest() {
         const CharacterStepResult j2 = stepCharacter(
             a.world, desc, air, glm::vec3(0.0f), 1.0f / 60.0f, /*jump=*/true);
         ccheck("F2 空中按跳不起作用（二段跳由脚本决定）", !j2.jumped);
+    }
+
+    // ---- G. 岛面圆盘（星蚀浮岛，IslandGround）----
+    // 世界里**没有** groundPlane 也没有地形：唯一支撑是圆盘。
+    // 断言三件事：站得住（盘内）、会掉（盘外）、站高的那块（多盘重叠）。
+    {
+        PhysicsWorld w;
+        w.settings().allowSleep = false;
+        w.setIslandDiscs({{glm::vec2(0.0f, 0.0f), 0.0f, 10.0f}});
+        CharacterState s = makeState(glm::vec3(0.0f, 0.0f, 0.9f));
+        const CharacterStepResult r = walk(w, desc, s, glm::vec3(0.0f), 30);
+        ccheck("G1 站在岛面上：贴地且高度 = 顶面（z ≈ 0.9）",
+               r.onGround && std::fabs(r.position.z - 0.9f) < 0.01f,
+               "z=" + std::to_string(r.position.z));
+    }
+    {
+        PhysicsWorld w;
+        w.settings().allowSleep = false;
+        w.setIslandDiscs({{glm::vec2(0.0f, 0.0f), 0.0f, 10.0f}});
+        CharacterState s = makeState(glm::vec3(9.0f, 0.0f, 0.9f));
+        const CharacterStepResult r =
+            walk(w, desc, s, glm::vec3(3.0f, 0.0f, 0.0f), 240);
+        ccheck("G2 走出岛缘开始下落（onGround = false）", !r.onGround,
+               "x=" + std::to_string(r.position.x));
+        ccheck("G3 走出岛缘后高度持续下降（z < -5）", r.position.z < -5.0f,
+               "z=" + std::to_string(r.position.z));
+    }
+    {
+        PhysicsWorld w;
+        w.settings().allowSleep = false;
+        w.setIslandDiscs({{glm::vec2(0.0f, 0.0f), 0.0f, 10.0f},
+                          {glm::vec2(20.0f, 0.0f), 8.0f, 10.0f}});
+        CharacterState s = makeState(glm::vec3(20.0f, 0.0f, 8.9f));
+        const CharacterStepResult r = walk(w, desc, s, glm::vec3(0.0f), 30);
+        ccheck("G4 多岛重叠站高的那块（z ≈ 8.9）",
+               r.onGround && std::fabs(r.position.z - 8.9f) < 0.01f,
+               "z=" + std::to_string(r.position.z));
+    }
+    {
+        // 对照组：同样的世界、没有圆盘 → 既没有地面也没有岛，人一直掉。
+        // 钉住"圆盘是唯一新增支撑"这条不变量（防以后有人顺手加默认地面）。
+        PhysicsWorld w;
+        w.settings().allowSleep = false;
+        CharacterState s = makeState(glm::vec3(0.0f, 0.0f, 0.9f));
+        const CharacterStepResult r = walk(w, desc, s, glm::vec3(0.0f), 120);
+        ccheck("G5 无岛无地面：持续下落（z < -5）",
+               !r.onGround && r.position.z < -5.0f,
+               "z=" + std::to_string(r.position.z));
     }
 
     std::printf("CHAR-TOTAL pass=%d fail=%d\n", g_charPass, g_charFail);

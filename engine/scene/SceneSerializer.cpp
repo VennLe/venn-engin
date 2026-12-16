@@ -876,6 +876,7 @@ const char* primitiveKindToStr(ecs::MeshPrimitive k) {
         case ecs::MeshPrimitive::Plane: return "plane";
         case ecs::MeshPrimitive::Sphere: return "sphere";
         case ecs::MeshPrimitive::Cylinder: return "cylinder";
+        case ecs::MeshPrimitive::Island: return "island";
         case ecs::MeshPrimitive::None: break;
     }
     return "none";
@@ -886,6 +887,7 @@ ecs::MeshPrimitive primitiveKindFromStr(const std::string& s) {
     if (s == "plane") return ecs::MeshPrimitive::Plane;
     if (s == "sphere") return ecs::MeshPrimitive::Sphere;
     if (s == "cylinder") return ecs::MeshPrimitive::Cylinder;
+    if (s == "island") return ecs::MeshPrimitive::Island;
     return ecs::MeshPrimitive::None;
 }
 
@@ -990,6 +992,8 @@ assets::Mesh* resolveMesh(assets::AssetManager& am, const json& jm) {
         if (shape == "plane") return am.plane(size, name);
         if (shape == "sphere") return am.sphere(size, name, segments, rings);
         if (shape == "cylinder") return am.cylinder(size, name, segments);
+        // 浮空岛（星蚀浮岛）：size = 顶面草甸半径，segments/rings = 细分，seed = 岩体扰动
+        if (shape == "island") return am.island(size, name, segments, rings, seed);
         // 植被（2026-10-20）：撒点生成的实例是普通实体，所以它们必须
         // 能被重建 —— 否则"存盘再打开，植被全没了"，而日志一条错都没有。
         if (shape == "grass") return am.grass(size, name);
@@ -1487,6 +1491,8 @@ json waterToJson(const ecs::WaterComponent& w) {
     // 读出"看起来差不多"的水面（见 WaterBody.h 的 legacy 注释）。
     const water::WaveDerived wd = water::deriveWaves(b.waves);
     j["waves"] = b.waves;
+    // #W-SPLASH：可选字段，默认 0；老版本引擎直接忽略。
+    j["splash"] = b.splash;
     j["waveHeight"] = wd.amplitude;
     j["waveLength"] = wd.wavelength;
     j["ripple"] = wd.ripple;
@@ -1557,6 +1563,8 @@ ecs::WaterComponent waterFromJson(const json& j) {
     }
     // 老场景没有风速 → 用 9 m/s 默认，不把旧存档的浪"重新调一遍"
     b.windSpeed = std::clamp(j.value("windSpeed", 9.0f), 0.0f, 40.0f);
+    // #W-SPLASH：老场景没有这个字段 → 0（不派生水花，基线逐位不变）
+    b.splash = std::clamp(j.value("splash", 0.0f), 0.0f, 1.0f);
     // #W-FLOOD：老场景没有这四个字段 → 全部走默认值，全域水位**默认关**。
     // 夹取放在这里而不是 shader，JSON 手改到极端值也不会让 shader 除零。
     b.floodEnabled = j.value("floodEnabled", false);
@@ -1576,6 +1584,41 @@ ecs::WaterComponent waterFromJson(const json& j) {
 // 2026-10-24：`mode` 用**字符串**而不是枚举整数 —— 场景文件是给人看的，
 // `"third"` 比 `1` 好读，也不怕以后枚举顺序变。读的时候两种都认（老文件
 // 里没有这个键 → 默认第三人称）。
+// 风帆滑翔艇配置的 JSON —— GameStart 与 Player 共用一份（星蚀浮岛）。
+// 只由调用方在 flightEnabled != 默认时写入，避免两处字段清单漂移。
+json flightConfigToJson(const flight::FlightConfig& f, bool enabled,
+                        const std::string& unlockFlag) {
+    json j = json{
+        {"thrustAccel", f.thrustAccel}, {"maxSpeed", f.maxSpeed},
+        {"liftCoeff", f.liftCoeff}, {"gravity", f.gravity},
+        {"drag", f.drag}, {"steerRate", f.steerRate},
+        {"pitchRate", f.pitchRate}, {"pitchLimit", f.pitchLimit},
+        {"boostMultiplier", f.boostMultiplier},
+        {"wind", json::array({f.wind.x, f.wind.y, f.wind.z})},
+    };
+    (void)enabled;  // 开关由调用方写进父对象；这里只放参数体
+    if (!unlockFlag.empty()) j["unlockFlag"] = unlockFlag;
+    return j;
+}
+
+void flightConfigFromJson(const json& j, flight::FlightConfig& f,
+                          std::string* unlockFlag) {
+    f.thrustAccel = j.value("thrustAccel", f.thrustAccel);
+    f.maxSpeed = j.value("maxSpeed", f.maxSpeed);
+    f.liftCoeff = j.value("liftCoeff", f.liftCoeff);
+    f.gravity = j.value("gravity", f.gravity);
+    f.drag = j.value("drag", f.drag);
+    f.steerRate = j.value("steerRate", f.steerRate);
+    f.pitchRate = j.value("pitchRate", f.pitchRate);
+    f.pitchLimit = j.value("pitchLimit", f.pitchLimit);
+    f.boostMultiplier = j.value("boostMultiplier", f.boostMultiplier);
+    if (j.contains("wind") && j["wind"].is_array() && j["wind"].size() == 3) {
+        f.wind = glm::vec3(j["wind"][0].get<float>(), j["wind"][1].get<float>(),
+                           j["wind"][2].get<float>());
+    }
+    if (unlockFlag) *unlockFlag = j.value("unlockFlag", *unlockFlag);
+}
+
 json gameStartToJson(const ecs::GameStartComponent& g) {
     json j;
     j["yaw"] = g.yaw;
@@ -1594,6 +1637,12 @@ json gameStartToJson(const ecs::GameStartComponent& g) {
         j["viewBlendSeconds"] = g.viewBlendSeconds;
     // 眼位偏移（socket 的相对变换，见 GameStartComponent 的注释）
     if (g.eyeOffset != def.eyeOffset) j["eyeOffset"] = vec3ToJson(g.eyeOffset);
+    // 风帆滑翔艇（星蚀浮岛）：只写非默认，老场景逐字节不变。
+    if (g.flightEnabled != def.flightEnabled) {
+        j["flightEnabled"] = g.flightEnabled;
+        j["flight"] = flightConfigToJson(g.flight, g.flightEnabled,
+                                         g.flightUnlockFlag);
+    }
     return j;
 }
 
@@ -1624,6 +1673,10 @@ ecs::GameStartComponent gameStartFromJson(const json& j) {
     g.viewBlendSeconds = j.value("viewBlendSeconds", g.viewBlendSeconds);
     if (j.contains("eyeOffset"))
         g.eyeOffset = vec3FromJson(j["eyeOffset"], g.eyeOffset);
+    // 风帆滑翔艇：缺键 = 关闭（老场景走这条）。
+    g.flightEnabled = j.value("flightEnabled", g.flightEnabled);
+    if (j.contains("flight") && j["flight"].is_object())
+        flightConfigFromJson(j["flight"], g.flight, &g.flightUnlockFlag);
     return g;
 }
 
@@ -3829,6 +3882,12 @@ bool entityToJsonImpl(const ecs::World& w, ecs::Entity e,
             jp["orientToMovement"] = pc->orientToMovement;
         if (pc->rotationRateDeg != def.rotationRateDeg)
             jp["rotationRateDeg"] = pc->rotationRateDeg;
+        // 风帆滑翔艇（星蚀浮岛）：只写非默认，老场景逐字节不变。
+        if (pc->flightEnabled != def.flightEnabled) {
+            jp["flightEnabled"] = pc->flightEnabled;
+            jp["flight"] = flightConfigToJson(
+                pc->flight, pc->flightEnabled, pc->flightUnlockFlag);
+        }
         je["player"] = std::move(jp);
     }
     if (const auto* limb = w.get<ecs::PlayerLimbComponent>(e))
@@ -4781,6 +4840,12 @@ bool entityApplyComponentsImpl(Scene& scene, assets::AssetManager& assets,
         pc.eyeLagSeconds = jp.value("eyeLagSeconds", pc.eyeLagSeconds);
         pc.orientToMovement = jp.value("orientToMovement", pc.orientToMovement);
         pc.rotationRateDeg = jp.value("rotationRateDeg", pc.rotationRateDeg);
+        // 风帆滑翔艇：缺键 = 关闭（老场景走这条），配置缺键 = 出厂值。
+        pc.flightEnabled = jp.value("flightEnabled", pc.flightEnabled);
+        pc.flightUnlockFlag = jp.value("flightUnlockFlag", pc.flightUnlockFlag);
+        if (jp.contains("flight") && jp["flight"].is_object())
+            flightConfigFromJson(jp["flight"], pc.flight,
+                                 &pc.flightUnlockFlag);
         if (auto* p = w.get<ecs::PlayerComponent>(e))
             *p = pc;
         else

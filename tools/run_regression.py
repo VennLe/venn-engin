@@ -1517,6 +1517,31 @@ DEFAULT = [
     # ⚠ 与 P2 同一纪律：本用例默认不跑任何其它回归；单跑本用例即可，
     #   不代表授权启动全量回归。
     "verify_engine_p3",
+    # ---- 《星蚀浮岛》纵切片（2026-12-16）----
+    # 用真游戏压引擎短板：浮岛几何 → 三颗星晶收集 → 旗标解锁滑翔 → 飞行门。
+    # A 静态资产契约 / B 引擎自检（浮岛 + 飞行数值）/ C 编辑器读端 /
+    # D 端到端（探针场景把三颗星晶挪到出生点，验规则→脚本钩子→旗标→飞行）。
+    # ⚠ D 抓到过"相机默认低头 -0.35 被当机头 → 零油门俯冲飞走"的玩法 bug；
+    #   它在纯数值自检里是绿的，只有端到端才露馅。
+    "verify_skyset_vertical_slice",
+    # ---- 《星蚀浮岛》云海航道（2026-12-16）----
+    # 核心循环最后一环：出发岛 → 漂浮石板 → 飞抵更高目标岛着陆信标。
+    # D 组是"飞行玩家仍被交互体积分"这条不变量的守护：出生即在空中飞行态，
+    # 着陆区包住玩家 → actors>=1 / winFired>=1 / 到达旗标 writer=script。
+    # 实测确认飞行到达判定走现有交互体，无需另加引擎层。
+    "verify_skyset_cloudlane",
+    # ---- 《星蚀浮岛》岛面圆盘地面（2026-12-16）----
+    # 浮岛场景 groundPlane=false，地面 = MeshPrimitive::Island 导出的顶面
+    # 圆盘（physics/IslandGround）。C 组钉"站得住"（winExits==0），D 组钉
+    # "岛缘外会掉"（掉进岛下 60 m 的传感器）—— 无限地面一旦回潮两条一起红。
+    "verify_skyset_island_ground",
+    # ---- 《星蚀浮岛》翼两态（2026-12-16）----
+    # 主角膜翼 = 滑翔解锁的可视化（CHARACTER.md §3 阶段③）。GLB 三命名
+    # mesh → character/WingVariants 按名分组切可见性（两宿主一份实现，
+    # owner-no-see 让位视角装具）。C 组钉"出生收拢灰褐 → 三颗星晶解锁 →
+    # 展开琥珀"整条转换链；D 组钉"旗标空 = 出生即展开"与 Game.exe
+    # 未点视口 = 未起飞（P5 鼠标门语义）。
+    "verify_skyset_wings",
 ]
 
 # 结果行：兼容几种写法。取**最后一条**，因为有的脚本会先打一堆中间断言。
@@ -3959,6 +3984,61 @@ TRIGGERS = {
                                "engine/render/RenderTarget.*",
                                "engine/render/HdrTarget.*",
                                "engine/render/TerrainPass.*"],
+
+    # 星蚀浮岛纵切片：改飞行物理 / 出生点复制 / 编辑器 Play 移动 / 交互规则
+    # 或场景资产本身都得重跑。⚠ `assets/scenes/**` 不在快照里（编辑器会写），
+    # 所以场景路径要点名；脚本资产目录同理。
+    "verify_skyset_vertical_slice": [
+        "engine/flight/**",
+        "engine/assets/Mesh.*",             # 浮岛原语
+        "engine/scene/SceneSerializer.*",   # GameStart 飞行配置往返
+        "engine/scene/InteractionRuntime.*",# 规则 → 旗标 / 具名钩子
+        "runtime/PlayerController.*",       # 运行时飞行分支
+        "runtime/RuntimeApp.*",             # 解锁门 + 出生点复制
+        "editor/EditorScene.*",             # 编辑器出生点复制
+        "editor/EditorApp.*",               # 编辑器 Play 飞行分支
+        "editor/EditorContext.*",           # 浮岛场景收起编辑器地板/栅格
+        "assets/scenes/skyset_start_island.json",
+        "assets/scripts/skyset_crystal.vks"],
+
+    # 云海航道：复用纵切片的引擎链，重点是"飞行玩家仍被交互体积分"这条
+    # 不变量 + 着陆区资产本身。
+    "verify_skyset_cloudlane": [
+        "engine/flight/**",
+        "engine/interaction/**",            # 体积判定 / 规则 → 旗标 / 钩子
+        "engine/scene/InteractionRuntime.*",
+        "engine/scene/SceneSerializer.*",
+        "runtime/PlayerController.*",       # 飞行分支保留 CharacterController
+        "runtime/RuntimeApp.*",
+        "editor/EditorApp.*",               # 编辑器 Play 飞行分支
+        "assets/scenes/skyset_cloudlane.json",
+        "assets/scripts/skyset_cloudlane.vks"],
+
+    # 翼两态：GLB 三命名 mesh + 分组切换链路 + 出厂配置 + 两个场景
+    # （起始岛跑解锁转换、云海航道跑出生即展开）。
+    "verify_skyset_wings": [
+        "engine/character/WingVariants.*",  # 分组/幂等/归属/让位 + 自检
+        "tools/gen_skyset_character.py",    # GLB 三命名 mesh 生成
+        "assets/models/characters/skyset_boy.glb",
+        "assets/game.json",                 # 出厂 player.model
+        "runtime/PlayerController.*",       # attach 摆态 + 飞行分支
+        "runtime/RuntimeApp.*",             # simulate 逐帧切换
+        "editor/EditorScene.*",             # bind 后摆态（rig pass 之后）
+        "editor/EditorApp.*",               # runPlayers 逐帧切换
+        "assets/scenes/skyset_start_island.json",
+        "assets/scenes/skyset_cloudlane.json"],
+
+    # 岛面圆盘地面：物理层 + 两宿主地面读端 + 场景契约 + SCHEMA 清账。
+    "verify_skyset_island_ground": [
+        "engine/physics/IslandGround.*",    # 圆盘纯函数 + 收集 + 自检
+        "engine/physics/CharacterController.*",  # ⑥ 贴地的第三候选（G 组）
+        "engine/physics/PhysicsWorld.*",    # setIslandDiscs
+        "engine/physics/ScenePhysics.*",    # buildSceneWorld 收集（两宿主共用）
+        "runtime/PlayerController.*",       # 运行时贴地/足迹链路
+        "editor/EditorApp.*",               # editorGroundHeight 无地面语义
+        "engine/ecs/ComponentSchema.h",     # 48/24 → 51/27 清账
+        "assets/scenes/skyset_start_island.json",
+        "assets/scenes/skyset_cloudlane.json"],
 }
 
 

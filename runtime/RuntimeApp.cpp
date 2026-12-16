@@ -11,6 +11,7 @@
 #include "animation/ExpressionDriver.h" // B6：表情预设 + 眨眼/口型驱动
 #include "character/MannequinSkeleton.h"  // UE5 标准骨架（35 根骨）
 #include "character/ViewRig.h"   // 第一/第三人称的装配与相机口径（唯一一份）
+#include "character/WingVariants.h"  // 翼两态（星蚀浮岛阶段③）
 #include "core/Build.h"
 #include "core/CpuProfiler.h"
 #include "core/Input.h"
@@ -496,6 +497,10 @@ ecs::Entity spawnPlayerFromGameStart(scene::Scene& scene,
         pcC.eyeOffset = gsCfg.eyeOffset;
         pcC.hideBodyFirstPerson = gsCfg.hideBodyInFirstPerson;
         pcC.viewBlendSeconds = gsCfg.viewBlendSeconds;
+        // 风帆滑翔艇（星蚀浮岛）：飞行配置 + 解锁旗标从出生点抄过来。
+        pcC.flightEnabled = gsCfg.flightEnabled;
+        pcC.flight = gsCfg.flight;
+        pcC.flightUnlockFlag = gsCfg.flightUnlockFlag;
         // 朝向口径按出生视角定（UE：两个模板各一个 Pawn 类，各写各的）。
         // 第一人称锁控制器 yaw，第三人称朝移动方向。换视角时由
         // `character::setViewMode` 同步这一位。
@@ -548,6 +553,9 @@ ecs::Entity spawnPlayerFromGameStart(scene::Scene& scene,
 
     // 第一人称：藏身体、留影子（`bOwnerNoSee` + `bCastHiddenShadow`）。
     // 返回改了几个网格 → 日志里能看出"身体真的建出来了、也真的藏了"。
+    // 翼两态默认态不在这里摆：PlayerController::attach 里还有一次
+    // 视角装配（同样整批重置子网格可见性），翼默认态由它之后的那次
+    // updateWingVariants 摆（见 PlayerController.cpp attach）。
     int hiddenMeshes = -1;
     if (pc2) {
         hiddenMeshes = character::applyBodyVisibility(
@@ -1549,9 +1557,11 @@ void RuntimeApp::buildPhysics() {    // 与编辑器**同一份**绑定逻辑（
         VK_LOG_INFO("GAME-PHYS disabled by scene settings");
         return;
     }
-    VK_LOG_INFO("GAME-PHYS world built — %d body(ies) (ground=%d triggers=%d "
+    VK_LOG_INFO("GAME-PHYS world built — %d body(ies) (ground=%d islands=%d "
+                "triggers=%d "
                 "materials=%d) from %d rigid entities",
-                m_binding.bodies, m_binding.ground ? 1 : 0, m_binding.triggers,
+                m_binding.bodies, m_binding.ground ? 1 : 0, m_binding.islands,
+                m_binding.triggers,
                 m_binding.materials, m_binding.rigidEntities);
 }
 
@@ -2530,6 +2540,16 @@ void RuntimeApp::simulate(float dt) {
     //   开始交互"）。注意只门控这一处，不动 tickPlayerAnimation —— 否则
     //   人会僵在出生点一动不动，看起来像卡死；点了之后才突然开始呼吸。
     if (m_player) {
+        // 星蚀浮岛 progression：飞行解锁门。玩家的 PlayerComponent 上若配了
+        // flightUnlockFlag，就用旗标值决定这一帧能不能起飞；没配 = 恒可飞。
+        // 每帧写（旗标可能被脚本在这一帧稍早改掉），走桥层自己的 m_flags。
+        {
+            ecs::Entity pe = m_player->entity();
+            const auto* pc = activeScene().world().get<ecs::PlayerComponent>(pe);
+            if (pc && !pc->flightUnlockFlag.empty())
+                m_player->setFlightUnlocked(m_flags.get(
+                    pc->flightUnlockFlag) > 0.0);
+        }
         if (m_mouseCaptured)
             m_player->update(activeScene(), m_binding.world.get(), dt);
         else if (!m_mouseIdleLogged) {
@@ -2537,6 +2557,19 @@ void RuntimeApp::simulate(float dt) {
             m_mouseIdleLogged = true;
             VK_LOG_INFO("GAME-MOUSE captured=0 (click the viewport to "
                         "take control; player input is frozen until then)");
+        }
+        // 翼两态（星蚀浮岛阶段③）：排在 m_player->update **之后** ——
+        // 视角切换会整批重置玩家子网格可见性（applyBodyVisibility），晚
+        // 一步才不会被覆盖回去；flying() 也是这一帧的最新值，解锁当帧就
+        // 展开翼。与编辑器 runPlayers 同一份实现。
+        // 注：flying() = m_flightInitialized，旗标被回退时它不重置 ——
+        // 当前游戏里旗标只置不清（skyset_crystal.vks），两宿主一致。
+        {
+            const ecs::Entity pe = m_player->entity();
+            const auto* pc =
+                activeScene().world().get<ecs::PlayerComponent>(pe);
+            character::updateWingVariants(activeScene(), pe,
+                pc && pc->flightEnabled && m_player->flying());
         }
     }
 

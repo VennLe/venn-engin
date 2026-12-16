@@ -1,6 +1,7 @@
 #include "water/WaterWaves.h"
 #include "water/WaterSpectrum.h"  // #W-OPTICS：频谱/光学数据层自检并入本套件
 #include "water/WaterFlood.h"     // #W-FLOOD：全域水位 / 深度差裁剪数据层
+#include "water/WaterSplash.h"    // #W-SPLASH：浪尖水花数据层自检并入本套件
 
 #include <algorithm>
 #include <cmath>
@@ -150,9 +151,10 @@ int runWaterWavesSelfTest() {
     // verify_engine_p2.py 硬断言 modules=9，套件总数也仍是 20）。
     const int specFail = waterspec::runWaterSpectrumSelfTest();
     const int floodFail = waterflood::runWaterFloodSelfTest();
+    const int splashFail = watersplash::runSplashSelfTest();
     std::printf("WATER-TOTAL pass=%d fail=%d\n", g_pass,
-                g_fail + specFail + floodFail);
-    return (g_fail + specFail + floodFail) == 0 ? 0 : 1;
+                g_fail + specFail + floodFail + splashFail);
+    return (g_fail + specFail + floodFail + splashFail) == 0 ? 0 : 1;
 }
 
 } // namespace water

@@ -1,0 +1,868 @@
+{
+  "version": 1,
+  "generator": "skyset cloudlane —— 云海航道 / 飞抵更高岛 / 着陆信标",
+  "camera": {
+    "target": [
+      470,
+      40,
+      52
+    ],
+    "yaw": 0.85,
+    "pitch": 0.3,
+    "distance": 190.0,
+    "fov": 55.0
+  },
+  "light": {
+    "direction": [
+      0.6,
+      0.32,
+      -0.42
+    ],
+    "color": [
+      1.0,
+      0.78,
+      0.52
+    ],
+    "intensity": 1.1,
+    "castsShadow": true,
+    "ambientScale": 0.55
+  },
+  "environment": {
+    "zenith": [
+      0.12,
+      0.32,
+      0.66
+    ],
+    "horizon": [
+      0.86,
+      0.66,
+      0.5
+    ],
+    "ground": [
+      0.44,
+      0.38,
+      0.52
+    ],
+    "cloudColor": [
+      0.82,
+      0.88,
+      0.94
+    ],
+    "cloudCoverage": 0.55,
+    "cloudThickness": 0.7,
+    "cloudScale": 1.1,
+    "cloudHeight": 700.0,
+    "cloudSpeed": 0.01,
+    "cloudShadow": 0.5,
+    "cloudEdgeSharpness": 0.55,
+    "exposure": 0.75,
+    "starAmount": 0.0,
+    "starBrightness": 0.0,
+    "sunDirection": [
+      0.82,
+      -0.54,
+      0.2
+    ],
+    "sunIntensity": 0.9,
+    "sunAngularRadius": 0.032,
+    "horizonGlow": 0.7
+  },
+  "physics": {
+    "enabled": true,
+    "groundPlane": false,
+    "fixedTimeStep": 0.0166666675,
+    "maxSubSteps": 4,
+    "allowSleep": true
+  },
+  "entities": [
+    {
+      "name": "LaunchIsland",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": true,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "island",
+        "size": 55.0,
+        "segments": 56,
+        "rings": 14,
+        "seed": 7,
+        "name": "launchisland"
+      },
+      "primitive": {
+        "kind": "island",
+        "size": 55.0,
+        "radius": 55.0,
+        "segments": 56,
+        "rings": 14
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_LaunchIsland",
+        "baseColor": [
+          0.55,
+          0.95,
+          0.68
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0,
+          0,
+          0
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 3.0,
+        "rampSoftness": 0.12
+      }
+    },
+    {
+      "name": "Slab_1",
+      "transform": {
+        "position": [
+          95,
+          0,
+          6
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          0.22
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cylinder",
+        "size": 11.0,
+        "segments": 20,
+        "rings": 8,
+        "seed": 3,
+        "name": "slab_1"
+      },
+      "primitive": {
+        "kind": "cylinder",
+        "size": 11.0,
+        "radius": 11.0,
+        "segments": 20,
+        "rings": 8
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_Slab_1",
+        "baseColor": [
+          0.72,
+          0.68,
+          0.62
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0,
+          0,
+          0
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0,
+        "rampSoftness": 0.12
+      }
+    },
+    {
+      "name": "Slab_2",
+      "transform": {
+        "position": [
+          180,
+          18,
+          13
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          0.22
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cylinder",
+        "size": 10.0,
+        "segments": 22,
+        "rings": 8,
+        "seed": 3,
+        "name": "slab_2"
+      },
+      "primitive": {
+        "kind": "cylinder",
+        "size": 10.0,
+        "radius": 10.0,
+        "segments": 22,
+        "rings": 8
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_Slab_2",
+        "baseColor": [
+          0.72,
+          0.68,
+          0.62
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0,
+          0,
+          0
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0,
+        "rampSoftness": 0.12
+      }
+    },
+    {
+      "name": "Slab_3",
+      "transform": {
+        "position": [
+          265,
+          -12,
+          21
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          0.22
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cylinder",
+        "size": 9.5,
+        "segments": 24,
+        "rings": 8,
+        "seed": 3,
+        "name": "slab_3"
+      },
+      "primitive": {
+        "kind": "cylinder",
+        "size": 9.5,
+        "radius": 9.5,
+        "segments": 24,
+        "rings": 8
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_Slab_3",
+        "baseColor": [
+          0.72,
+          0.68,
+          0.62
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0,
+          0,
+          0
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0,
+        "rampSoftness": 0.12
+      }
+    },
+    {
+      "name": "Slab_4",
+      "transform": {
+        "position": [
+          350,
+          26,
+          30
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          0.22
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cylinder",
+        "size": 9.0,
+        "segments": 26,
+        "rings": 8,
+        "seed": 3,
+        "name": "slab_4"
+      },
+      "primitive": {
+        "kind": "cylinder",
+        "size": 9.0,
+        "radius": 9.0,
+        "segments": 26,
+        "rings": 8
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_Slab_4",
+        "baseColor": [
+          0.72,
+          0.68,
+          0.62
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0,
+          0,
+          0
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0,
+        "rampSoftness": 0.12
+      }
+    },
+    {
+      "name": "TempleIsland",
+      "transform": {
+        "position": [
+          470,
+          40,
+          46
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": true,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "island",
+        "size": 72.0,
+        "segments": 64,
+        "rings": 16,
+        "seed": 19,
+        "name": "templeisland"
+      },
+      "primitive": {
+        "kind": "island",
+        "size": 72.0,
+        "radius": 72.0,
+        "segments": 64,
+        "rings": 16
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_TempleIsland",
+        "baseColor": [
+          0.78,
+          0.8,
+          0.9
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0,
+          0,
+          0
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 3.0,
+        "rampSoftness": 0.12
+      }
+    },
+    {
+      "name": "GuideCrystal_1",
+      "transform": {
+        "position": [
+          95,
+          0,
+          13
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          0.9,
+          0.9,
+          2.0
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "sphere",
+        "size": 1.6,
+        "segments": 20,
+        "rings": 12,
+        "seed": 0,
+        "name": "guidecrystal_1"
+      },
+      "primitive": {
+        "kind": "sphere",
+        "size": 1.6,
+        "radius": 1.6,
+        "segments": 20,
+        "rings": 12
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_GuideCrystal_1",
+        "baseColor": [
+          0.08,
+          0.03,
+          0.35
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0.03,
+          0.01,
+          0.22
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0,
+        "rampSoftness": 0.12
+      }
+    },
+    {
+      "name": "GuideCrystal_2",
+      "transform": {
+        "position": [
+          180,
+          18,
+          20
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          0.9,
+          0.9,
+          2.0
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "sphere",
+        "size": 1.6,
+        "segments": 20,
+        "rings": 12,
+        "seed": 0,
+        "name": "guidecrystal_2"
+      },
+      "primitive": {
+        "kind": "sphere",
+        "size": 1.6,
+        "radius": 1.6,
+        "segments": 20,
+        "rings": 12
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_GuideCrystal_2",
+        "baseColor": [
+          0.08,
+          0.03,
+          0.35
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0.03,
+          0.01,
+          0.22
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0,
+        "rampSoftness": 0.12
+      }
+    },
+    {
+      "name": "GuideCrystal_3",
+      "transform": {
+        "position": [
+          265,
+          -12,
+          28
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          0.9,
+          0.9,
+          2.0
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "sphere",
+        "size": 1.6,
+        "segments": 20,
+        "rings": 12,
+        "seed": 0,
+        "name": "guidecrystal_3"
+      },
+      "primitive": {
+        "kind": "sphere",
+        "size": 1.6,
+        "radius": 1.6,
+        "segments": 20,
+        "rings": 12
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_GuideCrystal_3",
+        "baseColor": [
+          0.08,
+          0.03,
+          0.35
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0.03,
+          0.01,
+          0.22
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0,
+        "rampSoftness": 0.12
+      }
+    },
+    {
+      "name": "GuideCrystal_4",
+      "transform": {
+        "position": [
+          350,
+          26,
+          37
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          0.9,
+          0.9,
+          2.0
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "sphere",
+        "size": 1.6,
+        "segments": 20,
+        "rings": 12,
+        "seed": 0,
+        "name": "guidecrystal_4"
+      },
+      "primitive": {
+        "kind": "sphere",
+        "size": 1.6,
+        "radius": 1.6,
+        "segments": 20,
+        "rings": 12
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_GuideCrystal_4",
+        "baseColor": [
+          0.08,
+          0.03,
+          0.35
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0.03,
+          0.01,
+          0.22
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0,
+        "rampSoftness": 0.12
+      }
+    },
+    {
+      "name": "CloudWhale",
+      "transform": {
+        "position": [
+          250,
+          -230,
+          120
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          2.0,
+          0.9,
+          0.9
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "sphere",
+        "size": 16.0,
+        "segments": 28,
+        "rings": 16,
+        "seed": 0,
+        "name": "cloudwhale"
+      },
+      "primitive": {
+        "kind": "sphere",
+        "size": 16.0,
+        "radius": 16.0,
+        "segments": 28,
+        "rings": 16
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_CloudWhale",
+        "baseColor": [
+          0.52,
+          0.72,
+          0.92
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0.04,
+          0.08,
+          0.2
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0,
+        "rampSoftness": 0.12,
+        "alphaMode": "blend"
+      }
+    },
+    {
+      "name": "CloudLaneLanding",
+      "transform": {
+        "position": [
+          470,
+          40,
+          60
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          2.4
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "locked": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "sphere",
+        "size": 4.0,
+        "segments": 20,
+        "rings": 12,
+        "seed": 0,
+        "name": "cloudlanelanding"
+      },
+      "primitive": {
+        "kind": "sphere",
+        "size": 4.0,
+        "radius": 4.0,
+        "segments": 20,
+        "rings": 12
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_LandingBeacon",
+        "baseColor": [
+          0.42,
+          0.26,
+          0.82
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0.03,
+          0.01,
+          0.22
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0,
+        "rampSoftness": 0.12
+      },
+      "script": {
+        "path": "scripts/skyset_cloudlane.vks",
+        "enabled": true,
+        "timeScale": 1.0
+      },
+      "interactable": {
+        "shape": "sphere",
+        "radius": 22.0,
+        "auto": true,
+        "state": "idle",
+        "cooldown": 0.3,
+        "rules": [
+          {
+            "on": "interact",
+            "from": "idle",
+            "to": "reached",
+            "call": "cloudLaneArrived",
+            "actions": [
+              {
+                "kind": "setFlag",
+                "key": "sky.cloudlane.landed",
+                "value": 1.0
+              }
+            ]
+          },
+          {
+            "on": "interact",
+            "from": "reached",
+            "to": "reached",
+            "actions": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "GameStart",
+      "transform": {
+        "position": [
+          0,
+          0,
+          4
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "gameStart": {
+        "yaw": 0.0,
+        "enabled": true,
+        "mode": "third",
+        "spawnOnRun": true,
+        "flightEnabled": true,
+        "flight": {
+          "thrustAccel": 26.0,
+          "maxSpeed": 42.0,
+          "liftCoeff": 0.0016,
+          "gravity": 9.8,
+          "drag": 0.0012,
+          "steerRate": 1.9,
+          "pitchRate": 1.5,
+          "pitchLimit": 1.25,
+          "boostMultiplier": 1.8,
+          "wind": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "unlockFlag": ""
+        }
+      }
+    }
+  ]
+}

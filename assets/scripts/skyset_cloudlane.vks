@@ -1,0 +1,21 @@
+# skyset_cloudlane.vks —— 《星蚀浮岛》云海航道：飞抵更高岛 → 着陆信标 → 到达旗标
+#
+# 挂法：着陆区交互体（CloudLaneLanding）挂这份脚本，规则上填
+#       `"call": "cloudLaneArrived"`。具名钩子不由帧相位触发：runFrame
+#       永不跑它，只由交互规则按名调（飞行玩家保留 CharacterControllerComponent，
+#       位置每帧写回，交互在其后 tick → 飞进体积即命中，实测 winFired=1）。
+#
+# 到达旗标进存档。交互规则的 emit 只通知别的系统；旗标由本脚本写，
+# 于是 EDITOR-FLAG 锚点带 writer=script 可供端到端验收核对。
+#
+# ⚠ .vks 语法边界（写错不崩不红、整份 not runnable、print 一行不打）：
+#   let 只在顶层；没有 return（提前返回用嵌套 if）；没有 time_step()。
+
+on call cloudLaneArrived {
+    if (getFlag("sky.cloudlane.reached") < 0.5) {
+        setFlag("sky.cloudlane.reached", 1)
+        print("SKYSET-CLOUDLANE reached=1 source=landing")
+    } else {
+        print("SKYSET-CLOUDLANE reached=already")
+    }
+}

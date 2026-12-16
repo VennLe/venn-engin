@@ -41,10 +41,34 @@ constexpr float kDefaultWindSpeed = 9.0f;     // 主层风速，m/s
 constexpr float kLayerSpans[3] = {128.0f, 32.0f, 8.0f};  // 覆盖跨度（米）
 constexpr float kLayerWeights[3] = {0.62f, 0.26f, 0.12f}; // 大浪主导
 constexpr float kLayerDrift[3] = {0.25f, 0.55f, 0.90f};   // 各层漂移系数
+
+// 各层的整数频带（每 tile 的周期数）。波矢分量 magX/magZ 各在 [lo,hi] 里取，
+// |k| = √(magX²+magZ²) ∈ [lo·√2, hi·√2]，物理波长 λ = span / |k|。
+//
+// ⚠⚠ **上界必须满足 hi[i] ≥ (span[i]/span[i+1])·lo[i+1]，这里就是 4·lo[i+1]**：
+// 否则层 i 的最短波长 λ_min = span[i]/(hi[i]·√2) 会**大于**层 i+1 的最长波长
+// λ_max = span[i+1]/(lo[i+1]·√2)，中间那段波长完全没有能量。断档的视觉表现是
+// "只有几条几十米的大浪 + 一层厘米级细噪声，中间尺度全空"，读成"粗糙"，
+// 而且**不报任何错**（频谱生成、峰值归一化、自检全过）。
+//   P0 时期是 {1..3}/{4..9}/{10..22} → λ 覆盖 30–90 / 2.5–5.7 / 0.26–0.57 m，
+//   5.7–30 m 与 0.57–2.5 m 两段全空。现在的频带：
+//     层0 [1,16] → λ 5.66–90.5 m
+//     层1 [4, 8] → λ 2.83–5.66 m
+//     层2 [2,22] → λ 0.257–2.83 m
+//   三段首尾相接，连续覆盖 0.257–90.5 m。
+//
+// ⚠ **为什么不是把层2 的 lo 留在 10、把层1 的 hi 抬到 40**：那样也能接上，
+//   但层1 的 λ_min 会从 2.51 m 掉到 0.57 m → 几何频带裁剪（P0-1）会把整层
+//   归零，A/B 实证里"中浪层权重 0→1"的收益直接倒退，水面只剩大浪起伏。
+//   把层2 的 lo 降到 2，层1 的 hi 只需 8 → λ_min 2.83 m 仍 > 4×0.5 m 网格，
+//   几何权重保持满值。这是"补断档"与"保住 P0 收益"的唯一同时解。
+constexpr int kLayerLo[3] = {1, 4, 2};
+constexpr int kLayerHi[3] = {16, 8, 22};
 constexpr float kShoreDepth = 3.2f;           // 近岸衰减阈值（米）
 constexpr float kFoamAreaRatio = 0.85f;       // 面积比低于此值开始积沫
 constexpr float kFoamDecay = 0.85f;           // 白沫消散速率（1/s）
-constexpr float kFoamHistory = 0.55f;         // 回溯时长（秒）
+constexpr float kFoamHistory = 0.55f;         // 回溯步长（秒）
+constexpr int kFoamTaps = 6;                  // 多时刻累积步数（共 3.3 s）
 constexpr float kAbsorbSigma[3] = {0.62f, 0.28f, 0.16f};  // R 衰减最快
 constexpr float kCausticGain = 2.6f;          // 波面曲率 → 聚光
 constexpr float kBladeNorm = 1.0f;
@@ -69,6 +93,16 @@ inline float hash01(std::uint32_t seed, std::uint32_t a, std::uint32_t b) {
            16777216.0f;
 }
 
+// #W-P2：与 GLSL vennHash21 同形的**整数格点** hash（细波纹用）。
+// GLSL 侧入参是 floatBitsToUint(cell)，这里直接用格点整数的位模式；
+// 自检只需证明"大坐标下 hash 仍然均匀、不塌成常量"，不必逐位相同。
+// 旧的 fract(p*vec2(123.34,456.21)) 在 |p|>1000 时单精度丢尾数 → 退化。
+inline float hash21Int(std::int32_t cx, std::int32_t cz) {
+    const std::uint32_t h = hashU32(static_cast<std::uint32_t>(cx) ^
+                                    hashU32(static_cast<std::uint32_t>(cz)));
+    return static_cast<float>(h & 0x00ffffffU) / 16777216.0f;
+}
+
 // 每层用不同的**整数频带**做周期正弦和 → 纹理严格 tileable
 // （uv 越界靠 sampler 的 repeat 寻址，边界必须逐点连续）。
 //
@@ -78,23 +112,34 @@ inline float hash01(std::uint32_t seed, std::uint32_t a, std::uint32_t b) {
 //   实测水面会出现醒目的白色 X 形交叉亮带（2026-11-20）。现在改为
 //   「整数频率 + 四象限符号随机」，既保持周期性又让波向散开。
 inline float layerAt(int layer, float u, float v, std::uint32_t seed) {
-    // 频带（每 tile 的周期数）：大浪 1..3、中浪 4..9、细浪 10..22
-    const int lo[3] = {1, 4, 10};
-    const int hi[3] = {3, 9, 22};
-    const int count[3] = {12, 14, 16};   // 项数够多才读成"碎浪"而非条纹
+    const int* lo = kLayerLo;
+    const int* hi = kLayerHi;
+    const int count[3] = {16, 14, 20};   // 层0/2 频带变宽 → 项数加；层1 反而收窄
     float sum = 0.0f, norm = 0.0f;
     for (int n = 0; n < count[layer]; ++n) {
-        const float f = hash01(seed, layer * 64 + n, 11);
+        const std::uint32_t id = static_cast<std::uint32_t>(layer * 64 + n);
+        const float f = hash01(seed, id, 11);
         const int magX = lo[layer] + static_cast<int>(
             std::floor(f * static_cast<float>(hi[layer] - lo[layer] + 1)));
         const int magZ = lo[layer] + static_cast<int>(
-            std::floor(hash01(seed, layer * 64 + n, 12) *
+            std::floor(hash01(seed, id, 12) *
                        static_cast<float>(hi[layer] - lo[layer] + 1)));
         // 四象限：符号随机但保持整数 → 波向散开且仍严格周期
-        const int sx = (hash01(seed, layer * 64 + n, 15) < 0.5f) ? -1 : 1;
-        const int sz = (hash01(seed, layer * 64 + n, 16) < 0.5f) ? -1 : 1;
+        const int sx = (hash01(seed, id, 15) < 0.5f) ? -1 : 1;
+        const int sz = (hash01(seed, id, 16) < 0.5f) ? -1 : 1;
         const float amp = 1.0f / (1.0f + static_cast<float>(n) * 0.40f);
-        const float phase = hash01(seed, layer * 64 + n, 14) * 6.2831853f;
+        // #W-P2 打散细浪格点：旧的 phase 只取一个 [0,2π)，所有项的整数
+        //   波矢仍精确落在 tile 格点上；20 项里低频那几条在 8 m tile 内
+        //   形成 5~6 m 的规则重复（A/B 截图里那圈细暗线）。这里给相位再叠
+        //   一个**随整数波矢变化**的确定性偏移，并让部分项用 0.5 倍频的
+        //   相位错开。频率仍是整数 → REPEAT 边界逐点连续，tile 不被破坏；
+        //   变的是各条波的相对相位，格点因此互相错开而不再对齐成网。
+        //   ⚠ 只动 phase，不动 kdx/kdz：一旦波矢变非整数，u=0 与 u=1
+        //     不再相等，REPEAT 会出现接缝（项目里踩过，见文件头）。
+        const float jitter = hash01(seed, id, 17) * 6.2831853f;
+        const float phase = hash01(seed, id, 14) * 6.2831853f +
+                            jitter * (0.35f + 0.30f *
+                                      hash01(seed, id, 18));
         const float kdx = static_cast<float>(sx * magX);
         const float kdz = static_cast<float>(sz * magZ);
         sum += amp * std::sin(6.2831853f * (kdx * u + kdz * v) + phase);
@@ -181,6 +226,19 @@ inline float foamAccum(float now, float past) {
     return std::max(now, decayed);
 }
 
+// 多时刻累积的**权重链**（与 water_common.glsl 的 VENN_FOAM_TAPS 循环同形）。
+// 这里只算"给定 K 个历史压缩值时的输出"，空间采样在 GLSL 侧做；把权重链
+// 放在 CPU 纯函数里是为了自检能验到"旧值衰减得更狠、新值不会被旧值盖掉"。
+inline float foamAccumHistory(float now, const float* past, int count) {
+    float s = now;
+    float decay = std::exp(-kFoamDecay * kFoamHistory);
+    for (int k = 0; k < std::min(count, kFoamTaps - 1); ++k) {
+        s = std::max(s, past[k] * decay);
+        decay *= std::exp(-kFoamDecay * kFoamHistory);
+    }
+    return s;
+}
+
 // Beer–Lambert：红光衰减最快，clarity 越大整体越透。
 inline glm::vec3 absorbRGB(float depth, float clarity) {
     const float c = std::max(clarity, 0.02f);
@@ -222,6 +280,52 @@ inline int runWaterSpectrumSelfTest() {
           "smaller span samples finer");
     check(kLayerWeights[0] > kLayerWeights[1] &&
           kLayerWeights[1] > kLayerWeights[2], "big wave dominates");
+
+    // #W-P2：整数 hash 在大坐标下必须仍然分布均匀。
+    // 旧式 fract(p*vec2(123.34,456.21)) 在 |p|≈5000 时单精度尾数耗尽，
+    // 相邻格点被压成同一个值：实测 4096 个格点里只有 ~90 个不同输出、最大
+    // 值 0.64、均值 0.16（本该 0.5）。整数 hash 没有这个问题。
+    {
+        float oldSum = 0.0f, oldMax = 0.0f;
+        float newSum = 0.0f, newMin = 1.0f, newMax = 0.0f;
+        for (int i = 0; i < 64; ++i) {
+            for (int j = 0; j < 64; ++j) {
+                const float px = 5000.0f + static_cast<float>(i);
+                const float pz = 5000.0f + static_cast<float>(j);
+                // 旧 hash（float 版，故意复刻来证明退化）
+                float ox = px * 123.34f, oz = pz * 456.21f;
+                ox -= std::floor(ox); oz -= std::floor(oz);
+                const float prod = ox * oz;
+                const float o = prod - std::floor(prod);
+                oldSum += o; oldMax = std::max(oldMax, o);
+                // 新 hash（整数版）
+                const float n = hash21Int(5000 + i, 5000 + j);
+                newSum += n;
+                newMin = std::min(newMin, n); newMax = std::max(newMax, n);
+            }
+        }
+        const float oldMean = oldSum / 4096.0f;
+        const float newMean = newSum / 4096.0f;
+        check(newMean > 0.45f && newMean < 0.55f,
+              "integer hash uniform at xz=5000 (mean ~0.5)");
+        check(newMin < 0.05f && newMax > 0.95f,
+              "integer hash full range at xz=5000");
+        check(oldMean < 0.35f || oldMax < 0.9f,
+              "legacy float hash degenerate (regression witness)");
+    }
+
+    // 频带首尾相接：层 i 的最短波长 ≤ 层 i+1 的最长波长。
+    //   span[i]/(hi[i]·√2) ≤ span[i+1]/(lo[i+1]·√2)
+    //   ⟺ hi[i] ≥ span[i]/span[i+1] · lo[i+1] = 4·lo[i+1]
+    // 断档不报任何错，只能靠这条断言拦住（P0 时期缺的就是它）。
+    const float kRoot2 = 1.41421356f;
+    for (int i = 0; i < 2; ++i) {
+        const float lmin = kLayerSpans[i] /
+                           (static_cast<float>(kLayerHi[i]) * kRoot2);
+        const float lmaxNext = kLayerSpans[i + 1] /
+                               (static_cast<float>(kLayerLo[i + 1]) * kRoot2);
+        check(lmin <= lmaxNext * 1.02f, "spectral band contiguous");
+    }
 
     const auto a = generateSpectrum();
     const auto b = generateSpectrum();
@@ -265,6 +369,20 @@ inline int runWaterSpectrumSelfTest() {
           "more compression more foam");
     check(foamAccum(0.2f, 1.0f) > 0.2f, "foam accumulates from history");
     check(foamAccum(0.0f, 1.0f) < 1.0f, "foam dissipates over time");
+    // 多时刻：旧 Compression 的权重必须严格递减，且扩窗口不能让白沫变少。
+    // ⚠ 别用"历史全是 1"来测"多步 > 单步"：第一步就已经饱和到 e^{-decay·Δ}，
+    //   后面权重更小，结果**恰好等于**单步 —— 断言会假红（实测踩过）。
+    //   要验持续性，得让当前为 0、压缩发生在更早的时刻。
+    const float hist[5] = {0.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    const float multi = foamAccumHistory(0.0f, hist, 5);
+    check(multi > 0.0f, "multi-tap foam survives absent current compression");
+    check(multi <= 1.0f, "multi-tap foam stays bounded");
+    // 同样一个 1.0，放在最近一步必须比放在最远一步权重更大
+    const float recent[5] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    const float oldest[5] = {0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+    check(foamAccumHistory(0.0f, recent, 5) >
+          foamAccumHistory(0.0f, oldest, 5),
+          "older compression decays harder");
     check(areaRatioFromLaplacian(-0.3f) < kFoamAreaRatio,
           "wave crest compresses below 0.85");
 

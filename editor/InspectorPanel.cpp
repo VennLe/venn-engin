@@ -8523,6 +8523,27 @@ void InspectorPanel::drawMeshSection(ecs::Entity e) {
             hint("height is fixed at 2 x radius (Blender's default cylinder)");
             break;
         }
+        case ecs::MeshPrimitive::Island: {
+            // 顶面草甸半径 = radius；周向 = segments；母线纵向 = rings。
+            ImGui::SetNextItemWidth(-110.0f);
+            ImGui::DragFloat(TRL("Radius"), &p.radius, sp(0.05f), 0.5f, 500.0f, "%.3f");
+            probe("Radius");
+            edited |= ImGui::IsItemDeactivatedAfterEdit();
+            meshReset("mesh.radius", "Radius", &ecs::MeshPrimitiveParams::radius, 0.5f);
+            ImGui::SetNextItemWidth(-110.0f);
+            ImGui::DragInt(TRL("Segments"), &p.segments, 0.5f, 3, 256);
+            probe("Segments");
+            edited |= ImGui::IsItemDeactivatedAfterEdit();
+            meshReset("mesh.segments", "Segments", &ecs::MeshPrimitiveParams::segments, 48);
+            ImGui::SetNextItemWidth(-110.0f);
+            ImGui::DragInt(TRL("Rings"), &p.rings, 0.5f, 4, 256);
+            probe("Rings");
+            edited |= ImGui::IsItemDeactivatedAfterEdit();
+            meshReset("mesh.rings", "Rings", &ecs::MeshPrimitiveParams::rings, 24);
+            labels = "Radius,Segments,Rings";
+            hint("floating island: grassy top at z=0, rocky tip hangs below");
+            break;
+        }
         case ecs::MeshPrimitive::None:
             break;
     }
@@ -8536,6 +8557,7 @@ void InspectorPanel::drawMeshSection(ecs::Entity e) {
             case ecs::MeshPrimitive::Plane: kindName = "Plane"; break;
             case ecs::MeshPrimitive::Sphere: kindName = "Sphere"; break;
             case ecs::MeshPrimitive::Cylinder: kindName = "Cylinder"; break;
+            case ecs::MeshPrimitive::Island: kindName = "Island"; break;
             case ecs::MeshPrimitive::None: kindName = "None"; break;
         }
         // 顺带把资产缓存键也带上：键里编着生成参数（builtin/cube/s1.9000），

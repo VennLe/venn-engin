@@ -1,5 +1,7 @@
 #include "PlayerController.h"
 
+#include "character/WingVariants.h"  // 翼两态：attach 时视角装配后摆默认态
+#include "flight/FlightModel.h"
 #include "scene/SpringArm.h"
 #include "scene/LookLimits.h"
 
@@ -166,6 +168,12 @@ bool PlayerController::attach(scene::Scene& scene, physics::PhysicsWorld* world)
                           pc->hideBodyFirstPerson;
         const int meshes = character::applyBodyVisibility(
             scene, m_entity, !hide, pc->bodyShadowWhenHidden);
+        // 翼两态默认态（星蚀浮岛阶段③）：**必须排在本函数的
+        // applyBodyVisibility 之后** —— 视角装具把玩家子网格整批重置
+        // 可见性（不分翼变体），排在它前面会被重新点亮。第一人称藏身体
+        // 时它自己会让位（见 WingVariants.cpp）。逐帧切换在宿主的
+        // m_player->update 之后（RuntimeApp::simulate）。
+        character::updateWingVariants(scene, m_entity, /*flying=*/false);
         // 第一人称一进游戏就平视（0.30 rad 是第三人称"相机在上方"的默认
         // 仰角，搬到第一人称就是"一直低着头看地面"）。
         if (pc->mode == ecs::PlayerMode::FirstPerson) m_pitch = 0.0f;
@@ -276,6 +284,18 @@ void PlayerController::update(scene::Scene& scene, physics::PhysicsWorld* world,
         detach();
         return;
     }
+
+    // ---- 风帆滑翔艇分支（星蚀浮岛）----
+    // 玩家带 PlayerComponent 且 flightEnabled 时，整帧交给飞行物理；
+    // 地面胶囊路径**一行都不执行**，四种既有游戏类型逐位不变。
+    if (const ecs::PlayerComponent* pcFly =
+            w.get<ecs::PlayerComponent>(m_entity);
+        pcFly && pcFly->flightEnabled && m_flightUnlocked) {
+        updateFlight(scene, world, tc, dt, pcFly->flight);
+        return;
+    }
+    // 配了解锁门但还没解锁：本帧走地面路径（玩家在岛上先收集星晶）。
+    // 一旦解锁（宿主写 m_flightUnlocked=true），下一帧自然切到飞行。
 
     // Inspector 里改了尺寸/速度立刻生效（不用重进 Play）
     m_desc.radius = cc->radius;
@@ -668,6 +688,97 @@ void PlayerController::update(scene::Scene& scene, physics::PhysicsWorld* world,
                     m_state.velocity.x, m_state.velocity.y, m_state.velocity.z,
                     m_state.onGround ? 1 : 0, m_armDistance, m_armBlocked ? 1 : 0,
                     m_bodyYaw);
+    }
+}
+
+// ------------------------------------------------------------
+// 风帆滑翔艇整帧（星蚀浮岛，2026-12-16）
+// ------------------------------------------------------------
+// 与地面路径完全隔离：只碰 Transform + 飞行状态 + 相机，不进物理世界、
+// 不做贴地/足迹/弹簧臂地面钳制。控制映射：
+//   · 朝向：鼠标 / 右摇杆 look（复用 m_yaw/m_pitch，符号与地面一致）
+//   · 推力：MoveForward 轴（W 前进油门）；Sprint（右键）= 冲刺推力
+//   · 俯冲：Descend（C / 手柄 B）压头；松手靠升力/重力自然平衡
+//   · 风场：来自 FlightConfig::wind（场景可配）
+// 第一帧把飞行 yaw/pitch 同步到视角，避免"上机瞬间机头指向别处"。
+void PlayerController::updateFlight(scene::Scene& scene,
+                                    physics::PhysicsWorld* world,
+                                    ecs::TransformComponent* tc, float dt,
+                                    const flight::FlightConfig& cfg) {
+    (void)world;  // 飞行不进物理世界（岛间空中无碰撞体）
+    ecs::World& w = scene.world();
+
+    // ---- 视角（与地面同一套 look 输入，符号一致）----
+    const glm::vec2 md = m_input.lookDelta();
+    m_yaw -= md.x * m_sensitivity;
+    m_pitch += md.y * m_sensitivity;
+    m_yaw -= m_input.axis("LookYaw") * 2.6f * dt;
+    m_pitch += m_input.axis("LookPitch") * 1.8f * dt;
+    m_pitch = std::clamp(m_pitch, -scene::kLookUpRad, scene::kLookDownRad);
+    m_yaw = wrapPi(m_yaw);
+
+    if (!m_flightInitialized) {
+        // 机头从当前视角出发：飞行 yaw = 视角 yaw；pitch 用视线仰角
+        // （视角 m_pitch 正 = 相机在上方俯视 → 视线仰角 = -m_pitch）。
+        m_flight.yaw = m_yaw;
+        // 夹到浅滑翔：相机默认俯视 -0.35 直接当机头会让解锁瞬间
+        // 零油门俯冲加速飞走（见 FlightModel::glideEntryPitch）。
+        m_flight.pitch = flight::glideEntryPitch(-m_pitch);
+        m_flightInitialized = true;
+    }
+
+    flight::FlightInput in;
+    in.throttle = std::max(0.0f, m_input.axis("MoveForward"));
+    in.boost = m_input.isHeld("Sprint");
+    // 转向：A/D 直接给 yawAxis（负号让 D=右转对应 yaw 减小，与 look 一致）
+    in.yawAxis = -m_input.axis("MoveRight");
+    // 俯冲：C 压头（pitchAxis 负 = 低头）；look 的俯仰只动相机不动机头，
+    // 这样"看下方"不会意外把艇头栽下去。
+    in.pitchAxis = m_input.isHeld("Descend") ? -1.0f : 0.0f;
+
+    m_flight = flight::stepFlight(cfg, m_flight, in, dt);
+
+    // 机头 yaw/pitch 也跟着转向输入走；鼠标 look 只改变相机观察方向。
+    // （m_flight.yaw/pitch 已由 stepFlight 按 yawAxis/pitchAxis 更新。）
+
+    // ---- 位置写回（直接改局部 Transform，相对位移）----
+    glm::vec3 newPos = flight::integratePosition(tc->position, m_flight, dt);
+    const glm::vec3 delta = newPos - tc->position;
+    tc->position = newPos;
+    m_travelled += glm::length(glm::vec2(delta.x, delta.y));
+
+    // 身体朝向跟机头 yaw（Z-up）
+    tc->rotation.z = m_flight.yaw;
+    m_bodyYaw = m_flight.yaw;
+
+    // ---- 相机：机头后上方的追尾视角（无地面钳制，我们在天上）----
+    const glm::vec3 fwd = flight::forwardDir(m_flight.yaw, m_flight.pitch);
+    const glm::vec3 back = -fwd;
+    const auto* cam = w.get<ecs::CameraComponent>(m_entity);
+    const float dist = cam ? std::max(cam->distance, 6.0f) : 8.0f;
+    const glm::vec3 up = glm::vec3(0.0f, 0.0f, 1.0f);
+    const glm::vec3 camPos = newPos + back * dist + up * (dist * 0.25f);
+    m_posePivot = newPos;
+    m_armDistance = dist;
+    m_armBlocked = false;
+    m_camPitchEff = m_pitch;
+    m_pose.position = camPos;
+    // 相机看向机头前方（用 look 的 pitch 微调俯仰，yaw 跟机头）
+    m_pose.yaw = kPi - m_yaw;
+    m_pose.pitch = m_pitch;
+    if (cam) m_pose.fov = cam->fov;
+
+    if (m_trace) {
+        VK_LOG_INFO("FLIGHT pos=(%.2f,%.2f,%.2f) vel=(%.2f,%.2f,%.2f) "
+                    "yaw=%.2f pitch=%.2f thr=%.2f boost=%d",
+                    static_cast<double>(newPos.x), static_cast<double>(newPos.y),
+                    static_cast<double>(newPos.z),
+                    static_cast<double>(m_flight.velocity.x),
+                    static_cast<double>(m_flight.velocity.y),
+                    static_cast<double>(m_flight.velocity.z),
+                    static_cast<double>(m_flight.yaw),
+                    static_cast<double>(m_flight.pitch),
+                    static_cast<double>(in.throttle), in.boost ? 1 : 0);
     }
 }
 
@@ -1069,7 +1180,10 @@ int runPlayerSelfTest() {
                    std::to_string(afterOne));
     }
 
+    // ---- I. 飞行纯函数自检（星蚀浮岛）：并进 player 套件，不新增套件 ----
+    const int flightFail = flight::runFlightSelfTest();
+
     std::printf("PLAYER-TOTAL pass=%d fail=%d\n", g_plPass, g_plFail);
-    return g_plFail;
+    return g_plFail + flightFail;
 }
 } // namespace runtime

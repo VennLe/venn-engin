@@ -24,6 +24,23 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 
+// 水面网格的**目标顶点间距**（米）。
+//
+// 为什么是 0.5：三层频谱里中浪层的最短波长是 2.51 m（见
+// water_common.glsl 的 VENN_LAYER_LAMBDA_MIN），几何要表达它就得有
+// ≥ 4 采样/波长 → 间距 ≤ 0.63 m；再给 vennGeomBandMask 的 1.25 倍
+// 满权重门槛留余量 → 0.5 m。低于它，中浪层会被裁剪踢出几何，水面只剩
+// 几道 30~90 m 的大涌浪 —— 那是"读成一块缓慢起伏的板"而不是水。
+//
+// ⚠ 这个值与 vennGeomBandMask 是**一对**：只改网格不改裁剪 = 白加密；
+//   只改裁剪不改网格 = 把本来表达得了的层裁掉。两边一起动才有意义。
+//
+// 上限（圆 128 圈 / 512 扇、矩形 256 段）是为了给顶点着色器的开销封顶：
+// 每个顶点要采 9 次频谱纹理（vennSpectrumWaves），最坏 6.6 万顶点 ≈ 60 万
+// 次 VS 纹理采样。超过上限的大水体间距会变粗，届时**由频带裁剪自动把
+// 中浪层踢出几何** —— 网格密度与裁剪是同一套自适应机制的两半。
+constexpr float kSurfaceSpacing = 0.5f;
+
 // 顶点：局部 xy（米）+ 法线 + part。
 //
 // `part` 是这块几何的"角色"，不是可有可无的标记：
@@ -49,6 +66,14 @@ struct MeshData {
     // 与网格配套的**外接**半长（用于水面的视锥剔除与尺寸显示）。
     // 圆形 = (r, r)，矩形 = (halfX, halfZ)。
     glm::vec2 halfExtent{0.0f};
+    // 这份网格的**代表性顶点间距**（米）：径向/周向、segX/segZ 里**较粗**
+    // 的那个。它经 push constant 进着色器，决定哪些频带允许进几何位移
+    // （water_common.glsl::vennGeomBandMask）。
+    //
+    // ⚠ 必须由**生成网格的同一个函数**算出来。间距与层数各写一份的话，
+    //   症状是"水面在某个半径突然变平 / 开始闪"，而且一行错都不报 ——
+    //   这正是裁剪要治的病，别让裁剪自己再犯一次。
+    float spacing = 1.0f;
 };
 
 // 沿一圈边界生成侧壁（顶圈 + 底圈）。`ring` 必须按**逆时针**给，
@@ -91,10 +116,15 @@ void appendSkirt(MeshData& m, const std::vector<glm::vec2>& ring) {
 }
 
 // 矩形的一圈边界，逆时针（从左下角出发沿底边向右）。
-std::vector<glm::vec2> rectRing(glm::vec2 h) {
+//
+// ⚠ `segX` / `segZ` **必须由调用方传进来**，不能在这里自己再算一遍。
+//   侧壁顶圈与水面边界的顶点必须**逐点重合**：water.vert 里两者都加
+//   波浪（`if (inPart < 1.5)`），一旦密度不一致，水面一波动就会从侧壁
+//   上沿脱开一条缝（尤其水高于地形的地方非常明显），而且不报任何错。
+//   这里原本自带一份 `clamp(h*2, 4, 128)`，与 buildRect 的那份逐字相同
+//   —— 相同不代表不会漂移，改一处漏一处就够。
+std::vector<glm::vec2> rectRing(glm::vec2 h, int segX, int segZ) {
     std::vector<glm::vec2> ring;
-    const int segX = std::clamp(static_cast<int>(h.x * 2.0f), 4, 128);
-    const int segZ = std::clamp(static_cast<int>(h.y * 2.0f), 4, 128);
     for (int x = 0; x < segX; ++x) {
         const float f = static_cast<float>(x) / static_cast<float>(segX);
         ring.push_back(glm::vec2(-h.x + 2.0f * h.x * f, -h.y));
@@ -130,8 +160,20 @@ void pushTop(MeshData& m, glm::vec2 p) {
 MeshData buildCircle(float radius) {
     MeshData m;
     const float r = std::max(radius, 0.25f);
-    const int rings = std::clamp(static_cast<int>(r / 1.0f), 6, 64);
-    const int sectors = std::clamp(rings * 3, 24, 192);
+    // 径向 r/spacing 圈、周向 2πr/spacing 扇 → 两个方向**各向同性**。
+    //
+    // ⚠ 周向不能写成 `rings * k`：那样周向间距是 2π/k × 径向间距，与半径
+    //   无关。原来的 `rings * 3` 让最外圈周向间距恒为 2.09 m —— 比径向的
+    //   1 m 粗一倍多，于是**真正卡住几何分辨率的从来是周向**，加密径向
+    //   一点用都没有（这正是"改了 rings 还是闪"的原因）。
+    const int rings = std::clamp(static_cast<int>(r / kSurfaceSpacing), 12, 128);
+    const int sectors = std::clamp(
+        static_cast<int>(2.0f * kPi * r / kSurfaceSpacing), 48, 512);
+    // 间距取**较粗**的那个方向：径向 r/rings 与最外圈周向 2πr/sectors。
+    // 用较细的那个会让裁剪放行一层网格其实采不出来的波 —— 症状是外圈
+    // 一圈闪而内圈正常（因为内圈周向间距小得多）。
+    m.spacing = std::max(r / static_cast<float>(rings),
+                         2.0f * kPi * r / static_cast<float>(sectors));
 
     m.verts.reserve(1 + static_cast<std::size_t>(rings) * sectors);
     pushTop(m, glm::vec2(0.0f, 0.0f));  // 中心
@@ -195,8 +237,16 @@ MeshData buildRect(glm::vec2 halfExtent) {
     MeshData m;
     const float hx = std::max(halfExtent.x, 0.25f);
     const float hz = std::max(halfExtent.y, 0.25f);
-    const int segX = std::clamp(static_cast<int>(hx * 2.0f), 4, 128);
-    const int segZ = std::clamp(static_cast<int>(hz * 2.0f), 4, 128);
+    // 矩形：两个方向各自按 `2·半长 / spacing` 分段（河道长宽比很大，
+    // 两个方向必须独立算，不能共用一个段数）。
+    const int segX = std::clamp(
+        static_cast<int>(2.0f * hx / kSurfaceSpacing), 8, 256);
+    const int segZ = std::clamp(
+        static_cast<int>(2.0f * hz / kSurfaceSpacing), 8, 256);
+    // 与 buildCircle 同一条纪律：取较粗的方向。矩形两个方向密度独立，
+    // 河道（长条）尤其容易出现"顺流方向够密、垂直方向不够"的情况。
+    m.spacing = std::max(2.0f * hx / static_cast<float>(segX),
+                         2.0f * hz / static_cast<float>(segZ));
 
     m.verts.reserve(static_cast<std::size_t>(segX + 1) * (segZ + 1));
     for (int z = 0; z <= segZ; ++z) {
@@ -226,7 +276,8 @@ MeshData buildRect(glm::vec2 halfExtent) {
     }
     // 侧壁：矩形的一圈边界（逆时针）。河道/海水箱从侧面看才有"水体"的
     // 厚度，而不是一张贴在地面上的色块。
-    appendSkirt(m, rectRing(glm::vec2(hx, hz)));
+    // 段数与水面网格**同源**（见 rectRing 的注释：两份公式必然漂移）。
+    appendSkirt(m, rectRing(glm::vec2(hx, hz), segX, segZ));
 
     m.halfExtent = glm::vec2(hx, hz);
     return m;
@@ -245,6 +296,11 @@ MeshData buildFlood(float coverage) {
     MeshData m;
     const float h = std::max(waterflood::clampCoverage(coverage), 0.25f);
     const int seg = std::clamp(static_cast<int>(h), 16, 96);
+    // 全域平面的间距刻意保持 2 m（kCoverageMax = 256 m 时加密会到 26 万
+    // 顶点，而且其中大半铺在无水的陆地上）。它采不出来的那几层由频带
+    // 裁剪在着色器里归零 —— 这正是"裁剪按网格间距算"而不是"写死层数"的
+    // 价值：同一份着色器代码，池塘细网格保留中浪，全域粗网格自动只留大浪。
+    m.spacing = 2.0f * h / static_cast<float>(seg);
 
     m.verts.reserve(static_cast<std::size_t>(seg + 1) * (seg + 1));
     for (int z = 0; z <= seg; ++z) {
@@ -282,6 +338,76 @@ MeshData buildMesh(const water::WaterBody& b) {
     if (b.floodEnabled) return buildFlood(b.floodCoverage);
     if (b.shape == water::Shape::Circle) return buildCircle(b.halfExtent.x);
     return buildRect(b.halfExtent);
+}
+
+// ---------------------------------------------------------------- 频谱 mip 链
+// 256² → 1² 一共 9 级（1 + log2(256)）。
+//
+// ⚠ 采样器与纹理的 mip 数必须**同源**：采样器的 maxLod 若被零初始化留在
+//   0（`VkSamplerCreateInfo si{}` 的默认值），硬件会永远只读第 0 级 ——
+//   整条 mip 链白建，而且**不报任何错**，症状与"没建 mip"完全一样。
+inline uint32_t spectrumMipLevels() {
+    uint32_t levels = 1;
+    for (uint32_t s = static_cast<uint32_t>(waterspec::kTexSize); s > 1;
+         s >>= 1) {
+        ++levels;
+    }
+    return levels;
+}
+
+// 逐级 2×2 盒式滤波，把所有级首尾相接放进一个数组（一次上传搞定）。
+//
+// ⚠ 为什么**不用** vkCmdBlitImage：这张纹理是 **REPEAT 寻址**的
+//   （uv = local / span 必然越界），mip 必须在 tile 边界上仍然连续。
+//   2×2 盒式滤波恰好满足：第 L 级纹素 j 覆盖的 uv 区间
+//   [j/(N/2^L), (j+1)/(N/2^L)] 正好等于第 L-1 级纹素 2j 与 2j+1 的并集
+//   —— 没有任何"边界取不到"的采样，周期性自动保持（周期 N 的信号滤波后
+//   周期 N/2）。而 blit 走 CLAMP_TO_EDGE 的话，边界那一圈会与对侧不一致，
+//   症状是每 128 / 32 / 8 m 一道接缝（正是 mip 想消掉的那种闪烁）。
+struct MipChain {
+    std::vector<waterspec::Texel> data;    // 所有级首尾相接
+    std::vector<uint32_t> sizes;           // 每级边长
+    std::vector<VkDeviceSize> offsets;     // 每级在 data 里的字节偏移
+};
+
+MipChain buildSpectrumMipChain(const std::vector<waterspec::Texel>& base) {
+    MipChain c;
+    c.data = base;
+    uint32_t sz = static_cast<uint32_t>(waterspec::kTexSize);
+    c.sizes.push_back(sz);
+    c.offsets.push_back(0);
+    while (sz > 1) {
+        const uint32_t half = sz / 2;
+        // 源级起点 = 当前末尾往回一个完整级。目的级追加在它**之后**，
+        // 两段不重叠，所以原地 resize 之后按下标取源数据是安全的
+        // （不能先取引用再 resize —— 那会让引用悬垂）。
+        const std::size_t srcBase =
+            c.data.size() - static_cast<std::size_t>(sz) * sz;
+        const std::size_t dstBase = c.data.size();
+        c.data.resize(dstBase + static_cast<std::size_t>(half) * half);
+        for (uint32_t y = 0; y < half; ++y) {
+            for (uint32_t x = 0; x < half; ++x) {
+                const std::size_t r0 = srcBase +
+                    static_cast<std::size_t>(2 * y) * sz + 2 * x;
+                const std::size_t r1 = r0 + sz;
+                const waterspec::Texel& a = c.data[r0];
+                const waterspec::Texel& b = c.data[r0 + 1];
+                const waterspec::Texel& d = c.data[r1];
+                const waterspec::Texel& e = c.data[r1 + 1];
+                waterspec::Texel t;
+                t.r = 0.25f * (a.r + b.r + d.r + e.r);
+                t.g = 0.25f * (a.g + b.g + d.g + e.g);
+                t.b = 0.25f * (a.b + b.b + d.b + e.b);
+                t.a = 0.25f * (a.a + b.a + d.a + e.a);
+                c.data[dstBase + static_cast<std::size_t>(y) * half + x] = t;
+            }
+        }
+        sz = half;
+        c.sizes.push_back(sz);
+        c.offsets.push_back(
+            static_cast<VkDeviceSize>(dstBase) * sizeof(waterspec::Texel));
+    }
+    return c;
 }
 
 VkImageMemoryBarrier imageBarrier(VkImage image, VkImageLayout from,
@@ -368,6 +494,12 @@ bool WaterPass::init(const InitInfo& info) {
     si.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     si.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    // mip：三线性。⚠ maxLod **必须显式写** —— `si{}` 零初始化把它留在 0，
+    // 硬件就永远只读第 0 级，mip 链白建且零报错（症状与没建 mip 完全一样）。
+    // VK_LOD_CLAMP_NONE = 1000，由 image view 的 levelCount 实际封顶。
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    si.minLod = 0.0f;
+    si.maxLod = VK_LOD_CLAMP_NONE;
     VK_CHECK(vkCreateSampler(m_device->get(), &si, nullptr,
                              &m_spectrumSampler));
 
@@ -391,10 +523,14 @@ bool WaterPass::init(const InitInfo& info) {
 // 一张 256² RGBA32F：R/G/B 分别是大浪 / 中浪 / 细浪的高度场，A 是给
 // 泡沫打散用的确定性噪声。三层**分辨率完全相同**，分层靠采样跨度
 // （128 / 32 / 8 m）实现 —— 跨度越小每米纹素越多，即"采样越细"。
+//
+// 带完整 mip 链（9 级）。没有它，细浪层 3.1 cm/纹素，1080p/60° 视场下
+// 约 30 m 外一个像素就盖住一个多纹素 → 全部走样，远处高光乱跳。
 bool WaterPass::createSpectrumTexture() {
-    const auto pixels = waterspec::generateSpectrum();
-    const VkDeviceSize bytes =
-        static_cast<VkDeviceSize>(pixels.size() * sizeof(waterspec::Texel));
+    const MipChain chain = buildSpectrumMipChain(waterspec::generateSpectrum());
+    const uint32_t mips = static_cast<uint32_t>(chain.sizes.size());
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(
+        chain.data.size() * sizeof(waterspec::Texel));
     VkDevice dev = m_device->get();
     const VkFormat fmt = VK_FORMAT_R32G32B32A32_SFLOAT;
 
@@ -404,7 +540,8 @@ bool WaterPass::createSpectrumTexture() {
     ci.format = fmt;
     ci.extent = {static_cast<uint32_t>(waterspec::kTexSize),
                  static_cast<uint32_t>(waterspec::kTexSize), 1u};
-    ci.mipLevels = 1;
+    // ⚠ 这里与采样器的 maxLod 是**一对**（见上面采样器那段注释）。
+    ci.mipLevels = mips;
     ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -428,14 +565,16 @@ bool WaterPass::createSpectrumTexture() {
     vi.image = m_spectrumImage;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = fmt;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    // ⚠ levelCount 必须是 mips 而不是 1：写成 1 的话 view 只暴露第 0 级，
+    //   采样器再怎么要 mip 也拿不到 —— 同样零报错。
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
     VK_CHECK(vkCreateImageView(dev, &vi, nullptr, &m_spectrumView));
 
     rhi::Buffer staging(
         *m_device, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    staging.writeData(pixels.data(), bytes);
+    staging.writeData(chain.data.data(), bytes);
 
     VkCommandBuffer cmd = m_cmdPool->beginOneTime();
     VkImageMemoryBarrier barrier{};
@@ -445,19 +584,24 @@ bool WaterPass::createSpectrumTexture() {
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = m_spectrumImage;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
     barrier.srcAccessMask = 0;
     barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &barrier);
 
-    VkBufferImageCopy region{};
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {static_cast<uint32_t>(waterspec::kTexSize),
-                          static_cast<uint32_t>(waterspec::kTexSize), 1u};
+    // 每级一个 copy region。bufferRowLength / bufferImageHeight 留 0 =
+    // 按 imageExtent 紧密排列（staging 里各级首尾相接，偏移见 chain.offsets）。
+    std::vector<VkBufferImageCopy> regions(mips);
+    for (uint32_t L = 0; L < mips; ++L) {
+        regions[L].bufferOffset = chain.offsets[L];
+        regions[L].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, L, 0, 1};
+        regions[L].imageExtent = {chain.sizes[L], chain.sizes[L], 1u};
+    }
     vkCmdCopyBufferToImage(cmd, staging.get(), m_spectrumImage,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           mips, regions.data());
 
     barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -470,11 +614,11 @@ bool WaterPass::createSpectrumTexture() {
     m_cmdPool->endAndSubmit(cmd);
 
     VK_LOG_INFO("WATER-SPECTRUM size=%d layers=3 spans=%.0f/%.0f/%.0f "
-                "wind=%.1f bytes=%llu",
+                "wind=%.1f mips=%u bytes=%llu",
                 waterspec::kTexSize,
                 waterspec::kLayerSpans[0], waterspec::kLayerSpans[1],
                 waterspec::kLayerSpans[2], waterspec::kDefaultWindSpeed,
-                static_cast<unsigned long long>(bytes));
+                mips, static_cast<unsigned long long>(bytes));
     return true;
 }
 
@@ -622,10 +766,18 @@ void WaterPass::createPipeline() {
     desc.setLayouts.push_back(m_globalSetLayout);
     desc.setLayouts.push_back(m_setLayout);
 
-    // 与地形同样的取舍：push range 声明 64 字节 VERTEX（只放 model）
+    // push range：model（64B）+ meshInfo（16B），仍然只有 VERTEX 阶段。
+    //
+    // ⚠ meshInfo.x = 网格间距，只给**顶点**做几何频带裁剪。片元刻意不读
+    //   它（着色不该依赖网格密度，见 water.frag 里传 0 的那段注释），所以
+    //   stageFlags 不带 FRAGMENT，frag 也不声明 push 块 —— 两边各声明一份
+    //   才是漂移的来源。
+    // ⚠ WaterUboGpu 被 static_assert 与 verify_water_optics/_flood 的 B 组
+    //   钉死在 144B，所以这个参数**只能**走 push constant。
+    //   （push range 是本管线自己的 desc，不与前向 / 草 / 栅格共用。）
     desc.pushConstant.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
     desc.pushConstant.offset = 0;
-    desc.pushConstant.size = sizeof(glm::mat4);
+    desc.pushConstant.size = sizeof(glm::mat4) + sizeof(glm::vec4);
 
     desc.renderPass = m_renderPass;
     desc.colorAttachmentCount = 1;
@@ -840,17 +992,20 @@ bool WaterPass::ensureGeometry(Body& b, const water::WaterBody& src) {
     b.halfExtent = src.halfExtent;
     b.flood = src.floodEnabled;
     b.coverage = cov;
+    b.spacing = mesh.spacing;
     b.hasGeometry = true;
     const char* shapeName = src.floodEnabled ? "flood" :
         (src.shape == water::Shape::Circle ? "circle" : "rect");
     VK_LOG_INFO("WATER-MESH shape=%s verts=%zu tris=%u skirt=%u "
-                "halfExtent=(%.1f,%.1f) flood=%d coverage=%.1f level=%.2f",
+                "halfExtent=(%.1f,%.1f) flood=%d coverage=%.1f level=%.2f "
+                "spacing=%.3f",
                 shapeName, mesh.verts.size(), b.indexCount / 3, mesh.skirtTris,
                 static_cast<double>(mesh.halfExtent.x),
                 static_cast<double>(mesh.halfExtent.y),
                 src.floodEnabled ? 1 : 0,
                 static_cast<double>(cov),
-                static_cast<double>(src.level));
+                static_cast<double>(src.level),
+                static_cast<double>(mesh.spacing));
     return true;
 }
 
@@ -1024,8 +1179,20 @@ uint64_t WaterPass::record(VkCommandBuffer cmd, uint32_t frameIndex, float time,
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 m_pipeline->layout(), 1, 1, &b.set[fi], 0,
                                 nullptr);
-        vkCmdPushConstants(cmd, m_pipeline->layout(), VK_SHADER_STAGE_VERTEX_BIT,
-                           0, sizeof(glm::mat4), &model);
+        // push：model + 网格间距（只有顶点阶段读）。
+        // **大小必须与 createPipeline 里声明的 range 一致** —— 推 64 字节
+        // 而 range 声明 80 字节，meshInfo 读到的是未初始化内存，裁剪会
+        // 静默按"间距 = 垃圾"算（多半是裁掉全部三层，水面变成一块平板）。
+        struct PushData {
+            glm::mat4 model;
+            glm::vec4 mesh;   // x = 网格顶点间距（米），yzw 保留
+        } pc;
+        pc.model = model;
+        pc.mesh = glm::vec4(b.spacing, 0.0f, 0.0f, 0.0f);
+        static_assert(sizeof(PushData) == 80, "push 布局与 range 声明不一致");
+        vkCmdPushConstants(cmd, m_pipeline->layout(),
+                           VK_SHADER_STAGE_VERTEX_BIT,
+                           0, sizeof(PushData), &pc);
 
         VkBuffer vb = b.vbo->get();
         VkDeviceSize off = 0;

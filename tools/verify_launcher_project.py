@@ -50,6 +50,7 @@ WM_CLOSE = 0x0010
 sys.path.insert(0, os.path.join(REPO, "tools"))
 from capture_window import find_window  # noqa: E402
 from verify_add_menu import LogTap      # noqa: E402
+from launcher_kit import install_fixture_scene  # noqa: E402
 
 # ⚠⚠ ctypes 默认把参数当 **32 位 int**：64 位进程的 HWND 高 32 位会被截断，
 #   消息发到一个不存在的窗口，PostMessageW 静默返回 0 —— 现象是"发了关窗
@@ -177,6 +178,9 @@ def main():
     os.makedirs(WORK_ROOT, exist_ok=True)
     root = os.path.join(WORK_ROOT, "proj_m0_" + args.type)
     proj = make_project(root, args.type)
+    # 模板已不带场景（2026-12-16）；本用例验的是"打开已有工程"，
+    # 用引擎夹具补一张场景，不把场景塞回模板。
+    install_fixture_scene(root, "scenes/template_main_fixture.json")
     log("PROBE project=%s type=%s" % (root, args.type))
 
     # 先读**输入文件**（模板产物），后跑编辑器 —— 断言要拿"输入"做期望，

@@ -341,7 +341,10 @@ run("editor/EditorContext.cpp → 选择集（多选）", OLD,
           # `computeSceneDelta` + SceneDeltaCommand（digest 逐位校验，
           # MYVK_UNDO_SNAPSHOT 为旁路）。verify_engine_p1 的 B 组断言
           # `DELTA-UNDO mode=delta` 与快照旁路两条路径。
-          "verify_engine_p1"})
+          "verify_engine_p1",
+          # 2026-12-16：浮岛场景的编辑器地板/栅格收口在
+          # `onSceneReplaced()` 里，C7 直接断言 EDITOR-ISLAND 日志。
+          "verify_skyset_vertical_slice"})
 # 2026-11-12（成熟度审视 P1）：P1 专属的四条新链。⚠ want 是**精确等价**
 # （got == want 才绿，EditorContext 那条的长并集就是这条纪律的产物）。
 #   · SceneDelta —— 实体级增量 Undo 的数学本体（digest 逐位判据在这）
@@ -901,7 +904,12 @@ run("editor/EditorScene.cpp → 默认角色装配", OLD,
           # （EDIT-AUTO-COLLIDER 锚点），静态闸门必须跟着这个文件的改动走。
           "verify_collision_feat_2026_12_04",
           "verify_i18n_coverage", "verify_model_scale", "verify_player",
-          "verify_player_feel"})
+          "verify_player_feel",
+          # 2026-12-16：`spawnPlayerAtGameStart` 又多了一项职责 —— 把
+          # GameStart 的 flightEnabled / flight / flightUnlockFlag 抄到玩家
+          # 实体上（编辑器 Play 的滑翔解锁门读它）。这是 verify_skyset_
+          # vertical_slice 的 D 组断的那一环，故它也是本文件的合法 owner。
+          "verify_skyset_vertical_slice"})
 # ⚠ 按键翻译表 `engine/ui/KeyCodes.*` **故意不做夹具**：`engine/ui/**` 在
 #   `GLOBAL_GLOBS` 里，改它走全量，登记进 TRIGGERS 反而会在 --narrow 下
 #   假跳过（check_regression_map 的 [E] 段会点名）。这里留一条反向断言，

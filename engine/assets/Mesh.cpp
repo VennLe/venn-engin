@@ -1,9 +1,12 @@
 #include "assets/Mesh.h"
+#include "core/Logger.h"
 #include "rhi/Device.h"
 #include "rhi/CommandPool.h"
 #include "rhi/Buffer.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 #include <glm/gtc/constants.hpp>
 
@@ -363,6 +366,233 @@ std::vector<uint32_t> makeCylinderIndices(int segments) {
         idx.push_back(base + 1);
     }
     return idx;
+}
+
+// ============================================================
+// 浮空岛（星蚀浮岛，2026-12-16）
+// ============================================================
+// 旋转体（lathe）：母线从顶面草甸中心 → 顶面边缘 → 侧壁 → 底部尖端，
+// 绕 +Z 旋转。Z-up：顶面在 z≈0，尖端在 z<0（岛"挂"在原点下方）。
+//
+// 母线用分段函数而非连续曲线，理由是"能站着 + 一眼认出是浮岛"：
+//   · 顶面 zTop 段：平坦圆盘（可站立，法线朝 +Z）
+//   · 顶缘 lip 段：短距离外扩到最大半径（草甸盖住岩体的檐）
+//   · 侧壁 wall 段：向下收窄
+//   · 锥底 tip 段：收到半径 0 的尖端（垂挂碎石的感觉）
+// 岩体的周向/纵向扰动只在 wall/tip 段，顶面绝不扰动 —— 否则玩家
+// 站上去会踩到斜面（浮岛的核心玩法是"顶上能走能建"）。
+namespace {
+
+struct IslandRing {
+    float z;      // 该环的世界 z（半径由 profile 决定）
+    float radius;
+    bool  grass;  // 顶面草甸（否则岩石）
+};
+
+// 简单确定性 hash（不引入随机依赖；同一 seed 每次结果逐位相同）
+float islandHash(int i, int seed) {
+    std::uint32_t x = static_cast<std::uint32_t>(i * 374761393 + seed * 668265263);
+    x = (x ^ (x >> 13)) * 1274126177u;
+    x = x ^ (x >> 16);
+    return (static_cast<float>(x & 0xFFFFu) / 65535.0f) * 2.0f - 1.0f;
+}
+
+std::vector<IslandRing> islandProfile(float radius, int rings, int seed) {
+    // 五段比例：顶面(0..0.22) / 檐(0.22..0.30) / 壁(0.30..0.72) / 锥(0.72..1)
+    // z 从 0 单调下降到 -1.35×radius。顶面平坦，其余逐渐收窄。
+    const float totalDepth = radius * 1.35f;
+    std::vector<IslandRing> prof;
+    prof.reserve(static_cast<size_t>(rings) + 1);
+    for (int i = 0; i <= rings; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(rings);
+        IslandRing r;
+        if (t <= 0.22f) {
+            // 顶面草甸：几乎平坦（微微起伏 < 0.6% 半径，不影响站立）
+            const float u = t / 0.22f;
+            r.radius = radius * (0.90f + 0.10f * u);
+            r.z = -radius * 0.012f * u;
+            r.grass = true;
+        } else if (t <= 0.30f) {
+            const float u = (t - 0.22f) / 0.08f;
+            r.radius = radius * (0.90f + 0.10f * u);  // 到最大半径
+            r.z = -radius * (0.012f + 0.05f * u);
+            r.grass = true;  // 草甸盖过檐口一点
+        } else if (t <= 0.72f) {
+            const float u = (t - 0.30f) / 0.42f;
+            r.radius = radius * (1.0f - 0.42f * u);
+            r.z = -radius * (0.062f + 0.52f * u);
+            r.grass = false;
+        } else {
+            const float u = (t - 0.72f) / 0.28f;
+            r.radius = radius * (0.58f * (1.0f - u));
+            r.z = -radius * (0.582f + 0.768f * u);
+            r.grass = false;
+        }
+        // 岩体扰动：仅侧壁与锥底，幅度随深度增大（越往下越嶙峋）
+        if (!r.grass) {
+            const float depth = (-r.z) / totalDepth;
+            const float amp = radius * 0.06f * depth;
+            const float n = islandHash(i, seed);
+            r.radius = std::max(radius * 0.02f, r.radius + amp * n);
+            r.z += amp * 0.5f * islandHash(i + 7919, seed);
+        }
+        prof.push_back(r);
+    }
+    // 顶面中心补一个环（半径 0），形成完整的圆盘顶面
+    prof.insert(prof.begin(), IslandRing{0.0f, 0.0f, true});
+    return prof;
+}
+
+} // namespace
+
+void buildFloatingIslandMesh(float radius, int segments, int rings, int seed,
+                             std::vector<Vertex>& verts,
+                             std::vector<uint32_t>& idx) {
+    if (segments < 3) segments = 3;
+    if (rings < 4) rings = 4;
+    if (radius <= 0.0f) radius = 1.0f;
+
+    const auto prof = islandProfile(radius, rings, seed);
+    const int rows = static_cast<int>(prof.size());
+    const uint32_t stride = static_cast<uint32_t>(segments + 1);
+    verts.clear();
+    idx.clear();
+    verts.reserve(static_cast<size_t>(rows) * stride);
+
+    // 风格锚点（《星蚀浮岛》Style Bible）：顶面苔绿、岩体偏冷紫灰。
+    // 旧值 rock=(0.46,0.44,0.42) 在黄昏暖光下会被推成米黄，岛体看起来
+    // 像一块土锥而不是"被星蚀撕裂的浮岛"；冷紫灰让暗面自然接住阴影色。
+    const glm::vec3 grassColor{0.46f, 0.70f, 0.40f};  // 苔绿（顶面）
+    const glm::vec3 rockColor{0.34f, 0.32f, 0.46f};   // 冷紫灰（岩体）
+
+    for (int j = 0; j < rows; ++j) {
+        const IslandRing& ring = prof[j];
+        const glm::vec3 tint = ring.grass ? grassColor : rockColor;
+        for (int s = 0; s <= segments; ++s) {
+            const float u = static_cast<float>(s) / static_cast<float>(segments);
+            const float theta = u * glm::two_pi<float>();
+            Vertex v;
+            v.pos = {ring.radius * std::cos(theta),
+                     -ring.radius * std::sin(theta), ring.z};
+            // 法线：顶面朝 +Z，侧壁径向朝外并略向上（用相邻环估算斜率）
+            if (j == 0) {
+                v.normal = {0.0f, 0.0f, 1.0f};
+            } else {
+                const IslandRing& prev = prof[j - 1];
+                const float dr = ring.radius - prev.radius;
+                const float dz = ring.z - prev.z;  // < 0（向下）
+                glm::vec3 radial{std::cos(theta), -std::sin(theta), 0.0f};
+                // 侧壁法线 = 径向 - (dr/|dz|) 修正；坡越陡越接近纯径向
+                const float slope = dz != 0.0f ? dr / (-dz) : 0.0f;
+                v.normal = glm::normalize(radial + glm::vec3(0.0f, 0.0f, slope));
+            }
+            v.uv = {u, static_cast<float>(j) / static_cast<float>(rows - 1)};
+            v.color = glm::vec4(tint, 1.0f);  // alpha=1 钉死，不受风场
+            verts.push_back(v);
+        }
+    }
+
+    // 绕序：与球/cylinder 一致（从外侧看 CCW）。
+    // 行 j 增大 = 从上往下；列 s 增大 = θ 增大（顺时针俯视）。
+    // 用 (a, b, a+1) 其中 b = 下一行同列，保持外法线朝外。
+    idx.reserve(static_cast<size_t>(rows - 1) * segments * 6);
+    for (int j = 0; j < rows - 1; ++j) {
+        for (int s = 0; s < segments; ++s) {
+            const uint32_t a = static_cast<uint32_t>(j) * stride + s;
+            const uint32_t b = a + stride;
+            idx.push_back(a);
+            idx.push_back(b);
+            idx.push_back(a + 1);
+            idx.push_back(a + 1);
+            idx.push_back(b);
+            idx.push_back(b + 1);
+        }
+    }
+}
+
+int runFloatingIslandSelfTest() {
+    int fail = 0;
+    auto check = [&](const char* name, bool ok, const char* detail) {
+        VK_LOG_INFO("ISLAND-T %s detail=%s result=%s", name, detail,
+                    ok ? "PASS" : "FAIL");
+        if (!ok) ++fail;
+    };
+
+    std::vector<Vertex> v1, v2;
+    std::vector<uint32_t> i1, i2;
+    buildFloatingIslandMesh(10.0f, 24, 12, 7, v1, i1);
+    buildFloatingIslandMesh(10.0f, 24, 12, 7, v2, i2);
+
+    check("verts-nonempty", !v1.empty(), "v");
+    check("indices-multiple-of-3", (i1.size() % 3) == 0, "m3");
+    // rows = rings+1（母线采样）+ 1（补的中心环）= 14 → (14-1)×24×6
+    check("index-count", i1.size() == static_cast<size_t>(13) * 24 * 6,
+          "idx=1872");
+
+    // 确定性：同参同 seed 逐顶点一致（pos+color）
+    bool deterministic = v1.size() == v2.size();
+    for (size_t k = 0; deterministic && k < v1.size(); ++k) {
+        deterministic = (v1[k].pos == v2[k].pos) &&
+                        (v1[k].color == v2[k].color);
+    }
+    check("deterministic", deterministic, "same-seed");
+
+    // 顶面平坦且法线朝 +Z：中心环 z=0，normal=(0,0,1)
+    bool topFlat = !v1.empty() && v1[0].pos.z == 0.0f &&
+                   v1[0].normal.z > 0.99f;
+    check("top-flat", topFlat, "z0");
+
+    // 底面收尖：最低点 z < -12（radius 1.35 倍 + 扰动），且最低环半径很小
+    float minZ = 1e9f, lastRingMaxR = 0.0f;
+    for (const auto& v : v1) {
+        minZ = std::min(minZ, v.pos.z);
+    }
+    const int rows = static_cast<int>(v1.size()) / 25;
+    for (int s = 0; s < 25; ++s) {
+        const auto& p = v1[static_cast<size_t>(rows - 1) * 25 + s].pos;
+        lastRingMaxR = std::max(lastRingMaxR, std::sqrt(p.x * p.x + p.y * p.y));
+    }
+    check("bottom-tip", minZ < -12.0f && lastRingMaxR < 1.0f, "tap");
+
+    // 侧壁法线朝外：取中间某环的顶点，径向分量点积位置径向 > 0
+    bool outward = true;
+    if (rows > 3) {
+        const auto& v = v1[static_cast<size_t>(2) * 25 + 6];
+        const glm::vec2 posR{v.pos.x, v.pos.y};
+        const glm::vec2 nrmR{v.normal.x, v.normal.y};
+        outward = glm::dot(posR, nrmR) > 0.0f;
+    }
+    check("side-normal-outward", outward, "dot");
+
+    // 分段递减不退化：低分段也能生成
+    std::vector<Vertex> v3;
+    std::vector<uint32_t> i3;
+    buildFloatingIslandMesh(5.0f, 3, 4, 0, v3, i3);
+    // rings=4 → 母线 5 行 + 中心 1 行 = 6 行 → (6-1)×3×6
+    check("min-segments", !v3.empty() && i3.size() == 5u * 3u * 6u, "s3");
+
+    // 不同 seed 产生不同岩体（顶面草甸不扰动 → 必须一致）
+    std::vector<Vertex> v4;
+    std::vector<uint32_t> i4;
+    buildFloatingIslandMesh(10.0f, 24, 12, 99, v4, i4);
+    bool seedMatters = false;
+    bool topSame = true;
+    // 顶面草甸占母线比例约 0.22+0.08=0.30；rows-1 段对应 t=0..1。
+    // 前 ~30% 的行（含补的中心环）都不该被 seed 扰动。
+    const int topRows = 1 + static_cast<int>((12 + 1) * 0.30f);  // ≈ 5 行
+    for (size_t k = 0; k < static_cast<size_t>(topRows) * 25; ++k) {
+        if (v1[k].pos != v4[k].pos) topSame = false;
+    }
+    // 从侧壁起始行往后扫
+    for (size_t k = static_cast<size_t>(topRows) * 25;
+         k < v1.size() && !seedMatters; ++k) {
+        if (v1[k].pos != v4[k].pos) seedMatters = true;
+    }
+    check("top-invariant-to-seed", topSame, "same");
+    check("seed-varies-rock", seedMatters, "diff");
+
+    VK_LOG_INFO("ISLAND-TOTAL fail=%d", fail);
+    return fail;
 }
 
 // ============================================================

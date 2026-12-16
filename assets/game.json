@@ -12,11 +12,12 @@
   "language": "en",
   "quality": "high",
   "startState": "playing",
+  "_comment_player": "《星蚀浮岛》主角（KV 定稿低模，tools/gen_skyset_character.py 生成）。无骨架 blockout：包围盒自动反推胶囊/眼高，动画链不参与（PLAYER-DEFAULT clipNames=[]）。翼两态见 docs/skyset_concept/CHARACTER.md。",
   "player": {
-    "model": "models/characters/anime_girl_rerig.vmesh",
-    "idleClip": "MM_Idle",
-    "walkClip": "MF_Unarmed_Walk_Fwd",
-    "runClip": "MF_Unarmed_Jog_Fwd"
+    "model": "models/characters/skyset_boy.glb",
+    "idleClip": "",
+    "walkClip": "",
+    "runClip": ""
   },
   "audio": {
     "enabled": true,

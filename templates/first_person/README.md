@@ -2,31 +2,22 @@
 
 由 **Venn 启动器** 从 `first_person`（First person）模板创建的工程 —— 相机在眼睛位置，鼠标直接转视角
 
-## 怎么玩
+## 怎么开始
 
-在启动器里打开这个工程（或直接打开 `venn.project.json`），按 Play：
+这个工程**不带任何初始场景**：打开是一张空白文档，运行起来是空世界。
+第一张场景由你决定：
 
-1. `WASD` 移动，`Shift` 疾跑，`Space` 跳跃（这是默认绑定）
-2. 出生点在**封闭小屋门内侧**，面朝大理石圆桌与屋顶自然灯；引擎按
-   `GameStart` 生成第一人称玩家，Console 打印 `GAME-READY` / `GAME-MODE`
-3. 这一版**没有**摆玩法道具 —— 起始场景是一间封闭小屋。想加东西直接
-   拖进视口；`scripts/pickup.vks` / `scripts/portal.vks` 是现成可抄的示例
-   （收集物 / 终点），挂到新实体上就会跑
+1. 在编辑器里新建场景（`File ▸ New Scene`），放一个 `GameStart` 出生点，
+   存到 `assets/scenes/` 下。
+2. 在 `Edit ▸ Project Settings...` 把起始场景指过去；临时试玩也可以
+   在启动参数里指定场景（见引擎文档）。
+3. Play 之后 `WASD` 移动，`Shift` 疾跑，`Space` 跳跃（默认绑定）。
+4. `GameStart` 这个名字必须逐字一致：引擎按它生成第一人称玩家，Console
+   打印 `GAME-READY` / `GAME-MODE`
+5. `scripts/pickup.vks` / `scripts/portal.vks` 是现成可抄的示例
+   （收集物 / 终点），挂到你自己摆的实体上就会跑
 4. `V` 键切到第三人称再切回来（`ToggleView`，手柄是 Y），镜头是一段
    **过渡**不是硬切 —— 见下面「视角与眼位」
-
-## 起始场景：封闭小屋
-
-新建工程的 `venn.project.json` 与 `assets/game.json` 都指向
-`scenes/tutorial_house/first_person_start.json` —— 一打开就是那间封闭小屋：
-门在身后、桌子在正前方、屋顶灯在头顶。八种材质（大理石 / 木地板 / 木椅 /
-白灰泥 / 水泥 / 黄褐木门 / 金属把手 / 灯罩）连同贴图一起拷进工程，
-可以直接在材质编辑器里打开改参数，不依赖引擎安装目录。`GameStart` 的
-`fovFirst` 在这份场景里显式写成了 **55**（与案例截图同一视角），下面说的
-"默认 80"是其它场景不写这个字段时的引擎默认值。
-
-想回到原来的小镇起点：在编辑器里打开 `assets/scenes/main.json` 即可，那份
-场景仍然随第一人称模板一起发布。
 
 ## 视角与眼位（对标 UE5 的 FirstPerson 模板）
 
@@ -103,13 +94,8 @@ UE 的两个角色模板在这一点上**互斥**，别把第三人称的手感�
 
 | 路径 | 作用 |
 |---|---|
-| `venn.project.json` | 工程身份（名字 / 类型 / 起始场景 / 代码模式），启动器写，别手改 |
-| `assets/scenes/tutorial_house/first_person_start.json` | **初始场景**：封闭小屋（木地板 / 白内墙 / 水泥外墙 / 大理石圆桌 / 两张木长椅 / 带把手木门 / 屋顶自然灯）+ 门内侧 `GameStart` |
-| `assets/data/tutorial_house/materials/` | 小屋自带的 8 个 `.vmat`（编辑器材质编辑器可直接打开） |
-| `assets/textures/materials/tutorial_house/` | 小屋自带的 8 张程序化贴图 |
-| `assets/scenes/main.json` | **备用场景**：二次元小镇（街道 / 12 栋房子 / 树 / 灌木）+ `GameStart` 出生点 |
-| `assets/scenes/terrain.json` | 地形样例：一块 257×257 的土黄地形 + 出生点，想看"地形怎么用"就打开它 |
-| `assets/scripts/main.vks` | **游戏逻辑主脚本**（挂在 `GameStart` 上，管流程与世界状态） |
+| `venn.project.json` | 工程身份（名字 / 类型 / 起始场景 / 代码模式）；`startScene` 现在是空的，由你填 |
+| `assets/scripts/main.vks` | **游戏逻辑主脚本**（挂到你自己的实体上，管流程与世界状态） |
 | `assets/scripts/pickup.vks` | 收集物逻辑（挂到任意实体上即生效，可多份实例各自持状态） |
 | `assets/scripts/portal.vks` | 终点逻辑（收齐后点亮自己，演示两个脚本靠世界黑板通信） |
 | `assets/game.json` | 运行时出厂配置（窗口尺寸、限帧、音频、**玩家外观**） |
@@ -131,11 +117,11 @@ UE 的两个角色模板在这一点上**互斥**，别把第三人称的手感�
 
 ## 常见的下一步
 
+- **建第一张场景**：拖一个 Cube 当地面、放一个 `GameStart`，存到
+  `assets/scenes/`，再去 Project Settings 设为起始场景。没有场景时 Play
+  是空世界 —— 这是刻意的，不是加载失败。
 - **加一个可拾取物**：随便放一个实体（Cube/球都行），把 Inspector ▸ Script
   指向 `scripts/pickup.vks`；再把 `main.vks` 的 `TOTAL` 改成你要的总数。
-- **搬房子 / 加一栋**：`assets/scenes/main.json` 里的房子是**内联图元**
-  （`kind: builtin` 的 cube / plane + 内联材质），在视口里复制一栋再摆位置
-  就行，不依赖任何外部模型文件。
 - **加自己的逻辑**：新建 `assets/scripts/my_game.vks`，在实体的
   Inspector ▸ Script 里指向它。一个实体一份实例，变量互不干扰。
 - **读输入**：`pressed("Jump")` / `held("Sprint")` / `axis("MoveForward")`，

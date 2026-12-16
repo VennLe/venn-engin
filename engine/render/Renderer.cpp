@@ -6,6 +6,7 @@
 #include "core/CpuProfiler.h"
 #include "scene/Scene.h"
 #include "ecs/Components.h"
+#include "water/WaterSplash.h"   // #W-SPLASH：按水体浪况派生水花发射器
 #include "assets/Mesh.h"
 #include "assets/Material.h"
 #include "assets/Texture.h"
@@ -1676,6 +1677,69 @@ void Renderer::createParticles() {
                     static_cast<double>(sizeof(fx::ParticleGpu)) / 1048576.0);
 }
 
+// #W-SPLASH：把一块水体的浪况派生进一个"虚拟"水花发射器（不挂实体组件，
+// 直接填 GPU 记录）。位置贴水面边界的迎流侧，Circle/矩形都取其外接半径处；
+// shape=Circle + emitFrom=Edge → 沿圆盘边缘发射，radial>0 向外、lifeSpeed.z>0
+// 向上 → 水花从岸沿向外上方溅开。alpha/size 曲线必须填非零，否则 shader 里
+// fxCurve4 全 0 会让粒子完全透明（粒子系统的默认发射器由组件给了曲线）。
+void Renderer::appendSplashEmitters(scene::Scene& scene, float& softMax,
+                                    uint32_t& idx) {
+    scene.forEachWater([&](ecs::Entity, ecs::WaterComponent& wc) {
+        const watersplash::SplashConfig c = watersplash::splashConfig(wc.body);
+        if (c.rate <= 0.0f) return;                    // 平静水面零水花
+        if (m_particleScratch.size() >= m_particleSettings.maxEmitters) {
+            return;                                    // 池上限，静默跳过
+        }
+        const water::WaterBody& b = wc.body;
+        // 发射点 = 水面中心 + 外圈半径处（贴迎流侧）；z = 水位。
+        const glm::vec2 dir = glm::normalize(
+            glm::length(b.flowDir) > 1e-4 ? b.flowDir : glm::vec2(1.0f, 0.0f));
+        const float radius = b.footprintRadius();
+        const glm::vec3 wpos(b.center.x + dir.x * radius,
+                             b.center.y + dir.y * radius,
+                             b.level);
+
+        fx::ParticleEmitterGpu g{};
+        g.world = glm::translate(glm::mat4(1.0f), wpos);
+        g.origin = glm::vec4(wpos, radius * 0.35f);    // 水花圈半径
+        g.gravityDrag = glm::vec4(0.0f, 0.0f, c.gravity, 0.20f);
+        g.lifeSpeed = glm::vec4(c.lifetime, 0.25f, c.startSpeed, 0.35f);
+        g.shapeExtents = glm::vec4(0.5f, 0.5f, 0.5f,
+            std::cos(glm::radians(c.spread)));
+        g.sizeCurve = glm::vec4(0.30f, 1.0f, 0.55f, 0.0f);    // 先涨后消
+        g.alphaCurve = glm::vec4(0.20f, 1.0f, 0.70f, 0.0f);
+        g.play = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);            // 无限循环
+        g.emit = glm::vec4(c.rate, 0.0f,
+            static_cast<float>(static_cast<int>(ecs::ParticleShape::Circle)),
+            static_cast<float>(static_cast<int>(ecs::ParticleEmitFrom::Edge)));
+        g.emit2 = glm::vec4(0.0f, 1.0f, 360.0f,
+            static_cast<float>(
+                static_cast<int>(ecs::ParticleSimulationSpace::World)));
+        g.shapeAux = glm::vec4(0.0f, 0.0f, c.gravity, 0.0f);   // local 重力
+        g.limitVel = glm::vec4(0.0f, 0.0f, 0.0f, 1.2f);        // w = 径向速度
+        g.miscParams = glm::vec4(c.startSize,
+            static_cast<float>(static_cast<int>(ecs::ParticleBlend::Alpha)),
+            0.0f, c.emissive);
+        g.renderMisc = glm::vec4(
+            static_cast<float>(
+                static_cast<int>(ecs::ParticleRenderMode::Billboard)),
+            0.0f, 1.0f, 0.0f);                         // rampCount=1
+        g.ramp[0] = c.color;                            // 单停靠点 = 纯水花色
+        g.dist = glm::vec4(0.0f, 0.0f, 0.0f,
+            static_cast<float>(static_cast<int>(ecs::ParticleSprite::Disc)));
+
+        // 每发射器的距离对账表：水花 rateOverDistance=0，只要 prevPos 初始化
+        while (m_particleEmitterPrevPos.size() <= idx) {
+            m_particleEmitterPrevPos.push_back(wpos);
+            m_particleDistPending.push_back(0.0f);
+            m_particleDistCommitted.push_back(0.0f);
+            m_particlePrewarmApplied.push_back(false);
+        }
+        m_particleScratch.push_back(g);
+        ++idx;
+    });
+}
+
 uint32_t Renderer::collectParticleEmitters(scene::Scene& scene) {
     m_particleScratch.clear();
     m_particleEmitterCount = 0;
@@ -1918,6 +1982,10 @@ uint32_t Renderer::collectParticleEmitters(scene::Scene& scene) {
                         m_particleSettings.perEmitterCapacity);
         }
     });
+
+    // #W-SPLASH：按水体浪况追加虚拟水花发射器（splash=0 的水体直接跳过，
+    // 老场景/默认水体一个粒子都不派生 → 基线逐位不变）。
+    appendSplashEmitters(scene, softMax, idx);
 
     m_particleEmitterCount = static_cast<uint32_t>(m_particleScratch.size());
 

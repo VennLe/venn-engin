@@ -11,6 +11,7 @@
 
 #include "core/Logger.h"
 #include "physics/CollisionWorld.h"   // meshAabb（网格 AABB 兜底）
+#include "physics/IslandGround.h"     // 岛面圆盘收集（见 attachIslands 调用点）
 #include "ecs/Components.h"
 #include "scene/Scene.h"
 #include "terrain/Terrain.h"          // 地形高度场（见 attachTerrain）
@@ -462,6 +463,16 @@ SceneBinding buildSceneWorld(scene::Scene& scene, const SceneBuildOptions& opts)
     // 地形接进物理（第十轮）：没有它，刚体和角色都只认 z=0 的无限地面，
     // 于是"新工程一进去，玩家埋在地面下 3 米"。
     attachTerrain(scene, out);
+
+    // 岛面圆盘（星蚀浮岛）：浮岛场景关掉 groundPlane 后，顶面圆盘就是
+    // 唯一的地面 —— 收集与挂载也必须住在这份共用代码里，两宿主才不会
+    // 漂移（"编辑器里站得住、出包后掉下去"正是本文件头警告的那种病）。
+    out.world->setIslandDiscs(collectIslandDiscs(scene));
+    out.islands = static_cast<int>(out.world->islandDiscs().size());
+    if (out.islands > 0) {
+        VK_LOG_INFO("PHYS-ISLAND discs=%d（顶面圆盘地面，见 IslandGround.h）",
+                    out.islands);
+    }
     return out;
 }
 

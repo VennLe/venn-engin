@@ -4,7 +4,7 @@
   "label": "First person",
   "summary": "相机在眼睛位置，鼠标直接转视角",
   "gameType": "first_person",
-  "startScene": "scenes/tutorial_house/first_person_start.json",
+  "startScene": "",
   "placeholders": [
     "__PROJECT_NAME__",
     "__TEMPLATE_ID__"
@@ -12,11 +12,9 @@
   "files": [
     "README.md",
     "assets/game.json",
-    "assets/scenes/main.json",
     "assets/scripts/main.vks",
     "assets/scripts/pickup.vks",
     "assets/scripts/portal.vks",
-    "assets/scenes/tutorial_house/first_person_start.json",
     "assets/data/tutorial_house/materials/ceiling_lamp.vmat",
     "assets/data/tutorial_house/materials/cement.vmat",
     "assets/data/tutorial_house/materials/door_handle.vmat",

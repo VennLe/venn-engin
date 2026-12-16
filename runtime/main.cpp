@@ -65,6 +65,8 @@
 #include "animation/ExpressionDriver.h" // B6 自检（--selftest expression）
 #include "physics/CharacterController.h"
 #include "physics/ContactEvents.h"
+#include "physics/IslandGround.h"       // 岛面圆盘自检（--selftest island）
+#include "character/WingVariants.h"     // 翼两态自检（--selftest wings）
 #include "physics/PhysicsWorld.h"
 
 #include "core/InputMap.h"
@@ -553,6 +555,11 @@ int main(int argc, char** argv) {
             return core::runInputSelfTest() == 0 ? 0 : 1;
         if (cfg.selftest == "character")
             return physics::runCharacterSelfTest() == 0 ? 0 : 1;
+        // 岛面圆盘（星蚀浮岛）：纯数学查询，无窗口无设备，几毫秒。
+        // 与 `--selftest character` 的 G 组互补 —— 那边钉"贴地竞争"，
+        // 这里钉"圆盘查询本身"。
+        if (cfg.selftest == "island")
+            return physics::runIslandGroundSelfTest() == 0 ? 0 : 1;
         if (cfg.selftest == "contact")
             return physics::runContactSelfTest() == 0 ? 0 : 1;
         if (cfg.selftest == "camera")
@@ -602,6 +609,10 @@ int main(int argc, char** argv) {
         if (cfg.selftest == "theme") return ui::runThemeSelfTest() == 0 ? 0 : 1;
         if (cfg.selftest == "player")
             return runtime::runPlayerSelfTest() == 0 ? 0 : 1;
+        // 星蚀浮岛阶段③：翼两态分组切换（按装配命名约定分组 / 幂等 /
+        // 归属隔离）。纯 ECS —— 不建窗口、不需要资产。
+        if (cfg.selftest == "wings")
+            return character::runWingVariantsSelfTest() == 0 ? 0 : 1;
         // 第三人称弹簧臂（= UE SpringArmComponent 的球扫掠 + 穿透优先）。
         // 纯几何 —— 只喂一个 `cast` 回调，不建物理世界，所以也不需要设备。
         // 与 `player` 分开的理由：player 那一组要真的跑角色（物理 + 输入），

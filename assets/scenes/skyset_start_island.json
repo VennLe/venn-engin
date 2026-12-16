@@ -1,0 +1,1010 @@
+{
+  "version": 1,
+  "generator": "skyset vertical slice —— 起始浮岛 / 收集星晶 / 解锁滑翔（视觉收口）",
+  "camera": {
+    "target": [
+      95.3,
+      -108.1,
+      45.8
+    ],
+    "yaw": 0.838,
+    "pitch": 0.244,
+    "distance": 100.0,
+    "fov": 55.0
+  },
+  "light": {
+    "direction": [
+      0.6,
+      0.32,
+      -0.42
+    ],
+    "color": [
+      1.0,
+      0.78,
+      0.52
+    ],
+    "intensity": 1.1,
+    "castsShadow": true,
+    "ambientScale": 0.55
+  },
+  "environment": {
+    "zenith": [
+      0.12,
+      0.32,
+      0.66
+    ],
+    "horizon": [
+      0.86,
+      0.66,
+      0.5
+    ],
+    "ground": [
+      0.44,
+      0.38,
+      0.52
+    ],
+    "cloudColor": [
+      0.82,
+      0.88,
+      0.94
+    ],
+    "cloudCoverage": 0.55,
+    "cloudThickness": 0.7,
+    "cloudScale": 1.1,
+    "cloudHeight": 700.0,
+    "cloudSpeed": 0.01,
+    "cloudShadow": 0.5,
+    "cloudEdgeSharpness": 0.55,
+    "exposure": 0.75,
+    "starAmount": 0.0,
+    "starBrightness": 0.0,
+    "sunDirection": [
+      0.82,
+      -0.54,
+      0.2
+    ],
+    "sunIntensity": 0.9,
+    "sunAngularRadius": 0.032,
+    "horizonGlow": 0.7
+  },
+  "physics": {
+    "enabled": true,
+    "groundPlane": false,
+    "fixedTimeStep": 0.0166666675,
+    "maxSubSteps": 4,
+    "allowSleep": true
+  },
+  "entities": [
+    {
+      "name": "StartIsland",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "locked": true,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "island",
+        "size": 100.0,
+        "segments": 72,
+        "rings": 16,
+        "seed": 11,
+        "name": "skyset_start_island"
+      },
+      "primitive": {
+        "kind": "island",
+        "size": 100.0,
+        "radius": 100.0,
+        "segments": 72,
+        "rings": 16
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_IslandToon",
+        "baseColor": [
+          0.55,
+          0.95,
+          0.68,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "emissive": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 3.0,
+        "rampSoftness": 0.12,
+        "doubleSided": false
+      }
+    },
+    {
+      "name": "StarTree_Trunk",
+      "transform": {
+        "position": [
+          -30.0,
+          22.0,
+          9.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          3.0
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cylinder",
+        "size": 3.0,
+        "segments": 24,
+        "name": "trunk"
+      },
+      "primitive": {
+        "kind": "cylinder",
+        "size": 3.0,
+        "segments": 24
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_StarTreeTrunk",
+        "baseColor": [
+          0.62,
+          0.58,
+          0.78,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "emissive": [
+          0.06,
+          0.04,
+          0.16
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 3.0
+      }
+    },
+    {
+      "name": "StarTree_Crown",
+      "transform": {
+        "position": [
+          -30.0,
+          22.0,
+          24.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          0.85
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "sphere",
+        "size": 11.0,
+        "segments": 32,
+        "rings": 20,
+        "name": "crown"
+      },
+      "primitive": {
+        "kind": "sphere",
+        "size": 11.0,
+        "segments": 32,
+        "rings": 20
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_StarTreeCrown",
+        "baseColor": [
+          0.36,
+          0.28,
+          0.66,
+          0.78
+        ],
+        "metallic": 0.0,
+        "roughness": 0.6,
+        "emissive": [
+          0.06,
+          0.04,
+          0.18
+        ],
+        "alphaMode": "blend",
+        "shadingModel": "toon",
+        "rampSteps": 2.0
+      }
+    },
+    {
+      "name": "Windmill_Tower",
+      "transform": {
+        "position": [
+          42.0,
+          -20.0,
+          7.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          2.3
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cylinder",
+        "size": 2.4,
+        "segments": 20,
+        "name": "mill_tower"
+      },
+      "primitive": {
+        "kind": "cylinder",
+        "size": 2.4,
+        "segments": 20
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_WhiteWash",
+        "baseColor": [
+          0.92,
+          0.9,
+          0.84,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.85,
+        "shadingModel": "toon",
+        "rampSteps": 2.0
+      }
+    },
+    {
+      "name": "Windmill_Blades",
+      "transform": {
+        "position": [
+          42.0,
+          -20.0,
+          15.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.45,
+          11.0,
+          0.35
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "mill_blades"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_WarmWood_Mill",
+        "baseColor": [
+          0.72,
+          0.52,
+          0.34,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "shadingModel": "toon",
+        "rampSteps": 2.0
+      }
+    },
+    {
+      "name": "Cabin_Body",
+      "transform": {
+        "position": [
+          30.0,
+          24.0,
+          3.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          11.0,
+          8.0,
+          6.0
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "cabin"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_WarmWood_Cabin",
+        "baseColor": [
+          0.72,
+          0.52,
+          0.34,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9,
+        "shadingModel": "toon",
+        "rampSteps": 3.0
+      }
+    },
+    {
+      "name": "Cabin_Roof",
+      "transform": {
+        "position": [
+          30.0,
+          24.0,
+          6.6
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          12.0,
+          9.0,
+          0.8
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "roof"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_RoofCoral",
+        "baseColor": [
+          0.86,
+          0.45,
+          0.48,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.85,
+        "shadingModel": "toon",
+        "rampSteps": 2.0
+      }
+    },
+    {
+      "name": "Dock_Planks",
+      "transform": {
+        "position": [
+          -2.0,
+          -78.0,
+          0.35
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          4.0,
+          26.0,
+          0.35
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": true,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "cube",
+        "size": 1.0,
+        "name": "dock"
+      },
+      "primitive": {
+        "kind": "cube",
+        "size": 1.0
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_WarmWood_Dock",
+        "baseColor": [
+          0.68,
+          0.48,
+          0.32,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.92,
+        "shadingModel": "toon",
+        "rampSteps": 2.0
+      }
+    },
+    {
+      "name": "FarIsland_A",
+      "transform": {
+        "position": [
+          260.0,
+          90.0,
+          -22.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "island",
+        "size": 46.0,
+        "segments": 40,
+        "rings": 12,
+        "seed": 23,
+        "name": "far_a"
+      },
+      "primitive": {
+        "kind": "island",
+        "size": 46.0,
+        "radius": 46.0,
+        "segments": 40,
+        "rings": 12
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_FarIslandHaze_A",
+        "baseColor": [
+          0.58,
+          0.7,
+          0.88,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 1.0,
+        "shadingModel": "toon",
+        "rampSteps": 2.0
+      }
+    },
+    {
+      "name": "FarIsland_B",
+      "transform": {
+        "position": [
+          -300.0,
+          170.0,
+          26.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "island",
+        "size": 62.0,
+        "segments": 40,
+        "rings": 12,
+        "seed": 41,
+        "name": "far_b"
+      },
+      "primitive": {
+        "kind": "island",
+        "size": 62.0,
+        "radius": 62.0,
+        "segments": 40,
+        "rings": 12
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_FarIslandHaze_B",
+        "baseColor": [
+          0.58,
+          0.7,
+          0.88,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 1.0,
+        "shadingModel": "toon",
+        "rampSteps": 2.0
+      }
+    },
+    {
+      "name": "CloudWhale",
+      "transform": {
+        "position": [
+          380.0,
+          -320.0,
+          130.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          2.0,
+          0.9,
+          0.9
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "sphere",
+        "size": 16.0,
+        "segments": 28,
+        "rings": 16,
+        "name": "cloud_whale"
+      },
+      "primitive": {
+        "kind": "sphere",
+        "size": 16.0,
+        "segments": 28,
+        "rings": 16
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_CloudWhale",
+        "baseColor": [
+          0.52,
+          0.72,
+          0.92,
+          0.68
+        ],
+        "metallic": 0.0,
+        "roughness": 1.0,
+        "emissive": [
+          0.04,
+          0.08,
+          0.2
+        ],
+        "alphaMode": "blend",
+        "shadingModel": "toon",
+        "rampSteps": 2.0
+      }
+    },
+    {
+      "name": "StarCrystal_1",
+      "transform": {
+        "position": [
+          4.0,
+          10.0,
+          1.6
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.9,
+          0.9,
+          2.2
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "sphere",
+        "size": 1.0,
+        "segments": 20,
+        "rings": 12,
+        "name": "crystal_1"
+      },
+      "primitive": {
+        "kind": "sphere",
+        "size": 1.0,
+        "segments": 20,
+        "rings": 12
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_StarCrystal_1",
+        "baseColor": [
+          0.08,
+          0.03,
+          0.35,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.4,
+        "emissive": [
+          0.03,
+          0.01,
+          0.22
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0
+      },
+      "script": {
+        "path": "scripts/skyset_crystal.vks",
+        "enabled": true,
+        "timeScale": 1.0
+      },
+      "interactable": {
+        "shape": "sphere",
+        "radius": 3.2,
+        "auto": true,
+        "state": "idle",
+        "cooldown": 0.2,
+        "rules": [
+          {
+            "on": "interact",
+            "from": "idle",
+            "to": "taken",
+            "call": "crystalTaken",
+            "actions": [
+              {
+                "kind": "setFlag",
+                "key": "sky.crystal.1",
+                "value": 1.0
+              },
+              {
+                "kind": "emit",
+                "name": "sky.crystal.taken"
+              },
+              {
+                "kind": "tween",
+                "channel": "scale",
+                "to": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "sec": 0.2,
+                "ease": "inQuad"
+              }
+            ]
+          },
+          {
+            "on": "interact",
+            "from": "taken",
+            "to": "taken",
+            "actions": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "StarCrystal_2",
+      "transform": {
+        "position": [
+          24.0,
+          30.0,
+          1.6
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.9,
+          0.9,
+          2.2
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "sphere",
+        "size": 1.0,
+        "segments": 20,
+        "rings": 12,
+        "name": "crystal_2"
+      },
+      "primitive": {
+        "kind": "sphere",
+        "size": 1.0,
+        "segments": 20,
+        "rings": 12
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_StarCrystal_2",
+        "baseColor": [
+          0.08,
+          0.03,
+          0.35,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.4,
+        "emissive": [
+          0.03,
+          0.01,
+          0.22
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0
+      },
+      "script": {
+        "path": "scripts/skyset_crystal.vks",
+        "enabled": true,
+        "timeScale": 1.0
+      },
+      "interactable": {
+        "shape": "sphere",
+        "radius": 3.2,
+        "auto": true,
+        "state": "idle",
+        "cooldown": 0.2,
+        "rules": [
+          {
+            "on": "interact",
+            "from": "idle",
+            "to": "taken",
+            "call": "crystalTaken",
+            "actions": [
+              {
+                "kind": "setFlag",
+                "key": "sky.crystal.2",
+                "value": 1.0
+              },
+              {
+                "kind": "emit",
+                "name": "sky.crystal.taken"
+              },
+              {
+                "kind": "tween",
+                "channel": "scale",
+                "to": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "sec": 0.2,
+                "ease": "inQuad"
+              }
+            ]
+          },
+          {
+            "on": "interact",
+            "from": "taken",
+            "to": "taken",
+            "actions": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "StarCrystal_3",
+      "transform": {
+        "position": [
+          -22.0,
+          -6.0,
+          1.6
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          0.9,
+          0.9,
+          2.2
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "mesh": {
+        "kind": "builtin",
+        "shape": "sphere",
+        "size": 1.0,
+        "segments": 20,
+        "rings": 12,
+        "name": "crystal_3"
+      },
+      "primitive": {
+        "kind": "sphere",
+        "size": 1.0,
+        "segments": 20,
+        "rings": 12
+      },
+      "material": {
+        "kind": "procedural",
+        "name": "M_StarCrystal_3",
+        "baseColor": [
+          0.08,
+          0.03,
+          0.35,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.4,
+        "emissive": [
+          0.03,
+          0.01,
+          0.22
+        ],
+        "shadingModel": "toon",
+        "rampSteps": 2.0
+      },
+      "script": {
+        "path": "scripts/skyset_crystal.vks",
+        "enabled": true,
+        "timeScale": 1.0
+      },
+      "interactable": {
+        "shape": "sphere",
+        "radius": 3.2,
+        "auto": true,
+        "state": "idle",
+        "cooldown": 0.2,
+        "rules": [
+          {
+            "on": "interact",
+            "from": "idle",
+            "to": "taken",
+            "call": "crystalTaken",
+            "actions": [
+              {
+                "kind": "setFlag",
+                "key": "sky.crystal.3",
+                "value": 1.0
+              },
+              {
+                "kind": "emit",
+                "name": "sky.crystal.taken"
+              },
+              {
+                "kind": "tween",
+                "channel": "scale",
+                "to": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "sec": 0.2,
+                "ease": "inQuad"
+              }
+            ]
+          },
+          {
+            "on": "interact",
+            "from": "taken",
+            "to": "taken",
+            "actions": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "GameStart",
+      "transform": {
+        "position": [
+          0.0,
+          -14.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "parent": -1,
+      "visible": true,
+      "castShadow": false,
+      "gameStart": {
+        "yaw": 0.0,
+        "enabled": true,
+        "mode": "third",
+        "spawnOnRun": true,
+        "flightEnabled": true,
+        "flight": {
+          "thrustAccel": 26.0,
+          "maxSpeed": 42.0,
+          "liftCoeff": 0.0016,
+          "gravity": 9.8,
+          "drag": 0.0012,
+          "steerRate": 1.9,
+          "pitchRate": 1.5,
+          "pitchLimit": 1.25,
+          "boostMultiplier": 1.8,
+          "wind": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "unlockFlag": "sky.glider.unlocked"
+        }
+      }
+    }
+  ]
+}

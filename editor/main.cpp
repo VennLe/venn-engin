@@ -95,7 +95,13 @@ int stRenderCfg()   { return render::runSettingsSelfTest() == 0 ? 0 : 1; }
 int stAnim()        { return animation::runAnimationSelfTest() == 0 ? 0 : 1; }
 int stViewRig()     { return character::runViewRigSelfTest() == 0 ? 0 : 1; }
 int stMannequin()   { return character::runMannequinSelfTest() == 0 ? 0 : 1; }
-int stAsset()       { return assets::runAssetSelfTest() == 0 ? 0 : 1; }
+int stAsset()       {
+    // 浮空岛原语自检（星蚀浮岛）：纯 CPU，与资产链自检合并进 asset 套件 ——
+    // 不新增套件（verify_p1_ui_arch.py 把 suite 数钉死在 20）。
+    const int island = assets::runFloatingIslandSelfTest();
+    const int asset = assets::runAssetSelfTest();
+    return (island == 0 && asset == 0) ? 0 : 1;
+}
 int stUi2()         { return ui2::runUi2SelfTest() == 0 ? 0 : 1; }
 int stProject()     { return project::runProjectSelfTest() == 0 ? 0 : 1; }
 int stMultiSelect() { return editor::runMultiSelectSelfTest() == 0 ? 0 : 1; }

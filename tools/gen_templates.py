@@ -18,23 +18,25 @@
    Preferences ▸ Bindings 的"恢复默认"变成"恢复这份拷贝"。
    引擎在文件缺失时用 `InputMap::makeDefault()`，这是**正常状态**。
 
-② **小镇地形材质用 `kind: "procedural"`**，不引用任何引擎自带 `.vmat`。
-   D6 要求"模板不允许引用 build/bin/assets 里的模型/材质"，并建议用
-   "扫模板里所有 path 字段"来自检。用 procedural 更彻底：那部分
-   **一个路径都没有**，自检不必猜哪些路径算"工程外"。
-   2026-11-24 起第一人称起始场景改成了封闭小屋：它自带的 8 个 `.vmat`
-   与 8 张 PNG **连同场景一起拷进模板 assets/**，仍然是工程内自包含，
-   不依赖 build/bin/assets —— 把 build/bin/assets 整个改名照样能开。
+② **模板不携带任何场景文件**（2026-12-16 起）。
+   `templates/*/assets/scenes/` 下的 `main.json` / `terrain.json` /
+   小屋场景全部不再生成，`template.json.startScene` 与 `assets/game.json.scene`
+   都置空。新建工程打开就是空白文档 / 空世界，作者自己决定第一张场景。
+   ⚠ 模板目录是 `createFromTemplate` **整目录**拷贝，所以"不生成"必须同时
+     配 `STALE_TEMPLATE_FILES` 删除旧文件 —— 只改生成器不清旧文件的话，
+     每个新工程仍会背上一份没人自动打开的小镇。
+   第一人称小屋的 8 个 `.vmat` / 8 张 PNG 作为**可选材质样例**保留，
+   小镇地形材质也仍是 `kind: "procedural"`：这些资产不引用
+   build/bin/assets，把安装目录整个改名照样能用。
 
 ③ **模板不写 `config/render.json` 的开关集合**，只放一个 `{}`。
    E03 的纪律是"无文件 = 零动作、默认全关"。画质由创建向导的 Step 3
    写入（M4）——模板是"骨架"，画质是"用户选择"，两者不该混。
 
-④ **工程自带一份能跑通的玩法代码**（`assets/scripts/*.vks`）。
+④ **工程自带一份可抄的玩法代码**（`assets/scripts/*.vks`）。
    引擎的 C++ 是"能力"（渲染 / 物理 / 角色控制器），玩法住在脚本里。
-   模板给的是**基本游戏环境**：地面 + 角色 + 5 个可收集光球 + 一个
-   传送门 + 一份三段式主脚本（参数 / 状态 / 钩子）。新建的工程打开
-   就能玩、Console 就有 `GAME-READY`，而不是一句 `print("HELLO")`。
+   模板给的是三段式主脚本（参数 / 状态 / 钩子）+ 收集物 / 终点示例；
+   场景不再预置，所以这些脚本要作者自己挂到实体上才会跑。
 
 用法：
     python tools/gen_templates.py            # 生成
@@ -108,6 +110,15 @@ PLAYER_CLIPS = {
 # 只用于"删干净"，不参与生成。加法不必进这里，减法必须进 —— 因为
 # `createFromTemplate` 拷的是**整个模板目录**，残留会原样进每个新工程。
 STALE_TEMPLATE_FILES = [
+    # 2026-12-16：新建工程不再带任何初始场景。`copyTree` 拷整目录，
+    # 所以旧场景必须显式列进"减法名单"，否则生成器停写也没用。
+    "first_person/assets/scenes/main.json",
+    "first_person/assets/scenes/terrain.json",
+    "first_person/assets/scenes/tutorial_house/first_person_start.json",
+    "third_person/assets/scenes/main.json",
+    "third_person/assets/scenes/terrain.json",
+    "isometric/assets/scenes/main.json",
+    "card_battler/assets/scenes/main.json",
     "third_person/assets/models/characters/default_character.vmesh",
     # 2026-11-07：模板不再挂状态机（改回硬编码四态 + UE clip 名），
     # 这份 `humanoid.anim.json` 的 clip 名（Idle/Walk/Run/Jump）对新模型
@@ -519,20 +530,23 @@ TEMPLATE_GROUND_MAT = {
 
 
 def start_scene(kind):
-    """模板清单 / game.json 共用的**起始场景**口径（相对 assets/）。
+    """**没有起始场景** —— 两种清单共用这一个空值。
 
-    ⚠ 两处必须逐字一致：`template.json.startScene` 是给 C++ 创建流程写
-      `venn.project.json` 用的；`assets/game.json.scene` 是运行时直接打开
-      场景用的。过去两处都硬编码 "scenes/main.json"，现在只有第一人称
-      换成了小屋，所以必须由这一个函数统一给出。
+    ⚠ 2026-12-16 契约变更：`template.json.startScene` 是给 C++ 创建流程写
+      `venn.project.json` 用的，`assets/game.json.scene` 是运行时直接打开
+      场景用的。两处必须逐字一致，过去是 "scenes/main.json" / 小屋场景，
+      现在统一是**空串**：新建工程打开就是空白文档，不再摆任何场景。
+      返回非空会让"移除初始化场景"只做了一半 —— 编辑器/游戏照旧自动打开。
     """
-    if kind == "first_person":
-        return HOUSE_START_SCENE_REL[len("assets/"):]
-    return "scenes/main.json"
+    return ""
 
 
 def build_scene(kind, spec):
-    """**新建工程的初始场景**：二次元小镇 + 出生点。
+    """示例场景生成器（小镇 + 出生点）—— **模板不再调用**。
+
+    2026-12-16 起新建工程不带场景，函数保留只为"想自己生成一张示例场景"
+    的脚本/工具复用；`generate_texts()` 不再写 scenes/main.json。
+    下面这段历史保留，用来解释为什么小镇资产是这样组织的。
 
     2026-11-01 换的（用户原话："把原来的那个游戏初始化场景移除掉，用这个
     新的替代"）。在此之前这里是一张"空场景：地形 + 出生点"，那是 10-21
@@ -904,7 +918,8 @@ def build_game_json(kind, spec):
       模板如果还写 quality，就是亲手再造一个"两份数据漂移"。
 
     ⚠ `title` 用占位符，创建时替换成工程名。
-    ⚠ `scene` 是**资产相对路径**（与 project.startScene 同一个值）。
+    ⚠ `scene` 是**资产相对路径**（与 project.startScene 同一个值）；
+      2026-12-16 起模板里它必须是空串 —— 运行时从空世界开始。
     """
     out = {
         "_comment": "__PROJECT_NAME__ 的运行时出厂配置。"
@@ -974,15 +989,13 @@ def build_template_json(kind, spec):
         "files": [
             "README.md",
             "assets/game.json",
-            "assets/scenes/main.json",
             "assets/scripts/main.vks",
             "assets/scripts/pickup.vks",
             "assets/scripts/portal.vks",
         ]
-        # 第一人称起始场景用完整的小屋资产（场景 + 8 个 .vmat + 8 张贴图）。
-        # 清单里的路径逐条对应新工程里的真实文件；K11 会逐个对账。
-        + ([HOUSE_START_SCENE_REL]
-           + [HOUSE_MATERIAL_DIR_REL + "/" + n for n in HOUSE_MATERIALS]
+        # 场景文件已从模板移除（见 start_scene 的说明）；第一人称小屋的
+        # 8 个 .vmat + 8 张贴图作为**可选材质样例**保留，清单仍逐条对账。
+        + ([HOUSE_MATERIAL_DIR_REL + "/" + n for n in HOUSE_MATERIALS]
            + [HOUSE_TEXTURE_DIR_REL + "/" + n for n in HOUSE_TEXTURES]
            if kind == "first_person" else [])
         # 2026-11-03：第三人称自带一个**能看见的角色**。
@@ -1014,21 +1027,24 @@ README_TEMPLATE = '''\
 
 由 **Venn 启动器** 从 `{{KIND}}`（{{LABEL}}）模板创建的工程 —— {{SUMMARY}}
 
-## 怎么玩
+## 怎么开始
 
-在启动器里打开这个工程（或直接打开 `venn.project.json`），按 Play：
+这个工程**不带任何初始场景**：打开是一张空白文档，运行起来是空世界。
+第一张场景由你决定：
 
-1. `WASD` 移动，`Shift` 疾跑，`Space` 跳跃（这是默认绑定）
+1. 在编辑器里新建场景（`File ▸ New Scene`），放一个 `GameStart` 出生点，
+   存到 `assets/scenes/` 下。
+2. 在 `Edit ▸ Project Settings...` 把起始场景指过去；临时试玩也可以
+   在启动参数里指定场景（见引擎文档）。
+3. Play 之后 `WASD` 移动，`Shift` 疾跑，`Space` 跳跃（默认绑定）。
 {{SPAWN_LINE}}{{START_PLAY}}{{PLAYER_PLAY}}{{VIEW_ITEM}}
 
-{{START_SECTION}}{{VIEW_SECTION}}## 目录结构
+{{VIEW_SECTION}}## 目录结构
 
 | 路径 | 作用 |
 |---|---|
-| `venn.project.json` | 工程身份（名字 / 类型 / 起始场景 / 代码模式），启动器写，别手改 |
-{{START_ROW}}| `assets/scenes/main.json` | **{{START_MAIN_LABEL}}**：二次元小镇（街道 / 12 栋房子 / 树 / 灌木）+ `GameStart` 出生点 |
-| `assets/scenes/terrain.json` | 地形样例：一块 257×257 的土黄地形 + 出生点，想看"地形怎么用"就打开它 |
-| `assets/scripts/main.vks` | **游戏逻辑主脚本**（挂在 `GameStart` 上，管流程与世界状态） |
+| `venn.project.json` | 工程身份（名字 / 类型 / 起始场景 / 代码模式）；`startScene` 现在是空的，由你填 |
+| `assets/scripts/main.vks` | **游戏逻辑主脚本**（挂到你自己的实体上，管流程与世界状态） |
 | `assets/scripts/pickup.vks` | 收集物逻辑（挂到任意实体上即生效，可多份实例各自持状态） |
 | `assets/scripts/portal.vks` | 终点逻辑（收齐后点亮自己，演示两个脚本靠世界黑板通信） |
 | `assets/game.json` | 运行时出厂配置（窗口尺寸、限帧、音频、**玩家外观**） |
@@ -1050,11 +1066,11 @@ README_TEMPLATE = '''\
 
 ## 常见的下一步
 
+- **建第一张场景**：拖一个 Cube 当地面、放一个 `GameStart`，存到
+  `assets/scenes/`，再去 Project Settings 设为起始场景。没有场景时 Play
+  是空世界 —— 这是刻意的，不是加载失败。
 - **加一个可拾取物**：随便放一个实体（Cube/球都行），把 Inspector ▸ Script
   指向 `scripts/pickup.vks`；再把 `main.vks` 的 `TOTAL` 改成你要的总数。
-- **搬房子 / 加一栋**：`assets/scenes/main.json` 里的房子是**内联图元**
-  （`kind: builtin` 的 cube / plane + 内联材质），在视口里复制一栋再摆位置
-  就行，不依赖任何外部模型文件。
 - **加自己的逻辑**：新建 `assets/scripts/my_game.vks`，在实体的
   Inspector ▸ Script 里指向它。一个实体一份实例，变量互不干扰。
 - **读输入**：`pressed("Jump")` / `held("Sprint")` / `axis("MoveForward")`，
@@ -1081,43 +1097,20 @@ README_TEMPLATE = '''\
 # 模板目录，`gen_templates.py --check` 就永远红着，下一次谁重跑生成器就
 # 把它们抹掉 —— 2026-11-07 换角色模型时踩过一次，靠 `git diff` 才发现。
 TP_SPAWN_LINE = '''\
-2. 出生点在**街心**：引擎按场景里的 `GameStart` 生成玩家，Console 打印
-   `GAME-READY` / `GAME-MODE`
+4. `GameStart` 这个名字必须逐字一致：引擎按它生成第三人称玩家，Console
+   打印 `GAME-READY` / `GAME-MODE`
 '''
 FP_SPAWN_LINE = '''\
-2. 出生点在**封闭小屋门内侧**，面朝大理石圆桌与屋顶自然灯；引擎按
-   `GameStart` 生成第一人称玩家，Console 打印 `GAME-READY` / `GAME-MODE`
+4. `GameStart` 这个名字必须逐字一致：引擎按它生成第一人称玩家，Console
+   打印 `GAME-READY` / `GAME-MODE`
 '''
 TP_START_PLAY = '''\
-3. 这一版**没有**摆玩法道具 —— 起始场景是一条街 + 12 栋房子 + 树。
-   想加东西直接拖进视口；`scripts/pickup.vks` / `scripts/portal.vks` 是
-   现成可抄的示例（收集物 / 终点），挂到新实体上就会跑
+5. `scripts/pickup.vks` / `scripts/portal.vks` 是现成可抄的示例
+   （收集物 / 终点），挂到你自己摆的实体上就会跑
 '''
 FP_START_PLAY = '''\
-3. 这一版**没有**摆玩法道具 —— 起始场景是一间封闭小屋。想加东西直接
-   拖进视口；`scripts/pickup.vks` / `scripts/portal.vks` 是现成可抄的示例
-   （收集物 / 终点），挂到新实体上就会跑
-'''
-TP_START_ROW = ""   # 第三人称仍以 main.json 为起始场景，目录表里不额外加行
-FP_START_ROW = '''\
-| `assets/scenes/tutorial_house/first_person_start.json` | **初始场景**：封闭小屋（木地板 / 白内墙 / 水泥外墙 / 大理石圆桌 / 两张木长椅 / 带把手木门 / 屋顶自然灯）+ 门内侧 `GameStart` |
-| `assets/data/tutorial_house/materials/` | 小屋自带的 8 个 `.vmat`（编辑器材质编辑器可直接打开） |
-| `assets/textures/materials/tutorial_house/` | 小屋自带的 8 张程序化贴图 |
-'''
-FP_START_SECTION = '''\
-## 起始场景：封闭小屋
-
-新建工程的 `venn.project.json` 与 `assets/game.json` 都指向
-`scenes/tutorial_house/first_person_start.json` —— 一打开就是那间封闭小屋：
-门在身后、桌子在正前方、屋顶灯在头顶。八种材质（大理石 / 木地板 / 木椅 /
-白灰泥 / 水泥 / 黄褐木门 / 金属把手 / 灯罩）连同贴图一起拷进工程，
-可以直接在材质编辑器里打开改参数，不依赖引擎安装目录。`GameStart` 的
-`fovFirst` 在这份场景里显式写成了 **55**（与案例截图同一视角），下面说的
-"默认 80"是其它场景不写这个字段时的引擎默认值。
-
-想回到原来的小镇起点：在编辑器里打开 `assets/scenes/main.json` 即可，那份
-场景仍然随第一人称模板一起发布。
-
+5. `scripts/pickup.vks` / `scripts/portal.vks` 是现成可抄的示例
+   （收集物 / 终点），挂到你自己摆的实体上就会跑
 '''
 FP_VIEW_SECTION = '''\
 ## 视角与眼位（对标 UE5 的 FirstPerson 模板）
@@ -1253,8 +1246,9 @@ TP_VIEW_ITEM = '''\
 def build_readme(kind, spec):
     """README 里的类型名 / 摘要按模板参数化（两种类型各一份）。
 
-    ⚠ 六个占位符必须**全部**替换掉（`{{` 残留会原样出现在新工程的 README
-    里）。加新的类型专属段落时，两条分支都要给值 —— 空的也要给。
+    ⚠ 所有 `{{...}}` 占位符必须**全部**替换掉（残留会原样出现在新工程的
+    README 里）。2026-12-16 起场景相关三组占位符已经删掉 —— 模板不再带
+    场景，README 也不该再说"起始场景是哪张图"。
     """
     text = README_TEMPLATE
     text = text.replace("{{KIND}}", kind)
@@ -1264,12 +1258,6 @@ def build_readme(kind, spec):
                         FP_SPAWN_LINE if kind == "first_person" else TP_SPAWN_LINE)
     text = text.replace("{{START_PLAY}}",
                         FP_START_PLAY if kind == "first_person" else TP_START_PLAY)
-    text = text.replace("{{START_MAIN_LABEL}}",
-                        "备用场景" if kind == "first_person" else "初始场景")
-    text = text.replace("{{START_ROW}}",
-                        FP_START_ROW if kind == "first_person" else TP_START_ROW)
-    text = text.replace("{{START_SECTION}}",
-                        FP_START_SECTION if kind == "first_person" else "")
     # 2026-11-03：第三人称模板自带可见角色。README 里必须**说清楚它在哪、
     # 怎么换** —— 否则"我的工程里有个黑色小人"会被当成 bug。
     if kind == "third_person":
@@ -1348,16 +1336,11 @@ def generate_texts():
     for kind, spec in TYPES.items():
         base = kind
         files[base + "/template.json"] = dump_json(build_template_json(kind, spec))
-        # 初始场景 = 二次元小镇（2026-11-01 起）。`terrain.json` 是原来那张
-        # 空地形场景，降级成普通场景保留（地形特性的夹具 + 用法样例）。
-        files[base + "/assets/scenes/main.json"] = dump_json(build_scene(kind, spec))
-        files[base + "/assets/scenes/terrain.json"] = \
-            dump_json(build_terrain_scene(kind, spec))
+        # 2026-12-16：**不写任何场景文件**。生成的旧场景由
+        # STALE_TEMPLATE_FILES 在 main() 末尾删除（整目录拷贝，不清就还在）。
         if kind == "first_person":
-            # 小屋起始场景与其 8 个材质是**文本资产**：读仓库生成物原样拷入。
-            # 源文件由 gen_material_editor_house_demo.py 产出，避免两处漂移。
-            files[base + "/" + HOUSE_START_SCENE_REL] = read_repo_text(
-                HOUSE_START_SCENE_REL).replace("\r\n", "\n")
+            # 小屋的 8 个材质是**可选文本资产**：读仓库生成物原样拷入。
+            # 场景本身不再拷 —— 材质仍可作为作者自建场景的起点。
             for name in HOUSE_MATERIALS:
                 rel = HOUSE_MATERIAL_DIR_REL + "/" + name
                 files[base + "/" + rel] = read_repo_text(rel).replace("\r\n", "\n")

@@ -7,13 +7,16 @@
 
 1. `assets/data/cards.csv` —— 卡牌定义（费用 / 效果 / 是否消耗 / 升级后费用）。
    改数值只要改这个文件，**不用重编译引擎**；效果串格式见 `docs/cards.md`。
-2. `assets/scenes/main.json` → `entities/Battle` 的 `cards` 块 ——
-   牌库里的 10 张牌（每张有 `u`=uid、`d`=defId）。
+2. 自建场景里名为 `Battle` 的实体的 `cards` 块 —— 牌库里的 10 张牌
+   （每张有 `u`=uid、`d`=defId）。模板**不带这张场景**，需要你自己摆。
    ⚠ 牌的身份是 **uid**，不是下标：手牌一重排，下标全变。
-3. `entities/Enemy` —— 带 `gameplay` 组件，是打击的目标。
+3. 场景里名为 `Enemy` 的实体 —— 带 `gameplay` 组件，是打击的目标。
 4. `assets/scripts/battle.vks` —— 开局读配表、按 Interact 过一回合。
 
 ## 在编辑器里走一遍
+
+先建一张场景，放 `Battle` 和 `Enemy` 两个实体、挂好 `cards` / `gameplay`
+组件并存盘（新工程没有预置场景）。然后：
 
 1. 打开 **Debug ▸ Cards**，选中 `Battle`。
 2. `Defs from table` 把配表载进牌库（`defs=7`）。

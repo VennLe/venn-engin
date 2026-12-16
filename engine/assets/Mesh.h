@@ -328,6 +328,25 @@ std::vector<Vertex> makeCylinderVertices(float radius, int segments = 48);
 std::vector<uint32_t> makeCylinderIndices(int segments = 48);
 
 // ------------------------------------------------------------
+// 浮空岛（星蚀浮岛，2026-12-16）：上表面草甸圆盘 + 向下收窄的岩体 + 尖端。
+// 高度场地形（.vterrain）只能表达"平面上方起伏"，无法表达底部悬空的岛，
+// 所以这是与 cube/sphere 同级的内置旋转体原语。
+//   radius    = 顶面草甸半径（米）
+//   segments  = 周向分段
+//   rings     = 母线纵向分段（顶面→尖端）
+//   seed      = 岩体扰动随机种子（顶面草甸不扰动，保证可站立）
+// 顶点色：顶面草甸绿、侧壁/底部岩石灰棕（albedo *= vColor.rgb，材质用白）；
+//         alpha 恒 1（钉死）—— 浮岛不受植被风场影响。
+// 一次出 verts+idx（避免"两半参数漂移"那类 bug，见植被生成器的教训）。
+void buildFloatingIslandMesh(float radius, int segments, int rings, int seed,
+                             std::vector<Vertex>& verts,
+                             std::vector<uint32_t>& idx);
+
+// 浮空岛纯 CPU 自检：绕序/法线朝外、顶面平、底面收尖、确定性、
+// 分段递减不退化。返回失败条数。
+int runFloatingIslandSelfTest();
+
+// ------------------------------------------------------------
 // 植被（W5-1 的第一步，2026-10-20；2026-10-28 精细化重写）
 //
 // 为什么植被要有自己的内置形状：撒点如果只能用 cube/sphere，"植被"看起来

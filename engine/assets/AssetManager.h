@@ -45,6 +45,10 @@ public:
                  int segments = 48, int rings = 24);
     Mesh* cylinder(float radius = 0.5f, const std::string& name = "cylinder",
                    int segments = 48);
+    // 浮空岛（星蚀浮岛）：顶面草甸圆盘 + 收窄岩体 + 尖端。
+    // radius = 顶面草甸半径（米）；segments = 周向；rings = 母线纵向；seed = 岩体扰动。
+    Mesh* island(float radius = 8.0f, const std::string& name = "island",
+                 int segments = 48, int rings = 14, int seed = 0);
     // 植被：草叶（三张交叉面片）/ 树（干 + 两层冠）。size = 世界高度（米）。
     // 与 cube/sphere 同级的内置形状 —— 撒点用得上，且**能被场景序列化
     // 重建**（MeshSource 里 shape = "grass" / "tree"）。
@@ -573,6 +577,23 @@ inline Mesh* AssetManager::cylinder(float radius, const std::string& name,
                  makeCylinderIndices(segments));
     Mesh* raw = mesh.get();
     tagBuiltinMesh(raw, "cylinder", radius, name, segments, 0);
+    m_meshes[name] = std::move(mesh);
+    return raw;
+}
+
+inline Mesh* AssetManager::island(float radius, const std::string& name,
+                                  int segments, int rings, int seed) {
+    auto it = m_meshes.find(name);
+    if (it != m_meshes.end()) return it->second.get();
+    if (segments < 3) segments = 3;
+    if (rings < 4) rings = 4;
+    std::vector<Vertex> verts;
+    std::vector<uint32_t> idx;
+    buildFloatingIslandMesh(radius, segments, rings, seed, verts, idx);
+    auto mesh = std::make_unique<Mesh>();
+    mesh->upload(*m_ctx.device, *m_ctx.cmdPool, std::move(verts), std::move(idx));
+    Mesh* raw = mesh.get();
+    tagBuiltinMesh(raw, "island", radius, name, segments, rings, seed);
     m_meshes[name] = std::move(mesh);
     return raw;
 }

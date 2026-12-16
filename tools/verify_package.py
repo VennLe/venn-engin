@@ -90,6 +90,12 @@ def run(args, cwd=None, env_extra=None, timeout=120):
 def make_project(dst, name="PackTest"):
     """复制一个模板工程 + 写 venn.project.json（模拟"新建游戏"的产物）。"""
     shutil.copytree(TEMPLATE, dst)
+    # 模板已不带初始场景（2026-12-16）；打包闭包用例必须有"被引用"的
+    # 场景来验证剪枝，所以从引擎夹具装一张，不把场景塞回模板。
+    os.makedirs(os.path.join(dst, "assets", "scenes"), exist_ok=True)
+    shutil.copyfile(os.path.join(ROOT, "assets", "scenes",
+                                 "template_main_fixture.json"),
+                    os.path.join(dst, "assets", "scenes", "main.json"))
     proj = {
         "format": 1,
         "name": name,

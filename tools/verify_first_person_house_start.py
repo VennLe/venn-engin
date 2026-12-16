@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""tools/verify_first_person_house_start.py —— 第一人称模板起始场景专项验收。
+"""tools/verify_first_person_house_start.py —— 第一人称模板"无场景 + 小屋样例资产"验收。
 
-2026-11-24：材质编辑器小屋案例已成为 `first_person` 模板的初始场景资产。
-本脚本不启动 GUI，只做四组廉价但钉得死的检查：
+2026-12-16 契约变更：模板不再携带任何场景文件，`startScene` / `game.json.scene`
+都是空串。小屋的完整场景移到 `assets/scenes/house_fixture.json` 当引擎夹具，
+模板里只保留它的 8 个 .vmat + 8 张 PNG 作可选材质样例。本脚本不启动 GUI：
 
-  A 清单   template.json.startScene / game.json.scene 指向同一份小屋场景；
-           files[] 登记了场景 + 8 个 .vmat + 8 张 PNG；README 说明了它。
-  B 场景   封闭小屋 36 个物件都在；唯一 GameStart 是第一人称、站在门内侧；
-           屋顶点光与八类材质引用齐全，所有相对路径都能落到工程内。
-  C 同源   模板里的场景 / 材质 / 贴图逐字节等于仓库生成器的产物 ——
-           防止有人只改一边，出现"案例能看、新建工程却是旧的"这种漂移。
-  D 拷贝   把模板整目录复制成工程（等价 createFromTemplate 的 copyTree），
-           files[] 里每一条都必须真的落在产物里。C++ 的 K11 只验第三人称，
-           这一组把第一人称也钉住。
+  A 清单   两处场景字段都为空；files[] 登记了 16 个小屋材质/贴图、**不含场景**；
+           README 明确说新工程不带初始场景。
+  B 夹具   引擎夹具里封闭小屋 36 个物件仍在；唯一 GameStart 是第一人称、
+           站在门内侧；屋顶点光与八类材质引用齐全，路径都能落到工程内。
+  C 同源   模板材质 / 贴图逐字节等于仓库生成器的产物 —— 防止只改一边，
+           出现"案例能看、新建工程却是旧的"这种漂移。
+  D 拷贝   整目录复制成工程（等价 createFromTemplate 的 copyTree），files[]
+           每一条都要落地，且**没有任何场景 JSON** 被拷进去。
 
 用法：
     python tools/verify_first_person_house_start.py
@@ -36,6 +36,7 @@ from gen_templates import (HOUSE_MATERIAL_DIR_REL, HOUSE_MATERIALS,  # noqa: E40
                            HOUSE_TEXTURES)
 
 TPL = REPO / "templates" / "first_person"
+FIXTURE = REPO / "assets" / "scenes" / "house_fixture.json"
 EXPECTED_SCENE = "scenes/tutorial_house/first_person_start.json"
 REQUIRED_NAMES = {
     "Floor_Wood", "Wall_Inner_Left", "Wall_Inner_Back", "Wall_Outer_Back",
@@ -66,13 +67,27 @@ def load_json(path: Path):
 
 
 def same_bytes(a: Path, b: Path) -> bool:
+    """逐字节同源；纯文本只额外容忍 CRLF/LF。
+
+    `gen_templates.py` 刻意写 LF，而 `core.autocrlf=true` 的 checkout 会把
+    工作区里的文本变成 CRLF —— 拿原始字节比会把每次全新 checkout 都判成
+    漂移（生成器自己的 `--check` 也做了同样的归一化）。二进制贴图仍严格
+    逐字节比较。
+    """
     if not (a.is_file() and b.is_file()):
         return False
-    return a.read_bytes() == b.read_bytes()
+    x, y = a.read_bytes(), b.read_bytes()
+    if x == y:
+        return True
+    try:
+        return (x.decode("utf-8").replace("\r\n", "\n") ==
+                y.decode("utf-8").replace("\r\n", "\n"))
+    except UnicodeDecodeError:
+        return False
 
 
 def main() -> int:
-    print("第一人称模板起始场景：材质编辑器封闭小屋")
+    print("第一人称模板：无初始场景 + 小屋材质样例")
 
     manifest_path = TPL / "template.json"
     game_path = TPL / "assets" / "game.json"
@@ -83,27 +98,30 @@ def main() -> int:
 
     manifest = load_json(manifest_path)
     game = load_json(game_path)
-    check(manifest.get("startScene") == EXPECTED_SCENE,
-          "A2 template.startScene 指向小屋", str(manifest.get("startScene")))
-    check(game.get("scene") == EXPECTED_SCENE,
-          "A3 game.scene 与清单一致", str(game.get("scene")))
+    check(manifest.get("startScene") == "",
+          "A2 template.startScene 为空（无初始场景）",
+          str(manifest.get("startScene")))
+    check(game.get("scene") == "",
+          "A3 game.scene 为空（与清单一致）", str(game.get("scene")))
 
     declared = manifest.get("files") or []
-    needed = ([HOUSE_START_SCENE_REL]
-              + [HOUSE_MATERIAL_DIR_REL + "/" + n for n in HOUSE_MATERIALS]
+    needed = ([HOUSE_MATERIAL_DIR_REL + "/" + n for n in HOUSE_MATERIALS]
               + [HOUSE_TEXTURE_DIR_REL + "/" + n for n in HOUSE_TEXTURES])
+    check(HOUSE_START_SCENE_REL not in declared,
+          "A4a files[] 不含小屋场景", str(HOUSE_START_SCENE_REL))
     missing = [rel for rel in needed if rel not in declared]
-    check(not missing, "A4 files[] 登记全套小屋资产",
-          "missing=%s" % missing if missing else "17 entries")
+    check(not missing, "A4b files[] 登记全套小屋材质/贴图",
+          "missing=%s" % missing if missing else "16 entries")
 
     readme = (TPL / "README.md").read_text(encoding="utf-8")
-    check(EXPECTED_SCENE in readme, "A5 README 说明起始场景", EXPECTED_SCENE)
+    check("不带任何初始场景" in readme, "A5 README 说明无初始场景", "")
 
-    # ---- B 场景内容 ----
+    # ---- B 场景内容（引擎夹具）----
     scene_rel = TPL / HOUSE_START_SCENE_REL
-    if not check(scene_rel.is_file(), "B0 起始场景文件存在", str(scene_rel)):
+    check(not scene_rel.is_file(), "B0 模板不再携带小屋场景", str(scene_rel))
+    if not check(FIXTURE.is_file(), "B0b 引擎夹具保留小屋场景", str(FIXTURE)):
         return finish()
-    scene = load_json(scene_rel)
+    scene = load_json(FIXTURE)
     names = [e.get("name") for e in scene.get("entities", [])]
     check(not any(n == "Player" for n in names), "B1 没有预放 Player 实体", "")
     check("GameStart" in names, "B2 有 GameStart 出生点", "")
@@ -168,11 +186,8 @@ def main() -> int:
     check(not unresolved, "B13 材质/贴图全部随模板自带",
           "missing=%s" % unresolved if unresolved else "resolved")
 
-    # ---- C 与生成器同源 ----
+    # ---- C 与生成器同源（场景本身已是引擎夹具，不再参与模板同源对账）----
     drift = []
-    src = REPO / HOUSE_START_SCENE_REL
-    if not same_bytes(src, scene_rel):
-        drift.append(HOUSE_START_SCENE_REL)
     for name in HOUSE_MATERIALS:
         rel = HOUSE_MATERIAL_DIR_REL + "/" + name
         if not same_bytes(REPO / rel, TPL / rel):
@@ -182,7 +197,7 @@ def main() -> int:
         if not same_bytes(REPO / rel, TPL / rel):
             drift.append(rel)
     check(not drift, "C0 模板资产与仓库生成物逐字节一致",
-          "drift=%s" % drift if drift else "17 files")
+          "drift=%s" % drift if drift else "16 files")
 
     # ---- D 整目录拷贝（等价 createFromTemplate 的 copyTree）----
     with tempfile.TemporaryDirectory(prefix="venn_fp_house_") as tmp:
@@ -191,9 +206,10 @@ def main() -> int:
         not_copied = [rel for rel in declared if not (dst / rel).is_file()]
         check(not not_copied, "D0 files[] 在新建工程里逐个存在",
               "missing=%s" % not_copied if not_copied else "%d entries" % len(declared))
-        start_in_project = dst / "assets" / EXPECTED_SCENE
-        check(start_in_project.is_file(), "D1 新建工程的起始场景可读",
-              str(start_in_project))
+        scenes_dir = dst / "assets" / "scenes"
+        copied = list(scenes_dir.glob("*.json")) if scenes_dir.is_dir() else []
+        check(not copied, "D1 新建工程里没有任何场景文件",
+              "found=%s" % [p.name for p in copied])
 
     return finish()
 

@@ -22,6 +22,8 @@
 // ⚠ 两个头都只依赖 assets/Skeleton.h，不反向依赖 ecs —— 不会成环。
 #include "animation/AnimEvent.h"  // AnimEventTrack（B2 动画事件）
 #include "animation/NlaTimeline.h" // NlaTrack / NlaStrip（R9 NLA）
+// 滑翔艇飞行参数（值成员，只依赖 glm，不反向依赖 ecs —— 与 water 同一先例）
+#include "flight/FlightModel.h"
 // C1 过场时间轴。**这不构成循环**：`sequence/SequenceAsset.h` 只依赖
 // glm / string / vector，它刻意不 include `scene/CameraSystem.h`（见那个
 // 文件头的说明），所以 ecs → sequence 是单向的。
@@ -137,6 +139,7 @@ enum class MeshPrimitive : int {
     Plane,     // size
     Sphere,    // radius, segments, rings
     Cylinder,  // radius, segments
+    Island,    // 浮空岛：radius（顶面草甸半径）, segments, rings；seed 编辑器路径固定 0
 };
 
 struct MeshPrimitiveParams {
@@ -1601,6 +1604,18 @@ struct PlayerComponent {
     // `physics::kGravity` 与上面的 jumpSpeed，不会出现"编辑器跳得不一样"。
     float velocityZ = 0.0f;
     bool  onGround = true;
+
+    // ================================================================
+    // 风帆滑翔艇（星蚀浮岛，2026-12-16）
+    // ================================================================
+    // 开启后 PlayerController 走 flight::stepFlight 的飞行物理，而不是地面
+    // 胶囊控制器。缺省 false → 四种既有游戏类型逐位不变。序列化只写非默认
+    // 值（见 SceneSerializer 的 player 块），老场景文件逐字节不变。
+    bool flightEnabled = false;
+    flight::FlightConfig flight;
+    // 解锁门旗标名。空 = 开局即能飞；非空 = 该旗标非 0 才允许起飞
+    // （progression：发现浮岛 → 收集星晶 → 解锁滑翔 → 抵达更高岛）。
+    std::string flightUnlockFlag;
 };
 
 // 第三人称小人的肢体标记：运行态 walk 动画按 kind 摆动对应的肢体。
@@ -2260,6 +2275,12 @@ struct GameStartComponent {
     // 我们没有 socket 资产，所以这个偏移先落在出生点上给作者填。
     // 默认 +2 cm 是"防止第一人称在身体可见时看到口腔内侧"的余量。
     glm::vec3 eyeOffset{0.0f, 0.0f, 0.02f};
+
+    // 风帆滑翔艇（星蚀浮岛）：出生点配置 → 生成玩家时整组抄进 PlayerComponent。
+    // 与上面那些字段一样只写非默认值，老场景逐字节不变。
+    bool flightEnabled = false;
+    flight::FlightConfig flight;
+    std::string flightUnlockFlag;
 };
 
 // ---------------- 弹簧骨（L4 表演层，2026-10-25）----------------

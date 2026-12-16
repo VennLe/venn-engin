@@ -35,6 +35,7 @@
 #include "render/RenderSettingsIO.h"
 #include "EditorScene.h"
 #include "character/ViewRig.h"      // 第一/第三人称：眼位、过渡、可见性（唯一一份）
+#include "character/WingVariants.h" // 翼两态逐帧切换（星蚀浮岛阶段③）
 #include "scene/CameraSystem.h"    // scene::CameraPose
 #include "InputMapIO.h"
 #include "InspectorPanel.h"
@@ -2820,6 +2821,7 @@ void EditorApp::onInit() {
     if (std::getenv("MYVK_EDITOR_NO_GRID")) m_ctx->showGridRef() = false;
     // 场景来源的优先级：显式 `MYVK_EDITOR_SCENE` > 工程的 `venn.project.json`
     // 里声明的 `startScene`（启动器拉起时很常见：它只传工程根）。
+    // 两者都没有时不回退到示例小镇 —— 停在空白文档。
     // ⚠ 别把工程的 startScene **写回环境变量** —— 那是"改自己的环境去当
     //   默认值"，同一进程里后续任何读到它的地方都会跟着变，且不可撤回。
     const char* envScene = std::getenv("MYVK_EDITOR_SCENE");
@@ -2848,36 +2850,19 @@ void EditorApp::onInit() {
             }
         }
     }
-    // ---- 没有任何显式场景时：打开默认的二次元小镇 ----
+    // ---- 没有任何显式场景：保持空白文档，不再自动打开示例小镇 ----
     //
-    // 2026-11-01（用户要求"游戏初始化打开的场景要改成完整的二次元风格"）：
-    // 在这之前，不设 `MYVK_EDITOR_SCENE`、也没有工程 startScene 时，
-    // 编辑器停在 `resetToEmptyScene()` 的"一张白纸"上 —— 一块地面加一盏
-    // 方向光。新用户的第一眼是纯粹的灰，与这个引擎"二次元 3D"的定位
-    // 毫无关系。
+    // 2026-12-16 起，"新建工程不带初始化场景"是完整契约：模板的
+    // startScene 为空、启动器不传 MYVK_EDITOR_SCENE，编辑器如果这时还
+    // 自动打开 assets/scenes/anime_town.json，用户看到的仍是"一个别人
+    // 摆好的场景"，等于只移除了一半。
     //
-    // 现在默认打开 `assets/scenes/anime_town.json`（由
-    // `tools/make_anime_town.py` 生成）：蓝天白云 + 草地小路 + 十二栋
-    // 错落的房子。**找不到文件就静默退回白纸** —— 模板工程 / 精简包
-    // 里可能没有这张图，那不是错误。
-    //
-    // ⚠ 只有"完全没指定"才走这里。显式 `MYVK_EDITOR_SCENE` 或工程的
-    //   `startScene` 优先级更高，所以 100+ 条自动化用例的行为不受影响。
-    if (!envScene || envScene[0] == '\0') {
-        static const char* kDefaultScene = "assets/scenes/anime_town.json";
-        const std::string abs = assets::resolveAssetPath(kDefaultScene);
-        const scene::SceneIoResult r =
-            scene::loadScene(m_ctx->editorScene(), am, abs);
-        if (r.ok) {
-            m_ctx->scenePath() = kDefaultScene;
-            m_ctx->onSceneReplaced();
-            VK_LOG_INFO("Editor: opened default scene '%s' (%zu entities)",
-                        kDefaultScene, m_ctx->editorScene().objectCount());
-        } else {
-            VK_LOG_INFO("Editor: no default scene (%s) — starting on a blank "
-                        "document", r.error.c_str());
-        }
-    }
+    // 示例小镇资产本身保留（工具 / 验证脚本仍用它），但**必须显式指定**
+    // 才会打开：`MYVK_EDITOR_SCENE=scenes/anime_town.json`，或在工程
+    // 设置里把它设为 startScene。没有显式场景时停在 `resetToEmptyScene()`
+    // 的空白文档 —— 这与 Game.exe 的空世界一致。
+    if (!envScene || envScene[0] == '\0')
+        VK_LOG_INFO("Editor: no startup scene — blank document");
     // H2：上次是不是没走到正常关闭（同目录留着一份 `.autosave.json`）。
     // 只提示、不加载 —— 见 tickAutoSave 头顶的取舍说明。
     detectStaleAutoSave();
@@ -3842,6 +3827,9 @@ void EditorApp::onUpdate(float dt) {    if (m_ctx->quitRequested()) {
             // （留着的话"上次 Play 停在第 16 秒 idle"会带着走 —— 一按 Play
             //   就立刻重放一次 idle，看起来像"刚进游戏人自己抖了一下"）。
             m_playerLoco.clear();
+            // 星蚀浮岛：滑翔艇状态同样只活这一轮 Play（留着会让下一次
+            // 解锁后起飞时带上一局的速度/机头朝向，从半空一头栽下去）。
+            m_playerFlight.clear();
             // 编辑态：物理没在跑（面板据此显示原因而不是一片 0）
             m_ctx->setPhysicsRuntime(PhysicsRuntimeInfo{});
         }
@@ -4732,27 +4720,50 @@ void EditorApp::applyLevelAction(const char* verb, const std::string& name) {
 // ⚠ 没有地形时**返回 0 而不是"无穷低"**：编辑器视口里那块参考地面就在
 //   z=0（栅格也在那），把人放在 -∞ 会让他一路掉出屏幕。
 //
+// ⚠ 例外（星蚀浮岛）：场景里有岛面圆盘、但这一点**不在任何岛上**时，
+//   返回 -很大值 = "这里没有地面"。落地钳制、贴地、相机下限全部自然失效
+//   —— 走出岛缘就该开始下落，这正是浮岛游戏的地基。 -3e38 而不是
+//   -FLT_MAX：调用方还要 +0.25，别溢出成 inf。
+//
 // ⚠ 贴地高度取**足迹内最高点**（2026-10-23）：只取中心一个点时，斜坡上
 //   "前脚"所在的半边地表比中心高 → 模型的脚插进坡面（用户报的"脚陷进
 //   地形"）。对足迹圆盘（中心 + ±半径的前后左右）取 max，人就站在足迹的
-//   最高接触点上 —— 与"胶囊搁在地形棱上"是同一语义。
+//   最高接触点上 —— 与"胶囊搁在地形棱上"是同一语义。岛面圆盘走
+//   `islandTopZAt` 的足迹外扩参数，两边同一条语义。
 float EditorApp::editorGroundHeight(float x, float y, float radius) const {
+    bool have = false;
+    float best = 0.0f;
     if (m_physics) {
         if (const physics::Heightfield* hf = m_physics->heightfield()) {
             if (hf->valid()) {
                 const float center = physics::heightAt(*hf, x, y);
                 const float r = glm::max(radius, 0.0f);
-                if (r <= 0.0f) return center;
-                return glm::max(
-                    glm::max(physics::heightAt(*hf, x + r, y),
-                             physics::heightAt(*hf, x - r, y)),
-                    glm::max(physics::heightAt(*hf, x, y + r),
-                             glm::max(physics::heightAt(*hf, x, y - r),
-                                      center)));
+                best = center;
+                if (r > 0.0f) {
+                    best = glm::max(
+                        glm::max(physics::heightAt(*hf, x + r, y),
+                                 physics::heightAt(*hf, x - r, y)),
+                        glm::max(physics::heightAt(*hf, x, y + r),
+                                 glm::max(physics::heightAt(*hf, x, y - r),
+                                          center)));
+                }
+                have = true;
             }
         }
+        // 岛面圆盘：与地形重叠时取**更高**的那个（岛放在地形上，站岛顶）。
+        float top = 0.0f;
+        if (physics::islandTopZAt(m_physics->islandDiscs(), x, y, radius,
+                                  top)) {
+            if (!have || top > best) best = top;
+            have = true;
+        }
     }
-    return 0.0f;
+    if (!have) {
+        if (m_physics && !m_physics->islandDiscs().empty())
+            return -3.0e38f;   // 有岛但不在岛上：没有地面，交给重力
+        return 0.0f;           // 既无地形也无岛：参考地面 z=0（契约不变）
+    }
+    return best;
 }
 
 namespace {
@@ -4935,6 +4946,89 @@ void EditorApp::runPlayers(float dt) {
         // 本帧实际位移的起点。走动之后用它算**真实水平速度**喂动画状态机
         // —— 用输入轴的话，撞墙时输入满档但人没动，腿会在原地跑。
         const glm::vec3 posBefore = tc->position;
+
+        // ---- 星蚀浮岛：滑翔艇飞行（解锁后整段接管，绕过地面胶囊）----
+        //
+        // 运行时在 `PlayerController::updateFlight` 里做这件事；编辑器没有
+        // PlayerController，所以这里用逐实体状态 m_playerFlight，物理仍走
+        // 同一份 flight::stepFlight / integratePosition —— 两宿主不可能
+        // 在"俯冲换速 / 低速掉高"上漂开。地面路径逐位不变（未解锁时根本
+        // 不进这个分支），四种既有游戏类型的 Play 手感保持原样。
+        //
+        // 门控与运行时一致：没配 flightUnlockFlag = 恒可飞；配了就读
+        // GameFlags（每帧读，脚本可能在本帧稍早把旗标置位）。
+        const bool flightOn =
+            pc->flightEnabled &&
+            (pc->flightUnlockFlag.empty() ||
+             m_flags.get(pc->flightUnlockFlag) > 0.0f);
+        // 翼两态（星蚀浮岛阶段③）：跟着飞行门走 —— 未解锁收拢灰褐，
+        // 解锁（飞行中）展开琥珀。与运行时共用 character::updateWingVariants
+        // （见 WingVariants.h 的两宿主纪律注释），锚点 CHAR-WINGS 只在
+        // 可见性真变化的帧打。
+        character::updateWingVariants(sc, e, flightOn);
+        if (flightOn) {
+            auto fit = m_playerFlight.find(e.id);
+            const bool firstFlight = (fit == m_playerFlight.end());
+            if (firstFlight) {
+                flight::FlightState init;
+                // 机头从当前视角出发。编辑器 pc->pitch 是**视线仰角**
+                // （正 = 抬头），恰好就是 flight 的机头仰角，不用反号；
+                // 运行时那边 m_pitch 反号是因为它的定义是"相机俯视角"。
+                init.yaw = pc->yaw;
+                // 第三人称出生默认低头 -0.35，直接当机头会零油门俯冲飞走。
+                init.pitch = flight::glideEntryPitch(pc->pitch);
+                fit = m_playerFlight.emplace(e.id, init).first;
+            }
+            flight::FlightInput fin;
+            fin.throttle = std::max(0.0f, wish.x);   // W 油门，S 不倒推
+            fin.yawAxis = -wish.y;                   // D=右转 → yaw 减小
+            fin.pitchAxis =
+                (keysActive && active && ImGui::IsKeyDown(ImGuiKey_C))
+                    ? -1.0f                          // C 压头（俯冲换速）
+                    : 0.0f;
+            fin.boost = sprinting;                   // 右键长按 = 冲刺
+            flight::FlightState& fs = fit->second;
+            fs = flight::stepFlight(pc->flight, fs, fin, dt);
+            tc->position = flight::integratePosition(tc->position, fs, dt);
+            tc->rotation.z = fs.yaw;
+            pc->bodyYaw = fs.yaw;
+            pc->onGround = false;
+            pc->velocityZ = fs.velocity.z;
+
+            // 追尾相机：机头后上方，无地面钳制（我们在天上）。与运行时
+            // 同一条公式；Camera 的不变式 position = target + angleDir*
+            // distance，applyPlayCameraPose 会反解出这个 target。
+            const glm::vec3 nose = flight::forwardDir(fs.yaw, fs.pitch);
+            const float distF = 9.0f;
+            scene::CameraPose flyPose;
+            flyPose.position = tc->position - nose * distF +
+                               glm::vec3(0.0f, 0.0f, distF * 0.25f);
+            flyPose.yaw = 3.14159265f - fs.yaw;
+            flyPose.pitch = -fs.pitch;
+            flyPose.fov = pc->fovFirst > 0.0f ? pc->fovFirst
+                                              : sc.camera().fov();
+            applyPlayCameraPose(sc.camera(), flyPose);
+            m_playViewBlend.cancel();   // 飞行中换视角过渡没有意义
+
+            if (firstFlight || (++m_flightLogTick % 30) == 0) {
+                VK_LOG_INFO("EDIT-FLIGHT %s pos=(%.2f,%.2f,%.2f) "
+                            "vel=(%.2f,%.2f,%.2f) yaw=%.2f pitch=%.2f "
+                            "thr=%.2f boost=%d",
+                            firstFlight ? "begin" : "tick",
+                            static_cast<double>(tc->position.x),
+                            static_cast<double>(tc->position.y),
+                            static_cast<double>(tc->position.z),
+                            static_cast<double>(fs.velocity.x),
+                            static_cast<double>(fs.velocity.y),
+                            static_cast<double>(fs.velocity.z),
+                            static_cast<double>(fs.yaw),
+                            static_cast<double>(fs.pitch),
+                            static_cast<double>(fin.throttle),
+                            fin.boost ? 1 : 0);
+            }
+            // 飞行整段跳过地面碰撞 / 贴地 / 走路动画 / 弹簧臂相机。
+            continue;
+        }
 
         // 相机系水平基（与 Camera::angleDir 同约定：yaw=0 → +X，
         // yaw 增大向右转）。第一人称：forward = 视线水平分量；
@@ -5524,10 +5618,12 @@ void EditorApp::buildPhysicsWorld() {
     }
 
     const scene::PhysicsSettings& ps = m_ctx->runtimeScene().physicsSettings();
-    VK_LOG_INFO("physics: world built — %d body(ies) (ground=%d triggers=%d "
+    VK_LOG_INFO("physics: world built — %d body(ies) (ground=%d islands=%d "
+                "triggers=%d "
                 "materials=%d) from %d "
                 "rigid entities, gravity=(%.2f,%.2f,%.2f) dt=%.5f",
-                binding.bodies, binding.ground ? 1 : 0, binding.triggers,
+                binding.bodies, binding.ground ? 1 : 0, binding.islands,
+                binding.triggers,
                 binding.materials,
                 binding.rigidEntities,
                 static_cast<double>(ps.gravity.x),

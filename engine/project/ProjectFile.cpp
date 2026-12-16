@@ -453,7 +453,10 @@ bool validate(const ProjectFile& p, std::string* err) {
     if (p.format <= 0 || p.format > kProjectFormat)
         return fail("Unsupported format: " + std::to_string(p.format));
     if (p.name.empty()) return fail("Project name is empty");
-    if (!isSafeRelative(p.startScene))
+    // 空串 = **没有起始场景**，是 2026-12-16 起的合法契约：新建工程
+    // 从空白文档 / 空世界开始，由作者自己决定第一张场景。非空时仍然
+    // 必须是 assets/ 内的安全相对路径（绝不允许 "../" 逃逸）。
+    if (!p.startScene.empty() && !isSafeRelative(p.startScene))
         return fail("startScene must be a safe path inside assets/: '" +
                     p.startScene + "'");
 
@@ -658,6 +661,13 @@ int runProjectSelfTest() {
         bad.codeRoot = "scripts";   // 相对 + linked = 矛盾
         check(!validate(bad, &err), "E5 validate-linked-relative",
               "relative linked passed");
+
+        // E6：空 startScene 必须合法 —— 新建工程没有初始场景（见 validate）。
+        // 漏了这条时，模板把 startScene 写成 ""、创建流程一路绿灯，最后
+        // 编辑器读工程时 validate 拒收，而错误文本跟"场景"毫无关系。
+        ProjectFile blank = good;
+        blank.startScene.clear();
+        check(validate(blank, &err), "E6 validate-empty-start-scene", err);
     }
 
     // ---- F 组：序列化往返（走的是 load/save 同一对函数）----

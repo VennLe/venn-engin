@@ -97,6 +97,12 @@ def count_marker(path, needle):
 
 def make_project(dst, name="ShipTest"):
     shutil.copytree(TEMPLATE, dst)
+    # 模板已不带初始场景（2026-12-16）；出货用例用引擎夹具补一张，
+    # 免得"包里没场景"被误判成打包坏了。
+    os.makedirs(os.path.join(dst, "assets", "scenes"), exist_ok=True)
+    shutil.copyfile(os.path.join(ROOT, "assets", "scenes",
+                                 "template_main_fixture.json"),
+                    os.path.join(dst, "assets", "scenes", "main.json"))
     proj = {
         "format": 1,
         "name": name,

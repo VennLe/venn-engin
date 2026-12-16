@@ -478,13 +478,18 @@ def make_project(dest, kind, name=None, with_project_json=True):
         fresh_dir(dest)
     os.makedirs(dest, exist_ok=True)
     shutil.copytree(os.path.join(TEMPLATES, kind), dest, dirs_exist_ok=True)
+    # 2026-12-16：起始场景的权威在模板清单里（四种模板现在都是空串）。
+    # 这里曾硬编码 "scenes/main.json"，模板一改就变成"测试自己造了一个
+    # 带场景的工程"，而它本来只该拷模板 —— 会让"新工程无场景"永远测不到。
+    with open(os.path.join(dest, "template.json"), encoding="utf-8") as f:
+        tpl_start = json.load(f).get("startScene", "")
     if with_project_json:
         proj = {
             "format": 1,
             "name": name or os.path.basename(dest),
             "template": kind,
             "gameType": kind,
-            "startScene": "scenes/main.json",
+            "startScene": tpl_start,
             "code": {"mode": "vks", "root": "scripts", "linked": False},
             "createdAt": "2026-10-19T00:00:00Z",
             "engine": {"name": "venn", "config": "Debug"},
@@ -494,6 +499,35 @@ def make_project(dest, kind, name=None, with_project_json=True):
             json.dump(proj, f, ensure_ascii=False, indent=2)
             f.write("\n")
     return dest
+
+
+def install_fixture_scene(root, src_rel="scenes/sandbox.json",
+                          dest_rel="scenes/main.json"):
+    """给** unrelated 用例**装一张场景夹具，不碰模板的无场景契约。
+
+    2026-12-16 起因：模板不再带 `assets/scenes/*`，但材质 / 打包 / 地形等
+    用例只是需要"一张能打开的场景"，不该各自复制一份场景 JSON（那会让
+    "模板有没有场景"这件事被测试自己污染）。这里从引擎自带资产拷一张，
+    同时把工程配置的两个口径一起改写，避免 ProjectBuild 报 scene 不一致。
+
+    返回资产相对路径（可直接塞进 `MYVK_EDITOR_SCENE`）。
+    """
+    src = os.path.join(REPO, "assets", *src_rel.split("/"))
+    dst = os.path.join(root, "assets", *dest_rel.split("/"))
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copyfile(src, dst)
+    for rel, key in (("venn.project.json", "startScene"),
+                     (os.path.join("assets", "game.json"), "scene")):
+        p = os.path.join(root, rel)
+        if not os.path.isfile(p):
+            continue
+        with open(p, encoding="utf-8") as f:
+            doc = json.load(f)
+        doc[key] = dest_rel
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+    return dest_rel
 
 
 def write_recent(path, items):

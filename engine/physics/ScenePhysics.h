@@ -85,6 +85,10 @@ struct SceneBinding {
     bool ground = false;    // 是否加了无限地面
     bool enabled = false;   // 场景开关（或覆盖后）的最终值
 
+    // 岛面圆盘（星蚀浮岛，IslandGround）：从 MeshPrimitive::Island 实体
+    // 收集出来的顶面圆盘数。0 = 这个场景没有岛面地面。
+    int islands = 0;
+
     // ---- 地形（第十轮）----
     // 场景里的 `TerrainComponent` 会被读成一份 CPU 高度场交给物理世界，
     // 于是地形是**真的地面**（刚体与角色都停在上面，不会陷进去）。

@@ -54,6 +54,11 @@ layout(set = 1, binding = 3) uniform sampler2D spectrumTex;
 
 layout(push_constant) uniform Push {
     mat4 model;
+    // x = 这块网格的代表性顶点间距（米），由 WaterPass 按**生成网格的
+    // 同一个函数**算出来（见 MeshData::spacing）。几何位移的频带裁剪靠它
+    //（water_common.glsl 的 vennGeomBandMask）。0 = 不裁剪 = 改动前行为。
+    // yzw 保留。
+    vec4 meshInfo;
 } push;
 
 // 局部坐标。z 一律 0 —— 水面在 z=0，侧壁底由 part 决定。
@@ -115,8 +120,13 @@ void main() {
         float lap;
         if (wub.p4.w > 0.5) {
             // 三层频谱 → 位移。主层风速默认 9 m/s（wub.p4.z）。
+            // push.meshInfo.x = 网格间距：采不出来的层不进几何（否则顶点
+            // 每帧按一个采不出来的波形乱跳 = 水面在闪）。
+            // 屏幕足迹传 0：顶点阶段没有导数，夹到 mip 0（= 改动前逐位一致）。
+            // 顶点采样**必须**用 LOD 0 —— 位移是逐顶点的，mip 平均会把浪压平。
             vennSpectrumWaves(spectrumTex, local, wub.p2.w, wub.p0.y,
-                              wub.p4.z, wub.p1.xy, fade, h, grad, lap);
+                              wub.p4.z, wub.p1.xy, fade, push.meshInfo.x,
+                              0.0, h, grad, lap);
         } else {
             // 关闭频谱时退回旧线性波（A/B 对比与老场景兜底）。
             vennWaterWaves(world.xy, wub.p2.w, wub.p0.y, wub.p0.z,

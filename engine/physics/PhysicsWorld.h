@@ -40,6 +40,7 @@
 #include "physics/Broadphase.h"
 #include "physics/Contact.h"
 #include "physics/Heightfield.h"
+#include "physics/IslandGround.h"
 #include "physics/Joints.h"
 #include "physics/RigidBody.h"
 #include "physics/Solver.h"
@@ -206,6 +207,14 @@ public:
     const Heightfield* heightfield() const { return m_terrain; }
     bool hasHeightfield() const { return m_terrain && m_terrain->valid(); }
 
+    // ---- 岛面圆盘（星蚀浮岛，见 IslandGround.h）----
+    // 解析地面，不进 broadphase：贴地探针把它当第三个地面候选。名字刻意
+    // 带 Disc —— 本文件里 `islands` 已经被"休眠并查集的分岛"占用了。
+    void setIslandDiscs(std::vector<IslandDisc> d) {
+        m_islandDiscs = std::move(d);
+    }
+    const std::vector<IslandDisc>& islandDiscs() const { return m_islandDiscs; }
+
     // ------------------------------------------------ 设置 / 统计
     PhysicsWorldSettings& settings() { return m_settings; }
     const PhysicsWorldSettings& settings() const { return m_settings; }
@@ -272,6 +281,11 @@ private:
     // `m_binding` 当成员才侥幸没事）。尺寸就是 cols*rows 个 float
     // （256×256 ≈ 256 KB），一次性拷贝，可忽略。
     std::unique_ptr<Heightfield> m_terrainOwned;
+
+    // ---- 岛面圆盘（见 setIslandDiscs）----
+    // 与地形同一教训的预防针：**拷一份**进来（buildSceneWorld 里收集出来的
+    // 临时 vector 不能借指针），数据寿命与世界同寿。
+    std::vector<IslandDisc> m_islandDiscs;
     std::vector<float> m_terrainHeights;
     std::uint32_t m_terrainBody = kInvalidBody;
 };

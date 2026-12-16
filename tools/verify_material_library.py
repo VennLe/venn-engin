@@ -138,6 +138,9 @@ def make_project(work, assets_dir):
         kit.fresh_dir(root)      # 宿主有批量删除保护，用它而不是 rmtree
     os.makedirs(root, exist_ok=True)
     shutil.copytree(os.path.join(kit.TEMPLATES, KIND), root, dirs_exist_ok=True)
+    # 模板已不带场景（2026-12-16）；本用例需要 Terrain 实体来做材质库，
+    # 显式装一张引擎夹具，不把场景塞回模板。
+    kit.install_fixture_scene(root, "scenes/terrain_fixture.json")
 
     # 材质仓库的两坨资产：模板工程里没有，必须从仓库根目录补进来
     for rel in ("materials/library", "textures/materials"):

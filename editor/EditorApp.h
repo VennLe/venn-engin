@@ -41,6 +41,7 @@
 #include "character/ViewRig.h"      // m_playEyeDamp / m_playViewBlend（成员需要完整类型）
 // 四态 locomotion（P4）：编辑器 Play 与运行时共用同一份实现
 #include "animation/Locomotion.h"
+#include "flight/FlightModel.h"     // m_playerFlight：编辑器 Play 的滑翔艇跨帧状态
 #include "audio/AudioSystem.h"
 #include "script/ScriptRuntime.h"
 // A4：`scene::GameFlags m_flags;` 是**按值成员** → 需要完整类型
@@ -1033,6 +1034,14 @@ private:
     //
     // 判据仍然是"真的在动"：速度取本帧位移 / dt，撞墙时位移为 0 → 播 idle。
     std::unordered_map<unsigned, animation::LocomotionRuntime> m_playerLoco;
+
+    // ---- 滑翔艇飞行（星蚀浮岛）：编辑器 Play 侧的跨帧状态 ----
+    // 编辑器没有 PlayerController（那是 runtime 的概念），但 Play 必须能
+    // 演示"收集星晶 → 解锁滑翔 → 飞去更高的岛"。和 m_playerLoco 同理：
+    // 运行态、不进场景 JSON、Stop 就丢；物理走 engine/flight 的同一份纯
+    // 函数，避免两宿主各写一套重力/升力而手感漂开。
+    std::unordered_map<unsigned, flight::FlightState> m_playerFlight;
+    int m_flightLogTick = 0;    // EDIT-FLIGHT 遥测节流（每 30 帧一条）
 
     // ---- 音频（G14-7/8）----
     // 编辑器自己也要一份：Inspector 的 ▶ 试听、Content 面板双击试听、

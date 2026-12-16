@@ -34,12 +34,10 @@ I=isometric / B=card_battler —— 编号不撞。12~17 只在第一轮和尾�
   ?8  `assets/game.json` 的 width/height == 1920x1080（向导默认档）
   ?9  `config/render.json` 的 enable 键**全量**（= 引擎的 enable 参数个数）
   ?10 High 档真的打开 ssao/taa、关掉 dof
-  ?11 场景里**没有** Player 实体、只有 GameStart 出生点（第八轮起的契约：
-      玩家是运行时产物；2026-10-22 改写，原来查的是 player.mode）
-  ?16 场景相机与**模板场景**逐字段一致（distance/pitch/yaw/fov）
-      —— 2026-11-04 重写：原先按类型硬编码 TP 4.5/0.35、FP 8.0/0.20，
-         49efa67 把模板相机统一成 14.0/0.26 之后就变成过时记账了。
-         详见 check_project 里 C16 上方那段。
+  ?11 新工程**没有任何初始场景**：project/game 两处场景字段为空，目录里
+      没有场景 JSON（2026-12-16 契约；原先查的是 Player/GameStart）
+  ?16 不再继承模板相机（startScene 为空，没有可比相机）；保留编号只为
+      回归台账分组不漂，详见 check_project 里 C16 上方那段。
   C12 新工程进了 recent.json
   C13 重名创建被拒（日志 `PROJ-CREATE FAILED at Validate`）
   C14 被拒后**没有** `<name>.tmp` 残留
@@ -59,6 +57,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -76,6 +75,49 @@ GAME_TYPE_IDS_FALLBACK = ["first_person", "third_person",
                           "isometric", "card_battler"]
 
 _GAME_TYPE_RE = re.compile(r'\{\s*GameType::\w+\s*,\s*"([a-z_]+)"')
+
+
+_ENABLE_RE = re.compile(r"QUALITY-TEST begin presets=(\d+) values=(\d+) "
+                        r"platforms=(\d+) enable=(\d+)")
+_ENABLE_CACHE = [None]       # 单元素盒：None=没试过；数字或 "?"=已缓存
+
+
+def read_enable_count():
+    """从引擎自检现场读 `enableParamCount()` —— **不写死**。
+
+    与 `verify_quality_presets.py::run_selftest` 同一条日志锚点
+    （`QUALITY-TEST begin ... enable=N`）。读不到（Game.exe 还没 build /
+    自检没跑出来）时返回 None，**不猜一个数** —— 调用方据此报红，而不是
+    拿旧账当下限把真漂移放过去。
+
+    用 `kit.GAME`（Debug build/bin/Game.exe）：纯 CPU 自检、不开窗，与本
+    脚本的 GUI 用例不争焦点。缓存起来，一个工程类型轮次只跑一次。
+    """
+    if _ENABLE_CACHE[0] is not None:
+        return None if _ENABLE_CACHE[0] == "?" else _ENABLE_CACHE[0]
+    if not os.path.isfile(kit.GAME):
+        kit.log("WARN read_enable_count: Game.exe 不存在（先 make build）")
+        _ENABLE_CACHE[0] = "?"
+        return None
+    try:
+        out = subprocess.run(
+            [kit.GAME, "--selftest", "quality"], cwd=kit.BIN,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        kit.log("WARN read_enable_count: 自检没跑起来（%s）" % e)
+        _ENABLE_CACHE[0] = "?"
+        return None
+    m = _ENABLE_RE.search(out.stdout or "")
+    if not m:
+        kit.log("WARN read_enable_count: 自检输出里没有 QUALITY-TEST begin")
+        _ENABLE_CACHE[0] = "?"
+        return None
+    n = int(m.group(4))
+    _ENABLE_CACHE[0] = n
+    kit.log("PROBE engine enable=%s values=%s（render.json want=%d）"
+            % (m.group(4), m.group(2), n + 3))
+    return n
 
 
 def read_game_type_ids():
@@ -134,9 +176,9 @@ def check_templates_fresh(type_ids):
             fails.append("Z2 build/bin/templates/%s 不存在（先 make build，"
                          "模板由 VennTemplatesCopy 拷过去）" % tid)
             continue
-        # 比的是**整个目录**里最新的那个文件 vs 被拷过去的同名文件 ——
-        # 只比 template.json 会漏掉"只改了场景/脚本"的情况（最常见）。
-        for sub in ("template.json", "assets/scenes/main.json"):
+        # 2026-12-16：模板不再有 assets/scenes/main.json，那条比较对象
+        # 已删；仍比 template.json 本身（场景字段写回去了这里就会红）。
+        for sub in ("template.json",):
             rp = os.path.join(kit.TEMPLATES, tid, sub)
             bp = os.path.join(kit.BIN, "templates", tid, sub)
             if not os.path.isfile(rp):
@@ -389,22 +431,31 @@ def check_project(root, name, kind, fails, prefix):
     with open(rj, encoding="utf-8") as f:
         r = json.load(f)
     keys = [k for k in r if not k.startswith("_") and k != "version"]
-    # 27 = 24 个 enable 参数（`render::enableParamCount()`）
-    #      + 3 个数值档位项（E26：shadow.cascades / shadow.distance /
-    #        lshadow.maxLights，见 `render::qualityValueCount()`）。
-    # ⚠ 这个数字会随特性增减而变 —— 变了测试就红，**这是有意的**：
-    #   它的意思是"启动器写的键数已经和引擎对不上了，去核对一遍"。
-    # 2026-10-29：22 → 24。核对过，多出来的两条是真实特性（角色光 /
-    #   自动曝光那一批 A 类着色特性），不是垃圾键 —— 引擎自己的
-    #   `verify_project`（J11）按 `enableParamCount()+qualityValueCount()`
-    #   动态算，一直是 PASS，所以是**这里记账过时**，不是引擎多写了。
-    want = 27
-    if len(keys) != want:
-        fails.append("%s9 render.json 写了 %d 个键，期望 %d（引擎 enable 参数数）"
-                     % (prefix, len(keys), want))
+    # want = 引擎的 enable 参数数 + 3 个数值档位项
+    #   （E26：shadow.cascades / shadow.distance / lshadow.maxLights，
+    #    见 `render::qualityValueCount()`）。
+    # ⚠⚠ 这里**不再写死数字** —— 与 `verify_quality_presets.py` 的
+    #   N_ENABLE 同一个不变量、同一套 read_enable_count()，两条路径互相印证。
+    #   历史：2026-10-29 写死 22→24（22→24 是角色光/自动曝光那批 A 类特性）；
+    #   2026-12-14 的 c596ff8 加了 GI 的 gi.enabled → 24→25，写死的 27 就红了，
+    #   而引擎 `verify_project` J11（按 enableParamCount()+qualityValueCount()
+    #   动态算）一直是 PASS —— 是**这里记账过时**，不是引擎多写了键。
+    #   改成从 `Game.exe --selftest quality` 的 `enable=N` 现场读，加特性自动跟随，
+    #   只有"启动器写的 ≠ 引擎报的"才红，这正是这条判据真正要守的东西。
+    enable = read_enable_count()
+    if enable is None:
+        # 不猜数、也不早退：C10/C11/C16 与 enable 计数无关，照跑不误。
+        fails.append("%s9 读不到引擎 enable 参数数（--selftest quality 没跑出 "
+                     "QUALITY-TEST begin enable=N）" % prefix)
     else:
-        kit.log("CHECK %s9 render.json keys=%d (enable + quality values) OK"
-                % (prefix, len(keys)))
+        want = enable + 3
+        if len(keys) != want:
+            fails.append("%s9 render.json 写了 %d 个键，期望 %d（引擎 enable "
+                         "参数数 %d + 3 数值项）"
+                         % (prefix, len(keys), want, enable))
+        else:
+            kit.log("CHECK %s9 render.json keys=%d (enable=%d + 3 values) OK"
+                    % (prefix, len(keys), enable))
     want_on = {"ssao.enabled": True, "taa.enabled": True, "dof.enabled": False}
     bad = [k for k, v in want_on.items() if r.get(k) is not v]
     if bad:
@@ -413,91 +464,50 @@ def check_project(root, name, kind, fails, prefix):
     else:
         kit.log("CHECK %s10 High preset (ssao/taa on, dof off) OK" % prefix)
 
-    # ---- C11 场景里**没有**玩家实体，只有一个出生点 ----
+    # ---- C11 新工程**没有任何初始场景** ----
     #
-    # ⚠⚠ 这条断言在 2026-10-22 被**改写**过（原样是查
-    #   `entities[Player].player.mode == "third"/"first"`）。那个契约已经被
-    #   用户改掉了，现在的契约是：
-    #
-    #     用户原话（第八轮，2026-10-21）："初始场景里不摆放任何物体"。
-    #
-    #   于是 `build_scene()` 只写 Terrain + GameStart，玩家由
-    #   `RuntimeApp::spawnPlayerFromGameStart` 在**运行时**造出来，存盘里
-    #   不该出现它（见那个函数上方那段注释）。所以"Player 实体缺失"现在
-    #   **不是 bug 而是契约**，旧断言永远不可能再绿 —— 留着它只会让
-    #   "红"变成噪音，真出现 Player 时反而没人看见。
-    #
-    #   两种类型的差异现在全在 `camera` 段（C16 查 distance / pitch）。
-    #   ⚠ 2026-11-04 补：**这句话对 first_person / third_person 已经不成立了**
-    #     —— 49efa67 之后两份模板共用同一个相机（14.0 / 0.26）。真正的类型
-    #     差异载体变成了"拷了哪套模板"（C6 用 files[] 对账：小镇 vs 8×8 棋盘
-    #     vs 牌桌；脚本分别是 main.vks / main.vks / battle.vks）与 C16 的
-    #     "相机 == 模板相机"。别再假设 FP 和 TP 的相机不一样。
-    start_scene = manifest.get("startScene", "scenes/main.json")
-    with open(os.path.join(root, "assets", start_scene),
-              encoding="utf-8") as f:
-        scene = json.load(f)
-    names = [e.get("name") for e in scene.get("entities", [])]
-    if "Player" in names:
-        fails.append("%s11 场景里又出现了 Player 实体（第八轮起玩家是运行时"
-                     "产物，位置由 GameStart 决定）" % prefix)
-    elif "GameStart" not in names:
-        fails.append("%s11 场景里没有 GameStart（玩家没有出生点）" % prefix)
-    else:
-        # ⚠ 只打**条数 + 前几个名字**：小镇模板有 157 个实体，整行打出来会
-        #   把同一轮的其它 CHECK 挤出屏幕，而真正要看的信息只有两个
-        #   —— "没有 Player" 和 "有 GameStart"，它们已经在句子后半段了。
-        kit.log("CHECK %s11 scene entities=%d %s... (no Player, has GameStart) OK"
-                % (prefix, len(names), names[:4]))
+    # 这条断言被改写过多次，来龙去脉留在这里免得又写回旧契约：
+    #   ① 原来查 `entities[Player].player.mode`；2026-10-21 改成"场景里
+    #      Player 由运行时生成"；2026-11-01 小镇成为初始场景；
+    #   ② 2026-12-16 用户要求"所有游戏类型创建时都不再生成初始化场景"，
+    #      于是模板不再带 `assets/scenes/*`，`startScene` / `game.json.scene`
+    #      都为空。C11 的新不变量是**两处场景字段都空 + 工程里没有场景文件**。
+    #      只删场景文件不清 startScene，编辑器会打 auto-open failed，
+    #      用户看到空场景却不知道为什么 —— 所以两处都钉。
+    n_before_c11 = len(fails)
+    with open(pj, encoding="utf-8") as f:
+        project_doc = json.load(f)
+    if project_doc.get("startScene") != "":
+        fails.append("%s11 venn.project.json.startScene=%r，期望空串（无初始场景）"
+                     % (prefix, project_doc.get("startScene")))
+    if g.get("scene") != "":
+        fails.append("%s11 game.json.scene=%r，期望空串（无初始场景）"
+                     % (prefix, g.get("scene")))
+    scenes_dir = os.path.join(root, "assets", "scenes")
+    copied_scenes = []
+    if os.path.isdir(scenes_dir):
+        for dpath, _, fnames in os.walk(scenes_dir):
+            copied_scenes.extend(os.path.relpath(os.path.join(dpath, fn), root)
+                                 for fn in fnames if fn.endswith(".json"))
+    if copied_scenes:
+        fails.append("%s11 模板把场景文件拷进了新工程: %s"
+                     % (prefix, copied_scenes))
+    if len(fails) == n_before_c11:
+        kit.log("CHECK %s11 no startup scene (project/game fields empty, "
+                "no scene files) OK" % prefix)
 
-    # ---- C16 相机取景 ----
-    #
-    # ⚠⚠ 这条断言被**推翻重写**过两次，把来龙去脉记在这里免得又写回硬编码：
-    #
-    #   ① 最初按类型硬编码：first_person=(8.0, 0.20)、third_person=(4.5, 0.35)。
-    #   ② 提交 49efa67 把新建工程的初始场景换成"二次元小镇"，两份模板的相机
-    #      被统一成 target(0,0,1.6) / yaw π/2 / pitch 0.26 / distance 14.0
-    #      （理由是 30 m 视距下 GameStart 标记只有 14×38 px，"标记有可读大小"
-    #      会判红）。那次只同步了 `verify_launcher_project.py`，**漏了本脚本**
-    #      → 于是 C16 / F16 长期是一条"记账过时"的红，不是真 bug。
-    #   ③ 现在改成「**创建出来的相机 == 模板场景的相机**」：
-    #      · 模板以后调参它自动跟随，不会再变成过时记账；
-    #      · "创建流程往场景里写了个默认相机 / 拷错了模板"照样会被抓住；
-    #      · 它一次管住 `kGameTypes[]` 里的**全部**类型，不是只有 2 种。
-    #
-    # ⚠ 只比 `distance` 就够了吗：不够。等距（24.0 / 0.98）和牌桌
-    #   （9.0 / 0.50）**恰好**是 distance 不同，但真正区分"俯视棋盘"和
-    #   "牌桌视平线"的是 pitch，所以两个都查，顺带查 yaw/fov。
-    tpl_scene_path = os.path.join(kit.TEMPLATES, kind, "assets",
-                                  manifest.get("startScene", "scenes/main.json"))
-    try:
-        with open(tpl_scene_path, encoding="utf-8") as f:
-            tpl_cam = (json.load(f).get("camera") or {})
-    except OSError as e:
-        fails.append("%s16 读不到模板场景 %s（%s）" % (prefix, tpl_scene_path, e))
-        return
-    cam = scene.get("camera") or {}
-    cam_bad = []
-    for key in ("distance", "pitch", "yaw", "fov"):
-        want_v = tpl_cam.get(key)
-        if want_v is None:
-            continue
-        got_v = cam.get(key)
-        if got_v is None or abs(float(got_v) - float(want_v)) > 1e-6:
-            cam_bad.append("%s=%s(期望 %s)" % (key, got_v, want_v))
-    if cam_bad:
-        fails.append("%s16 场景相机与模板不一致: %s（模板 %s）"
-                     % (prefix, ", ".join(cam_bad), tpl_scene_path))
+    # ---- C16 场景相机取景 ----
+    # 旧断言比对"创建出来的场景相机 == 模板相机"。模板现在没有场景，
+    # 相机由作者在**自己新建的第一张场景**里决定，创建流程不应再写相机。
+    # 新不变量：`template.json` 里没有 startScene（已在 C11 用清单对账），
+    # 因此不再有"模板相机"可比；这里只钉"别从旧场景继承一个相机配置"。
+    # 保留编号是为了不打断回归台账的分组，含义已按新契约改写。
+    if manifest.get("startScene"):
+        fails.append("%s16 template.json 仍声明 startScene=%r（应为空）"
+                     % (prefix, manifest.get("startScene")))
     else:
-        kit.log("CHECK %s16 camera matches template (distance=%s pitch=%s) OK"
-                % (prefix, cam.get("distance"), cam.get("pitch")))
-    # ⚠ pitch 是**弧度**、正数 = 相机在目标上方（2026-10-21 踩过一次度/弧度
-    #   混用：写成 -12.0 会被夹到 -89°，相机沉到地面以下朝天看）。这条与
-    #   "跟模板一致"正交 —— 模板自己写错也要拦。
-    got_pitch = cam.get("pitch")
-    if got_pitch is None or not (-1.5533 < float(got_pitch) < 1.5533):
-        fails.append("%s16 camera.pitch=%s 不在 ±89° 内（单位应为弧度）"
-                     % (prefix, got_pitch))
+        kit.log("CHECK %s16 no template camera to inherit (startScene empty) OK"
+                % prefix)
 
 
 def main():

@@ -817,8 +817,11 @@ int runCreateSelfTest() {
         check(back.name == "MyGame", "K14 create-name", back.name);
         check(back.gameType == GameType::ThirdPerson, "K15 create-gametype",
               gameTypeId(back.gameType));
-        check(fs::is_regular_file(fs::path(startSceneAbs(back)), ec),
-              "K16 create-start-scene-exists", startSceneAbs(back));
+        // 2026-12-16 契约：新建工程**不带初始场景**。旧断言检查
+        // `startScene` 指向的文件存在，现在反过来了 —— 非空才说明
+        // 模板又把一张别人摆好的场景塞回新工程。
+        check(back.startScene.empty(), "K16 create-no-start-scene",
+              back.startScene);
 
         // game.json 的分辨率真的写进去了
         DisplayInfo info;
@@ -1025,7 +1028,9 @@ int runCreateSelfTest() {
     // 所以这里逐个把 `kGameTypeCount` 个 id 都读一遍清单：
     //   · 模板目录能找到；
     //   · 清单里声明的 gameType 就是这张卡片的类型（不能张冠李戴）；
-    //   · 起始场景在模板里**真的存在**（丢失 = 建出来的工程一开就黑屏）。
+    //   · 2026-12-16 起 `startScene` 必须**为空** —— 新建工程不自动打开
+    //     任何场景。旧断言查的是"场景存在"，那是上一版契约；只删文件不
+    //     清 startScene 的话，新工程一开就报 auto-open failed，且不报错给作者。
     for (int i = 0; i < kGameTypeCount; ++i) {
         const GameType t = gameTypeAt(i);
         const std::string id = gameTypeId(t);
@@ -1037,15 +1042,8 @@ int runCreateSelfTest() {
         if (!ok) continue;
         check(tm.gameType == t, (tag + " manifest-gametype").c_str(),
               gameTypeId(tm.gameType));
-        check(!tm.startScene.empty(), (tag + " start-scene-declared").c_str(), "");
-        if (!tm.startScene.empty()) {
-            std::error_code sec;
-            const fs::path scenePath = fs::path(tm.dir) / "assets" /
-                                       fs::path(tm.startScene);
-            check(fs::is_regular_file(scenePath, sec),
-                  (tag + " start-scene-exists").c_str(),
-                  scenePath.generic_string());
-        }
+        check(tm.startScene.empty(), (tag + " no-start-scene").c_str(),
+              tm.startScene);
     }
 
 #if defined(_WIN32)

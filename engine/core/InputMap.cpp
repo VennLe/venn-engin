@@ -188,6 +188,14 @@ InputMap InputMap::makeDefault() {
     m.bindKey("Gameplay", "ToggleView", GLFW_KEY_V);
     m.bindGamepadButton("Gameplay", "ToggleView", GLFW_GAMEPAD_BUTTON_Y);
 
+    // ---- 滑翔艇下降（星蚀浮岛）：C / 手柄 B ----
+    // 只在带 flightEnabled 的玩家上被读；地面玩法完全忽略这个动作。
+    // 俯冲主要靠鼠标抬头/低头（LookPitch），C 给键盘玩家一个"压头下降"的
+    // 快捷方式。C 在既有绑定里是空的（G6 冲突检查仍为零）。
+    m.defineAction("Gameplay", "Descend");
+    m.bindKey("Gameplay", "Descend", GLFW_KEY_C);
+    m.bindGamepadButton("Gameplay", "Descend", GLFW_GAMEPAD_BUTTON_B);
+
     // ---- 菜单（压栈后 Gameplay 整组失效）----
     m.defineAction("Menu", "MenuUp");
     m.defineAction("Menu", "MenuDown");

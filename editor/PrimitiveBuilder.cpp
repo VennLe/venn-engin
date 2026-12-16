@@ -35,6 +35,10 @@ std::string primitiveKey(const ecs::MeshPrimitiveParams& p) {
             std::snprintf(buf, sizeof(buf), "builtin/cylinder/r%.4f/g%d",
                           static_cast<double>(p.radius), p.segments);
             return buf;
+        case ecs::MeshPrimitive::Island:
+            std::snprintf(buf, sizeof(buf), "builtin/island/r%.4f/g%d/n%d",
+                          static_cast<double>(p.radius), p.segments, p.rings);
+            return buf;
         case ecs::MeshPrimitive::None:
             break;
     }
@@ -63,6 +67,10 @@ void rebuildPrimitive(assets::AssetManager& am, ecs::MeshComponent& mc) {
             break;
         case ecs::MeshPrimitive::Cylinder:
             mc.mesh = am.cylinder(p.radius, key, segments);
+            break;
+        case ecs::MeshPrimitive::Island:
+            // 编辑器路径固定 seed=0（场景 JSON 的 builtin shape 可显式带 seed）
+            mc.mesh = am.island(p.radius, key, segments, rings, 0);
             break;
         case ecs::MeshPrimitive::None:
             break;

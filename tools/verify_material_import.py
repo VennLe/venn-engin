@@ -153,6 +153,9 @@ def build_project(work):
     root = os.path.join(work, "MatImport")
     os.makedirs(root, exist_ok=True)
     shutil.copytree(TEMPLATE, root, dirs_exist_ok=True)
+    # 2026-12-16：模板不再带场景；本用例只是要一张能打开的场景，
+    # 从引擎夹具装一张，不让"模板无场景"被测试自己污染。
+    kit.install_fixture_scene(root, "scenes/terrain_fixture.json")
 
     # 材质仓库（模板里没有，和 verify_material_library 一样从仓库根补）
     for rel in ("materials/library", "textures/materials"):

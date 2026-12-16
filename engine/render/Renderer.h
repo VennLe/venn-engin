@@ -1008,6 +1008,9 @@ private:
     // 把场景里的 ParticleEmitterComponent 收集成 GPU 表。
     // 返回本帧有效的发射器数（0 = 一个粒子都不用画）。
     uint32_t collectParticleEmitters(scene::Scene& scene);
+    // #W-SPLASH：按水体浪况派生虚拟水花发射器（内部遍历 scene.forEachWater）。
+    void appendSplashEmitters(scene::Scene& scene, float& softMax,
+                              uint32_t& idx);
     // 本帧的模拟帧号是否已经冻住（fx.freezeFrame）。
     bool particleFrozen() const {
         return m_particleSettings.freezeFrame > 0 &&

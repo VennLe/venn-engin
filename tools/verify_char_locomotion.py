@@ -189,6 +189,10 @@ def clean_env(**extra):
     env["MYVK_LOG_RECTS"] = "1"
     env["MYVK_NO_WINDOW_SAVE"] = "1"
     env["MYVK_EDITOR_SCENE"] = SCENE_PATH
+    # 本 verify 钉的是"带骨架动画的默认玩家装配链"（PLAYER_CHAR_REL）。
+    # 出厂 game.json 已换成《星蚀浮岛》主角（无骨架 blockout）→ 被测环境
+    # 自备：注入动画验收专用配置（player=anime_girl_rerig）。判据不动。
+    env["MYVK_GAME_JSON"] = "game.animtest.json"
     env.update({k: str(v) for k, v in extra.items()})
     return env
 

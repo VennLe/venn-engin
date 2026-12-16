@@ -70,6 +70,9 @@ def make_project(work):
         kit.fresh_dir(root)
     os.makedirs(root, exist_ok=True)
     shutil.copytree(os.path.join(kit.TEMPLATES, KIND), root, dirs_exist_ok=True)
+    # 模板已不带场景（2026-12-16）；这条用例要的是"多块地形"，
+    # 用引擎夹具补一张带 Terrain 的场景，模板本身保持无场景。
+    kit.install_fixture_scene(root, "scenes/terrain_fixture.json")
 
     scene_path = os.path.join(root, "assets", "scenes", "main.json")
     with open(scene_path, encoding="utf-8") as f:

@@ -88,6 +88,8 @@ struct ProjectFile {
     GameType gameType = GameType::ThirdPerson;
 
     // 相对 `assets/` 的正斜杠路径。⚠ 必须落在 assets 里（逃逸检查会拒）。
+    // 缺省值只照顾**老工程 / 手写的工程文件**；模板创建的工程会显式写 ""
+    // （2026-12-16 起没有初始场景）。validate() 对空串放行。
     std::string startScene = "scenes/main.json";
 
     CodeMode codeMode = CodeMode::Vks;

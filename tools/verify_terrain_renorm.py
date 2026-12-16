@@ -88,6 +88,9 @@ def make_project(work, name):
     root = os.path.join(work, name)
     os.makedirs(root, exist_ok=True)
     shutil.copytree(os.path.join(kit.TEMPLATES, KIND), root, dirs_exist_ok=True)
+    # 模板已不带场景（2026-12-16）；地形样例移到引擎 assets 当夹具。
+    kit.install_fixture_scene(root, "scenes/terrain_fixture.json",
+                              "scenes/terrain.json")
 
     gj = os.path.join(root, "assets", "game.json")
     with open(gj, encoding="utf-8") as f:
@@ -105,12 +108,10 @@ def make_project(work, name):
 def run(assets, root, work, tag):
     env = kit.clean_env({
         "MYVK_ASSET_DIR": assets,
-        # ⚠ 2026-11-01：模板的初始场景（`scenes/main.json`）换成了二次元
-        #   小镇，**里面没有地形实体**。这条用例要的是"带 vterrain 的场景"，
-        #   所以改指模板里的地形样例 `scenes/terrain.json`（原来那个空地形
-        #   场景，被小镇顶替后降级成普通场景保留，主要就是给它当夹具）。
-        #   写死成 main.json 的话，症状会是"TERRAIN-LOAD 一条都没有"，
-        #   看起来像地形加载坏了。
+        # ⚠ 2026-12-16：模板已不带任何场景；这条用例要的是"带 vterrain 的
+        #   场景"，由 make_project 从 `assets/scenes/terrain_fixture.json`
+        #   显式装到 `scenes/terrain.json`。写死成 main.json 的话，症状是
+        #   "TERRAIN-LOAD 一条都没有"，看着像地形加载坏了。
         "MYVK_EDITOR_SCENE": "scenes/terrain.json",
         "MYVK_FRAMES": str(FRAMES),
         "MYVK_NO_WINDOW_SAVE": "1",

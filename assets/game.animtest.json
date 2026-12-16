@@ -1,0 +1,33 @@
+{
+  "_comment": "动画装配验收专用出厂配置（verify_char_locomotion 经 MYVK_GAME_JSON 注入）。内容 = assets/game.json 的完整拷贝，仅 player 块回退到带骨架动画的 anime_girl_rerig —— 出厂 game.json 是《星蚀浮岛》主角（无骨架 blockout），Locomotion 链无从钉起。改 game.json 其他块时同步改这里。",
+  "_comment_audio": "audio 块见 docs/audio_roadmap.md G14-5。顶层的 audioDevice 是**已废弃**的老字段, 仅作兼容别名; 新配置请写 audio.device。duckDepth: Voice 总线有声时 Music 往下压多少 (0=关, 0.75 约 -12dB)。",
+  "scene": "scenes/sandbox.json",
+  "title": "Venn Game",
+  "width": 1280,
+  "height": 720,
+  "fullscreen": false,
+  "maxFps": 60,
+  "unfocusedFps": 15,
+  "timeScale": 1.0,
+  "language": "en",
+  "quality": "high",
+  "startState": "playing",
+  "player": {
+    "model": "models/characters/anime_girl_rerig.vmesh",
+    "idleClip": "MM_Idle",
+    "walkClip": "MF_Unarmed_Walk_Fwd",
+    "runClip": "MF_Unarmed_Jog_Fwd"
+  },
+  "audio": {
+    "enabled": true,
+    "device": "default",
+    "master": 1.0,
+    "music": 0.7,
+    "sfx": 1.0,
+    "voice": 1.0,
+    "mute": false,
+    "muteOnFocusLost": false,
+    "duckDepth": 0.75,
+    "maxVoices": 64
+  }
+}

@@ -134,11 +134,35 @@ vec3 shadeSkirt(vec3 P, vec3 N, float t) {
 
 void main() {
     const vec2 uv = gl_FragCoord.xy * wub.screen.zw;
+    const vec3 camPos = ubo.camPos.xyz;
+
+    // 屏幕足迹（米/像素）—— **解析**估算，刻意不用 dFdx / fwidth。
+    //
+    // ⚠ 两个理由，都不是洁癖：
+    //  ① 导数在三角形边界上**不连续**。varying 是透视校正的有理函数，相邻
+    //     三角形的导数不同 → footprint 跨网格边跳 → LOD 跳 → 差分步长与
+    //     采样层级一起跳 → 法线跳。症状是水面上沿网格走向的一圈细暗线，
+    //     而且间距正好是网格间距（换网格密度就换间距，很好认）。
+    //  ② GLSL 规定导数在非一致控制流里未定义，而本着色器前面就有 discard
+    //     和 early return。
+    //
+    // 像素张角 = 2 / (proj[1][1] · 屏幕高度) 弧度（proj[1][1] = 1/tan(fovY/2)）；
+    // 沿视线投到倾斜水面上还要除以 cosθ = |V.z|（水面几何法线恒为 +Z）。
+    // 这一项只依赖位置与相机，**跨三角形连续**。
+    //
+    // 取沿视线方向（较长的那个）而不是开各向异性采样：真正的解法是采样器
+    // 开各向异性 + 隐式 LOD，但这里**必须用显式 LOD** —— 差分步长要跟着它
+    // 走（见 vennSpectrumWaves）。代价是掠射角下远处水面偏糊；那一档的正解
+    // 是把法线方差补偿进 roughness（P1），不是在这里硬撑。
+    const vec3 toCam = camPos - vWorld;
+    const float camDist = length(toCam);
+    const float pixelAngle = 2.0 / (abs(ubo.proj[1][1]) * wub.screen.y);
+    const float cosT = max(abs(toCam.z) / max(camDist, 1.0e-4), 0.05);
+    const float footprint = camDist * pixelAngle / cosT;
 
     // ---- 0) 手写深度测试：场景里有东西挡在水面前面就整片丢掉 ----
     const float sceneRawDepth = vennSceneDepth(sceneDepth, uv);
     const vec3 sceneW = worldPosFromDepth(uv, sceneRawDepth);
-    const vec3 camPos = ubo.camPos.xyz;
     const float sceneDist = length(sceneW - camPos);
     const float waterDist = length(vWorld - camPos);
     // 0.03 m 的偏置：水面与地形在岸边**几乎共面**，不偏置会跟地形打架
@@ -186,8 +210,17 @@ void main() {
     if (wub.p4.w > 0.5) {
         // 与 water.vert **逐参数一致**（vLocal / vFade 就是它传过来的），
         // 这是几何起伏与法线反光不打架的唯一保证。
+        //
+        // ⚠ 第 8 个参数（几何间距）这里**刻意传 0 = 不裁剪**，与 vert 不同。
+        //   裁剪是"网格采不出来"的问题，只属于**位移**；而片元里的 h 喂的
+        //   是浪尖泡沫 / 逆光浪峰，是逐像素的，不受网格限制。若这里也跟着
+        //   裁，泡沫量就会**随半径滑块（网格密度）变** —— 一个物理参数
+        //   没动、泡沫却变了的现象，比几何欠采样更难查。
+        //   传 0 时 vennGeomBandMask 精确返回全 1，h 与改动前**逐位相同**。
+        //   屏幕足迹则传**真实值**：片元是逐像素的，该按 mip 走（远处一个
+        //   像素盖住多个纹素时继续读 LOD0 就是走样 = 高光乱跳）。
         vennSpectrumWaves(spectrumTex, vLocal, t, wub.p0.y, wub.p4.z,
-                          wub.p1.xy, vFade, h, grad, lap);
+                          wub.p1.xy, vFade, 0.0, footprint, h, grad, lap);
     } else {
         vennWaterWaves(xz, t, wub.p0.y, wub.p0.z, 0.0, h, grad);
     }
@@ -200,17 +233,30 @@ void main() {
     const vec2 fperp = vec2(-fdir.y, fdir.x);
     const float flowSpeed = wub.p0.w;
 
-    // 把 xz 投到 (顺流, 垂直) 基底，顺流方向压扁 4 倍 → 细长条纹
-    vec2 sp = vec2(dot(xz, fdir) * 0.3, dot(xz, fperp));
-    sp.x -= flowSpeed * t * 0.9;
+    // #W-P2 双相位 flowmap：
+    //  相位 A —— 低频噪声场随 t 缓慢滚动，把流向局部弯折一个角度。真实
+    //    水流遇到深浅变化会分叉/汇合，单相位那种笔直匀速的条纹读起来像
+    //    塑料。弯折量只作用于细波纹（不碰几何、不碰浪尖泡沫）。
+    //  相位 B —— 偏转后的第二组坐标，用不同频率与漂移速度，叠出"主流
+    //    上的细流"。两层相位差是随时间演化的，不会锁成一张静止的网。
+    // ⚠ waves=0 时 rip=0 → 下面整段 ng*rip 归零 → 镜面判据不受影响。
+    const float bend = vennGradientNoise(xz * 0.07 +
+                                         vec2(t * 0.045, -t * 0.030));
+    const vec2 dirA = normalize(fdir + fperp * bend * VENN_FLOW_BEND);
+    const vec2 perpA = vec2(-dirA.y, dirA.x);
+    vec2 sp = vec2(dot(xz, dirA) * 0.3, dot(xz, perpA));
+    sp.x -= flowSpeed * t * VENN_FLOW_PHASE_A;
+    // 相位 B：近似垂直于 A，反向、慢速漂移，坐标频率也错开
+    vec2 sp2 = vec2(dot(xz, perpA) * 0.45, dot(xz, dirA) * 0.8);
+    sp2.x += flowSpeed * t * VENN_FLOW_PHASE_B;
 
     const float rip = wub.p1.z;
     vec2 ng = vec2(0.0);
-    // 三层：被流向拉长的一层（水流感）+ 各向同性短波（涟漪）+ 更细的一层
-    //（高频细纹）。第三层是"细腻感"的关键：只有两层时掠射角下水面会读成
-    // 一块光滑的塑料，加一层高频就够让高光碎起来。
-    ng += vennNoiseGrad(sp * 1.6, 0.06, 0.020);
-    ng += vennNoiseGrad(xz * 2.4 + vec2(t * 0.11, -t * 0.07), 0.06, 0.012);
+    // 三层：被相位 A 拉长的一层（主流向）+ 相位 B 的细流 + 各向同性高频
+    // 细纹。第三层是"细腻感"的关键：只有两层时掠射角下水面会读成一块
+    // 光滑的塑料，加一层高频就够让高光碎起来。
+    ng += vennNoiseGrad(sp * 1.6, 0.06, 0.016);
+    ng += vennNoiseGrad(sp2 * 2.4 + vec2(t * 0.11, -t * 0.07), 0.06, 0.011);
     ng += vennNoiseGrad(xz * 6.8 + vec2(-t * 0.19, t * 0.13), 0.05, 0.007);
     grad += ng * rip * 3.0;
 
@@ -290,15 +336,33 @@ void main() {
     const vec3 reflTint = mix(vec3(1.0), wub.shallow.rgb * 1.8, 0.28);
     col = mix(col, refl * reflTint, clamp(fres, 0.0, 0.92));
 
-    // ---- 5) 高光（Blinn-Phong，roughness 调锐度）----
+    // ---- 5) 高光（GGX + 解析法线方差补偿）----
+    // 旧版是 Blinn-Phong：shininess = mix(2400, 24, rough)，默认 rough=0.08
+    // → ≈2210，波瓣比一个像素还窄，三层噪声法线上的亮点会帧间跳变。
+    // GGX 的长尾本身就不容易"跳"，再把像素内被 mip 平均掉的法线方差折回
+    // alpha²（LEAN）后，远处波瓣按屏幕足迹自然变宽 —— 这才是 P0 里"掠射角
+    // 远处偏糊"那一档的正解，不是在足迹计算里硬撑。
     const vec3 L = normalize(-ubo.lightDir.xyz);
     const vec3 H = normalize(L + V);
     const float rough = clamp(wub.p2.z, 0.0, 1.0);
-    const float shininess = mix(2400.0, 24.0, rough);
-    const float specPow = pow(max(dot(N, H), 0.0), shininess);
+    const float NoH = max(dot(N, H), 0.0);
+    const float NoV = max(dot(N, V), 1e-4);
+    const float NoL = max(dot(L, N), 1e-4);
+    // alpha 从 rough² 起（GGX 标准），叠加解析方差；夹到 [0.002, 1] 防止
+    // 方差为 0 时退化成脉冲（0 粗糙度的镜面在光栅化下必然闪）。
+    const float alpha = clamp(rough * rough +
+                              vennNormalVariance(footprint, rough),
+                              0.002, 1.0);
+    const float D = vennDistributionGGX(NoH, alpha);
+    const float G = vennGeometrySchlickGGX(NoV, rough) *
+                    vennGeometrySchlickGGX(NoL, rough);
+    // Schlick 菲涅尔复用上面算好的 f0（同一 ior，绝不重算第二份）
+    const float vFres = f0 + (1.0 - f0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
     // 太阳的辐射强度在 lightDir.w 里（与 pbr.frag 的 radiance 同源）
-    col += ubo.lightColor.rgb * ubo.lightDir.w * specPow *
-           (1.2 - rough * 0.8);
+    // 除以 4·NoV·NoL 是 microfacet 的归一化；保留原来的 (1.2 - 0.8·rough)
+    // 作为水面的经验强度包络，避免完全照搬 PBR 后高光整体暗一档。
+    col += ubo.lightColor.rgb * ubo.lightDir.w * (D * G * vFres) /
+           max(4.0 * NoV * NoL, 1e-4) * (1.2 - rough * 0.8);
 
     // ---- 5b) 逆光的浪峰透出青绿色 ----
     // lightDir 是光的**传播方向**（指向被照物）。相机朝着光看时 V 与
@@ -335,20 +399,33 @@ void main() {
     foam *= 0.45 + 0.70 * vennValueNoise(xz * 2.2 + vec2(t * 0.25, t * 0.18));
 
     // ---- 6b) 挤压生沫：取主层海浪看局部面积比 ----
-    // 波峰被压扁时 J < 0.85 → 白沫开始积累；取 t 与 t-0.55 两个时刻
-    // 的压缩取大者，历史项乘 exp(-0.85×0.55) 消散 —— 这就是无状态
-    // shader 里"积累 → 随时间消散"的解析近似（CPU 侧有同一份自检）。
+    // 波峰被压扁时 J < 0.85 → 白沫开始积累。P1 把"t 与 t-0.55 两个时刻"
+    // 扩成 6 个回溯时刻（共 3.3 s）的指数加权最大值：浪从这点走过后，
+    // 白沫留在原地按 exp(-0.85·Δ) 慢慢消散，而不是只亮在浪峰上。
+    // 采样点始终是**同一 vLocal**、只回拨时间 —— 挪 local 会让泡沫跟浪走。
     // 近岸单独处理：vFade 由 3.2 m 估算水深给出，避免岸边糊成一片白。
     if (wub.p4.w > 0.5 && wub.p0.y > 1e-4) {
         vec2 wdir = wub.p1.xy;
         wdir = (length(wdir) > 1e-4) ? normalize(wdir) : vec2(1.0, 0.0);
         const float nowC = vennFoamCompression(lap);
-        const float pastLap = vennPastLap(spectrumTex, vLocal, t,
-                                          wub.p4.z, wdir);
-        const float squeeze = vennFoamAccum(
-            nowC, vennFoamCompression(pastLap));
-        foam += squeeze * 0.28 * clamp(wub.p1.w, 0.0, 1.0) *
-                (0.45 + 0.55 * vFade);
+        const float lod0 = vennSpecLod(footprint, VENN_SPAN.x);
+        const float stepDecay = exp(-VENN_FOAM_DECAY * VENN_FOAM_HISTORY);
+        // 第一步就是 P0 的 vennFoamAccum（保留这个落点）；后面 5 步用
+        // 同一个 local、只回拨时间，按 e^{-decay·k·Δ} 递减权重取最大。
+        float squeeze = vennFoamAccum(
+            nowC, vennFoamCompression(vennPastLap(
+                spectrumTex, vLocal, t, wub.p4.z, wdir, lod0,
+                VENN_FOAM_HISTORY)));
+        float decay = stepDecay;
+        for (int k = 2; k <= VENN_FOAM_TAPS; ++k) {
+            const float lapK = vennPastLap(
+                spectrumTex, vLocal, t, wub.p4.z, wdir, lod0,
+                float(k) * VENN_FOAM_HISTORY);
+            squeeze = max(squeeze, vennFoamCompression(lapK) * decay);
+            decay *= stepDecay;
+        }
+        foam += squeeze * 0.28 *
+                clamp(wub.p1.w, 0.0, 1.0) * (0.45 + 0.55 * vFade);
     }
     foam = clamp(foam, 0.0, 0.9);
     col = mix(col, vec3(0.86, 0.92, 0.94), foam);
